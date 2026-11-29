@@ -1,0 +1,90 @@
+package io.github.reeltinee.app.ui.screens
+
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.unit.dp
+import androidx.tv.material3.ListItem
+import androidx.tv.material3.ListItemDefaults
+import androidx.tv.material3.MaterialTheme
+import androidx.tv.material3.RadioButton
+import androidx.tv.material3.Text
+import io.github.reeltinee.app.BuildConfig
+import io.github.reeltinee.app.Session
+import io.github.reeltinee.app.ThemeChoice
+import io.github.reeltinee.app.api.ServerCompat
+import io.github.reeltinee.app.ui.Gutter
+import io.github.reeltinee.app.ui.LocalBrand
+import kotlinx.coroutines.launch
+
+@Composable
+fun SettingsScreen(session: Session) {
+    val brand = LocalBrand.current
+    val scope = rememberCoroutineScope()
+    val colors = ListItemDefaults.colors(
+        containerColor = brand.surface.copy(alpha = 0.5f), contentColor = brand.text,
+        focusedContainerColor = brand.focus, focusedContentColor = brand.background,
+        selectedContainerColor = brand.surfaceRaised, selectedContentColor = brand.text,
+    )
+    Row(Modifier.fillMaxSize().padding(horizontal = Gutter, vertical = 16.dp)) {
+        LazyColumn(Modifier.width(520.dp), verticalArrangement = Arrangement.spacedBy(8.dp), contentPadding = PaddingValues(bottom = 32.dp)) {
+            item { Header("Theme") }
+            ThemeChoice.entries.forEach { t ->
+                item {
+                    ListItem(
+                        selected = session.theme == t, onClick = { session.chooseTheme(t) }, colors = colors,
+                        headlineContent = { Text(t.label) },
+                        trailingContent = { RadioButton(selected = session.theme == t, onClick = null) },
+                    )
+                }
+            }
+            item { Header("Server") }
+            item {
+                ListItem(
+                    selected = false, onClick = { session.changeServer() }, colors = colors,
+                    headlineContent = { Text("Change server") },
+                    supportingContent = { Text(session.server.removePrefix("https://")) },
+                )
+            }
+            item {
+                ListItem(
+                    selected = false, onClick = { scope.launch { session.signOut() } }, colors = colors,
+                    headlineContent = { Text("Sign out") },
+                    supportingContent = { Text("This TV only. Sign in again with your phone.") },
+                )
+            }
+            item { Header("About") }
+            item {
+                ListItem(
+                    selected = false, onClick = {}, colors = colors,
+                    headlineContent = { Text("Reeltinee for Android TV ${BuildConfig.VERSION_NAME}") },
+                    supportingContent = { Text("Needs a Reeltinee server ${ServerCompat.MINIMUM_VERSION} or newer. Apache License 2.0.") },
+                )
+            }
+        }
+        Spacer(Modifier.width(48.dp))
+        Column(Modifier.padding(top = 8.dp)) {
+            session.unsupported?.let {
+                Text(it, style = MaterialTheme.typography.bodyLarge, color = brand.accentText)
+                Spacer(Modifier.height(16.dp))
+            }
+            Text("Fonts: DM Sans and Barlow Condensed, SIL Open Font License 1.1.", style = MaterialTheme.typography.bodySmall, color = brand.textMuted)
+            Text("Playback: AndroidX Media3, Apache License 2.0.", style = MaterialTheme.typography.bodySmall, color = brand.textMuted)
+        }
+    }
+}
+
+@Composable
+private fun Header(text: String) {
+    Text(text, style = MaterialTheme.typography.titleMedium, color = LocalBrand.current.textMuted, modifier = Modifier.padding(top = 12.dp, bottom = 4.dp))
+}

@@ -1,0 +1,229 @@
+package io.github.reeltinee.app.ui
+
+import androidx.activity.compose.BackHandler
+import androidx.compose.foundation.Image
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.outlined.Search
+import androidx.compose.material.icons.outlined.Settings
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateListOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.semantics.clearAndSetSemantics
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.foundation.focusGroup
+import androidx.compose.foundation.focusable
+import androidx.compose.ui.focus.focusProperties
+import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.focus.focusRestorer
+import androidx.compose.ui.focus.onFocusChanged
+import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.unit.dp
+import androidx.tv.material3.Icon
+import androidx.tv.material3.MaterialTheme
+import androidx.tv.material3.Tab
+import androidx.tv.material3.TabDefaults
+import androidx.tv.material3.TabRow
+import androidx.tv.material3.TabRowDefaults
+import androidx.tv.material3.Text
+import io.github.reeltinee.app.Phase
+import io.github.reeltinee.app.Session
+import io.github.reeltinee.app.api.Channel
+import io.github.reeltinee.app.api.ClientError
+import io.github.reeltinee.app.api.Programme
+import io.github.reeltinee.app.ui.screens.DetailScreen
+import io.github.reeltinee.app.ui.screens.GuideScreen
+import io.github.reeltinee.app.ui.screens.HomeScreen
+import io.github.reeltinee.app.ui.screens.LibraryScreen
+import io.github.reeltinee.app.ui.screens.PairScreen
+import io.github.reeltinee.app.ui.screens.PlayerScreen
+import io.github.reeltinee.app.ui.screens.SearchScreen
+import io.github.reeltinee.app.ui.screens.ServerScreen
+import io.github.reeltinee.app.ui.screens.SettingsScreen
+import kotlinx.coroutines.launch
+
+/** What plays: a channel live (with the guide's channels to zap through), a past programme, or a title. */
+sealed interface Play {
+    data class Live(val channel: Channel, val lineup: List<Channel>) : Play
+    data class Catchup(val channel: Channel, val programme: Programme) : Play
+    data class Title(
+        val ref: String,
+        val title: String,
+        val subtitle: String?,
+        val startMs: Long,
+        val image: String? = null,
+        val episode: Boolean = false,
+    ) : Play
+}
+
+sealed interface Route {
+    data class Detail(val ref: String) : Route
+    data class Player(val play: Play) : Route
+}
+
+/** What a screen may do beyond itself. */
+class Nav(
+    val open: (Route) -> Unit,
+    val back: () -> Unit,
+    /** A call answered "signed out". */
+    val onError: (Throwable) -> Unit,
+)
+
+val LocalNav = androidx.compose.runtime.staticCompositionLocalOf<Nav> { error("no nav") }
+
+/** Counts returns to the tabs from a screen on top, for screens that reload then. */
+val LocalReturns = androidx.compose.runtime.compositionLocalOf { 0 }
+
+enum class Section(val label: String) { Home("Home"), Live("Live TV"), Movies("Movies"), Series("Shows"), Search("Search"), Settings("Settings") }
+
+@Composable
+fun ReeltineeApp(session: Session) {
+    val brand = LocalBrand.current
+    Box(Modifier.fillMaxSize().background(brand.background)) {
+        when (session.phase) {
+            Phase.NoServer -> ServerScreen(session)
+            Phase.SignedOut -> ProvideServices(session.client) { PairScreen(session) }
+            Phase.SignedIn -> ProvideServices(session.client) { SignedIn(session) }
+        }
+    }
+    LaunchedEffect(session.server) { session.checkServer() }
+}
+
+@Composable
+private fun SignedIn(session: Session) {
+    val routes = remember { mutableStateListOf<Route>() }
+    val returns = remember { androidx.compose.runtime.mutableIntStateOf(0) }
+    var tab by rememberSaveable { mutableIntStateOf(0) }
+    val activity = androidx.activity.compose.LocalActivity.current
+    val nav = remember {
+        Nav(
+            open = { routes.add(it) },
+            back = {
+                if (routes.isNotEmpty()) routes.removeAt(routes.lastIndex)
+                // Back on the tabs: what's on them (Continue watching) may have moved.
+                if (routes.isEmpty()) returns.intValue++
+            },
+            onError = { if (it is ClientError.SignedOut) session.lostSession() },
+        )
+    }
+    val tabFocus = remember { FocusRequester() }
+    var tabsFocused by remember { androidx.compose.runtime.mutableStateOf(false) }
+
+    // Google TV's Continue watching row opens the player where the viewer stopped.
+    LaunchedEffect(session.pendingPlay) {
+        session.pendingPlay?.let { routes.clear(); routes.add(Route.Player(it)); session.pendingPlay = null }
+    }
+
+    androidx.compose.runtime.CompositionLocalProvider(LocalNav provides nav, LocalReturns provides returns.intValue) {
+        val top = routes.lastOrNull()
+        // Registered before the screens, so a screen's own Back (the player's overlay) comes first.
+        // Google TV's Back: a screen on top closes; in a tab, focus goes back up to the tabs;
+        // on the tabs, back to Home; on Home's tab, the app goes to the background.
+        BackHandler(enabled = top == null) {
+            when {
+                !tabsFocused -> runCatching { tabFocus.requestFocus() }
+                tab != 0 -> tab = 0
+                else -> activity?.moveTaskToBack(true)
+            }
+        }
+        BackHandler(enabled = top != null) { nav.back() }
+        // The tabs stay composed under a detail or the player, so focus and scroll come back as they were.
+        Box(Modifier.fillMaxSize()) {
+            // Under a screen on top, the tabs keep their state but are neither drawn nor read out (TalkBack).
+            val covered = if (top != null) Modifier.clearAndSetSemantics { }.graphicsLayer { alpha = 0f } else Modifier
+            Column(Modifier.fillMaxSize().then(covered)) {
+                TopBar(tab, onTab = { tab = it }, tabFocus, onFocusChanged = { tabsFocused = it })
+                Box(Modifier.fillMaxSize().focusGroup()) {
+                    when (Section.entries[tab]) {
+                        Section.Home -> HomeScreen()
+                        Section.Live -> GuideScreen()
+                        Section.Movies -> LibraryScreen("movies", key = "movies")
+                        Section.Series -> LibraryScreen("series", key = "series")
+                        Section.Search -> SearchScreen()
+                        Section.Settings -> SettingsScreen(session)
+                    }
+                }
+            }
+            if (top != null) {
+                // A screen on top keeps the remote to itself: focus never wanders to the tabs under it.
+                // Focus moves here at once, so the remote never acts on the hidden tabs while it loads.
+                val screenFocus = remember(top) { FocusRequester() }
+                LaunchedEffect(top) { runCatching { screenFocus.requestFocus() } }
+                Box(Modifier.fillMaxSize().focusProperties { onExit = { cancelFocusChange() } }.focusRequester(screenFocus).focusable()) {
+                    when (top) {
+                        is Route.Detail -> androidx.compose.runtime.key(top) { DetailScreen(top.ref) }
+                        is Route.Player -> androidx.compose.runtime.key(top) { PlayerScreen(top.play, session) }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun TopBar(tab: Int, onTab: (Int) -> Unit, tabFocus: FocusRequester, onFocusChanged: (Boolean) -> Unit) {
+    val brand = LocalBrand.current
+    Row(
+        Modifier.fillMaxWidth().padding(start = Gutter, end = Gutter, top = 20.dp, bottom = 4.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Image(painterResource(brand.wordmark), contentDescription = "Reeltinee", modifier = Modifier.height(30.dp))
+        Spacer(Modifier.width(28.dp))
+        TabRow(
+            selectedTabIndex = tab,
+            modifier = Modifier.focusRequester(tabFocus).focusRestorer().onFocusChanged { onFocusChanged(it.hasFocus) },
+            indicator = { positions, focused ->
+                TabRowDefaults.PillIndicator(
+                    currentTabPosition = positions[tab],
+                    doesTabRowHaveFocus = focused,
+                    activeColor = brand.focus,
+                    inactiveColor = brand.surfaceRaised,
+                )
+            },
+        ) {
+            Section.entries.forEachIndexed { i, t ->
+                Tab(
+                    selected = i == tab,
+                    onFocus = { onTab(i) },
+                    colors = TabDefaults.pillIndicatorTabColors(
+                        contentColor = brand.textMuted,
+                        selectedContentColor = brand.text,
+                        focusedContentColor = brand.background,
+                        focusedSelectedContentColor = brand.background,
+                    ),
+                ) {
+                    when (t) {
+                        Section.Search -> Icon(Icons.Outlined.Search, "Search", Modifier.padding(horizontal = 12.dp, vertical = 6.dp).size(20.dp))
+                        Section.Settings -> Icon(Icons.Outlined.Settings, "Settings", Modifier.padding(horizontal = 12.dp, vertical = 6.dp).size(20.dp))
+                        else -> Text(t.label, style = MaterialTheme.typography.labelLarge, modifier = Modifier.padding(horizontal = 16.dp, vertical = 6.dp))
+                    }
+                }
+            }
+        }
+    }
+    LaunchedEffect(Unit) { runCatching { tabFocus.requestFocus() } }
+}
+
+/** Runs [block], handing a failure to the screen's error state and a lost sign-in to the app. */
+suspend fun <T> Nav.load(block: suspend () -> T): Result<T> =
+    runCatching { block() }.onFailure { if (it is kotlinx.coroutines.CancellationException) throw it; onError(it) }
+

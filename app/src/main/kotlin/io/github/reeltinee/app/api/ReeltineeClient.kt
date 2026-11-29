@@ -1,0 +1,359 @@
+package io.github.reeltinee.app.api
+
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withContext
+import kotlinx.serialization.ExperimentalSerializationApi
+import kotlinx.serialization.KSerializer
+import kotlinx.serialization.decodeFromString
+import kotlinx.serialization.encodeToString
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.JsonNamingStrategy
+import kotlinx.serialization.serializer
+import okhttp3.HttpUrl
+import okhttp3.HttpUrl.Companion.toHttpUrl
+import okhttp3.Interceptor
+import okhttp3.MediaType.Companion.toMediaType
+import okhttp3.OkHttpClient
+import okhttp3.Request
+import okhttp3.RequestBody.Companion.toRequestBody
+import okhttp3.Response
+import java.io.IOException
+import java.net.URLEncoder
+import java.time.Instant
+import java.time.format.DateTimeFormatter
+import java.util.concurrent.TimeUnit
+
+sealed class ClientError(message: String) : IOException(message) {
+    class Server(val status: Int, val code: String, message: String) : ClientError(message)
+    class Busy(val retryAfterSeconds: Long) :
+        ClientError("Your server is busy starting another channel for you. Trying again…")
+    class SignedOut : ClientError("You're signed out.")
+    class BadResponse : ClientError("Your server sent an answer the app doesn't understand.")
+}
+
+/** Where a client keeps its refresh token: the Keystore-sealed store, or (tests, the demo) memory. */
+interface TokenStore {
+    fun read(): String?
+    fun write(token: String?)
+
+    class Memory(private var value: String? = null) : TokenStore {
+        @Synchronized override fun read() = value
+        @Synchronized override fun write(token: String?) { value = token }
+    }
+}
+
+/**
+ * Talks to one Reeltinee server: bearer tokens, refreshed before they lapse
+ * (access tokens last 15 minutes, refresh tokens 30 days and rotate on use).
+ *
+ * [http] is the one OkHttp client for the API, artwork and the player, so the
+ * token goes along wherever the server is asked, and nowhere else.
+ */
+class ReeltineeClient(
+    val base: HttpUrl,
+    private val tokens: TokenStore,
+    baseHttp: OkHttpClient = OkHttpClient(),
+    private val clock: () -> Instant = Instant::now,
+    /** The demo catalogue's clip is an app asset; a real server's URLs are only ever http(s). */
+    private val allowAssets: Boolean = false,
+) {
+    private var accessToken: String? = null
+    private var accessExpiry: Instant = Instant.EPOCH
+    private val refreshLock = Mutex()
+
+    /** Adds the bearer token to a request for the chosen server, never another host. */
+    private val authInterceptor = Interceptor { chain ->
+        val req = chain.request()
+        if (req.header(NO_AUTH) != null) {
+            return@Interceptor chain.proceed(req.newBuilder().removeHeader(NO_AUTH).build())
+        }
+        if (!sameOrigin(req.url, base)) return@Interceptor chain.proceed(req)
+        val token = runBlocking { validAccessToken() }
+        chain.proceed(req.newBuilder().header("Authorization", "Bearer $token").build())
+    }
+
+    val http: OkHttpClient = baseHttp.newBuilder()
+        .readTimeout(20, TimeUnit.SECONDS)
+        .addInterceptor(authInterceptor)
+        .build()
+
+    /** For calls that wait on FFmpeg: starting a programme from the archive can take 20 s and more. */
+    private val slowHttp: OkHttpClient = http.newBuilder().readTimeout(90, TimeUnit.SECONDS).build()
+
+    // A call with a body (tokens, codes, positions) never follows a redirect: a 307 or 308
+    // would carry the body to wherever the redirect points.
+    private val bodyHttp: OkHttpClient = http.newBuilder().followRedirects(false).build()
+    private val slowBodyHttp: OkHttpClient = slowHttp.newBuilder().followRedirects(false).build()
+
+    val hasRefreshToken: Boolean get() = tokens.read() != null
+
+    /**
+     * A path or URL the server sent, resolved against the server address. Only http(s):
+     * a server can't point the player or the artwork at the device's own files.
+     */
+    fun url(path: String): String {
+        if (allowAssets && path.startsWith("asset:///")) return path
+        val resolved = base.resolve(path) ?: return base.toString()
+        return if (resolved.scheme == "http" || resolved.scheme == "https") resolved.toString() else base.toString()
+    }
+
+    // Server
+
+    suspend fun serverInfo(): ServerInfo = send("GET", "/api/v1/server", auth = false)
+
+    /** Throws when the server can't be reached (or answers 5xx), so a caller can tell "too old" from "offline". */
+    suspend fun compatibility(): ServerCompat.Verdict = try {
+        ServerCompat.check(serverInfo())
+    } catch (_: ClientError.BadResponse) {
+        ServerCompat.Verdict.NotReeltinee
+    } catch (e: ClientError.Server) {
+        if (e.status in 400..499) ServerCompat.Verdict.NotReeltinee else throw e
+    }
+
+    // Pairing
+
+    suspend fun pairStart(deviceName: String, deviceKind: String): PairStart =
+        send("POST", "/api/v1/auth/pair/start", fields("device_name" to deviceName, "device_kind" to deviceKind), auth = false)
+
+    /** null while pending; the signed-in user once approved. */
+    suspend fun pairPoll(secret: String): Me? {
+        val poll: PairPoll = send("POST", "/api/v1/auth/pair/poll", fields("device_secret" to secret), auth = false)
+        val access = poll.accessToken
+        val refresh = poll.refreshToken
+        if (poll.status != "approved" || access == null || refresh == null) return null
+        store(access, refresh, poll.expiresIn ?: 900)
+        return poll.user ?: Me(id = "", username = "")
+    }
+
+    suspend fun signOut() {
+        tokens.read()?.let { refresh ->
+            runCatching { sendUnit("POST", "/api/v1/auth/logout", fields("refresh_token" to refresh), auth = false) }
+        }
+        synchronized(this) {
+            accessToken = null
+            accessExpiry = Instant.EPOCH
+        }
+        tokens.write(null)
+    }
+
+    // Live TV
+
+    suspend fun guide(from: Instant, to: Instant, category: String?, cursor: String?, limit: Int = 100): GuidePage {
+        var path = "/api/v1/guide?from=${q(iso(from))}&to=${q(iso(to))}&limit=$limit"
+        if (!category.isNullOrEmpty()) path += "&category=${q(category)}"
+        if (!cursor.isNullOrEmpty()) path += "&cursor=${q(cursor)}"
+        return send("GET", path)
+    }
+
+    suspend fun channelCategories(): List<Category> =
+        send<CategoryList>("GET", "/api/v1/categories?kind=channel").categories
+
+    suspend fun nowNext(ref: String): NowNext = send("GET", "/api/v1/channels/${q(ref)}/now")
+
+    // Films and series
+
+    suspend fun home(): HomeRows = send("GET", "/api/v1/home")
+
+    suspend fun landing(kind: String): LibraryLanding = send("GET", "/api/v1/library/landing?kind=$kind")
+
+    /** One page of films (`movies`) or series (`series`); sort is title, added, year or rating. */
+    suspend fun titles(path: String, sort: String, genre: String? = null, cursor: String? = null, limit: Int = 40): ItemPage {
+        var p = "/api/v1/$path?sort=$sort&limit=$limit"
+        if (!genre.isNullOrEmpty()) p += "&genre=${q(genre)}"
+        if (!cursor.isNullOrEmpty()) p += "&cursor=${q(cursor)}"
+        return send("GET", p)
+    }
+
+    suspend fun search(text: String, limit: Int = 60): List<LibraryItem> =
+        send<ItemPage>("GET", "/api/v1/search?q=${q(text)}&kinds=movie,series&limit=$limit")
+            .items.filter { it.kind == "movie" || it.kind == "series" }
+
+    suspend fun item(ref: String): ItemDetail = send("GET", "/api/v1/items/${q(ref)}")
+
+    suspend fun similar(ref: String): List<LibraryItem> =
+        send<ItemPage>("GET", "/api/v1/items/${q(ref)}/similar?limit=20").items
+            .filter { it.kind == "movie" || it.kind == "series" }
+
+    suspend fun seasons(series: String): List<LibraryItem> =
+        send<ItemPage>("GET", "/api/v1/series/${q(series)}/seasons").items
+
+    suspend fun episodes(series: String, season: String): List<LibraryItem> =
+        send<ItemPage>("GET", "/api/v1/series/${q(series)}/seasons/${q(season)}/episodes").items
+
+    suspend fun nextEpisode(ref: String): NextEpisode = send("GET", "/api/v1/items/${q(ref)}/next")
+
+    suspend fun setFavorite(ref: String, on: Boolean) =
+        sendUnit(if (on) "PUT" else "DELETE", "/api/v1/items/${q(ref)}/favorite")
+
+    suspend fun setPlayed(ref: String, on: Boolean) =
+        sendUnit(if (on) "PUT" else "DELETE", "/api/v1/items/${q(ref)}/played")
+
+    // Playback
+
+    /** A channel live (HLS, not the raw ingest), or with [catchup] a past programme of it. */
+    suspend fun playChannel(ref: String, profile: DeviceProfile, catchup: Programme? = null, startMs: Long = 0): Ticket =
+        send(
+            "POST", "/api/v1/playback",
+            enc(
+                PlayRequest(
+                    item = ref, profile = profile, raw = false,
+                    startMs = if (catchup != null && startMs > 0) startMs else null,
+                    catchup = catchup?.let { CatchupRequest(it.start, it.stop) },
+                ),
+            ),
+            slow = true,
+        )
+
+    /** A film or an episode from [startMs] in. */
+    suspend fun playItem(ref: String, profile: DeviceProfile, startMs: Long, startDurationMs: Long? = null): Ticket =
+        send(
+            "POST", "/api/v1/playback",
+            enc(
+                PlayRequest(
+                    item = ref, profile = profile, startMs = startMs.coerceAtLeast(0),
+                    startDurationMs = if (startMs > 0 && (startDurationMs ?: 0) > 0) startDurationMs else null,
+                ),
+            ),
+            slow = true,
+        )
+
+    suspend fun progress(ticket: String, positionMs: Long, paused: Boolean) =
+        sendUnit("POST", "/api/v1/playback/${q(ticket)}/progress", enc(PositionRequest(positionMs, paused)))
+
+    suspend fun seek(ticket: String, positionMs: Long): SeekResult =
+        send("POST", "/api/v1/playback/${q(ticket)}/seek", enc(SeekRequest(positionMs)), slow = true)
+
+    /** Ends a ticket; a film's or episode's where it got to, which Reeltinee keeps for resume and watched. */
+    suspend fun stop(ticket: String, positionMs: Long? = null) {
+        runCatching {
+            sendUnit("DELETE", "/api/v1/playback/${q(ticket)}", positionMs?.let { enc(StopRequest(it.coerceAtLeast(0))) })
+        }
+    }
+
+    // Plumbing
+
+    private fun store(access: String, refresh: String, expiresIn: Int) {
+        synchronized(this) {
+            accessToken = access
+            // A minute's margin so a request never leaves with a token about to lapse.
+            accessExpiry = clock().plusSeconds(maxOf(expiresIn - 60, 30).toLong())
+        }
+        tokens.write(refresh)
+    }
+
+    private fun currentToken(): String? = synchronized(this) {
+        accessToken?.takeIf { accessExpiry.isAfter(clock()) }
+    }
+
+    private fun dropAccessToken() = synchronized(this) { accessToken = null }
+
+    internal suspend fun validAccessToken(): String {
+        currentToken()?.let { return it }
+        // One refresh at a time: a rotated refresh token reused past the server's 30 s grace ends the session.
+        refreshLock.withLock {
+            currentToken()?.let { return it }
+            val token = tokens.read() ?: throw ClientError.SignedOut()
+            val fresh: Tokens = try {
+                send("POST", "/api/v1/auth/refresh", fields("refresh_token" to token), auth = false)
+            } catch (e: ClientError.Server) {
+                if (e.status == 401) {
+                    tokens.write(null)
+                    throw ClientError.SignedOut()
+                }
+                throw e
+            }
+            store(fresh.accessToken, fresh.refreshToken, fresh.expiresIn)
+            return fresh.accessToken
+        }
+    }
+
+    private suspend fun sendUnit(method: String, path: String, body: String? = null, auth: Boolean = true) {
+        send<Unit>(method, path, body, auth, decode = false)
+    }
+
+    private suspend inline fun <reified T> send(
+        method: String, path: String, body: String? = null, auth: Boolean = true,
+        slow: Boolean = false, decode: Boolean = true,
+    ): T = sendWith(serializer(), method, path, body, auth, slow, decode)
+
+    @Suppress("UNCHECKED_CAST")
+    private suspend fun <T> sendWith(
+        out: KSerializer<T>, method: String, path: String, body: String?, auth: Boolean, slow: Boolean, decode: Boolean,
+    ): T = withContext(Dispatchers.IO) {
+        var response = raw(method, path, body, auth, slow)
+        if (response.code == 401 && auth) {
+            // The access token was revoked or lapsed early: refresh once and retry.
+            response.close()
+            dropAccessToken()
+            response = raw(method, path, body, auth, slow)
+        }
+        response.use { res ->
+            val text = res.body.string()
+            if (res.code == 429) {
+                throw ClientError.Busy(res.header("Retry-After")?.toLongOrNull() ?: 5)
+            }
+            if (res.code !in 200..299) {
+                if (res.code == 401 && auth) throw ClientError.SignedOut()
+                val e = runCatching { json.decodeFromString<ApiErrorBody>(text) }.getOrNull()
+                if (e != null) throw ClientError.Server(res.code, e.error.code, e.error.message)
+                throw ClientError.Server(res.code, "http", "Your server answered ${res.code}.")
+            }
+            if (!decode) return@withContext Unit as T
+            try {
+                json.decodeFromString(out, text)
+            } catch (_: Exception) {
+                throw ClientError.BadResponse()
+            }
+        }
+    }
+
+    private fun raw(method: String, path: String, body: String?, auth: Boolean, slow: Boolean): Response {
+        val builder = Request.Builder().url(url(path)).header("Accept", "application/json")
+        if (!auth) builder.header(NO_AUTH, "1")
+        val requestBody = body?.toRequestBody(JSON_TYPE)
+        builder.method(method, requestBody ?: if (method == "POST" || method == "PUT") ByteArray(0).toRequestBody() else null)
+        val client = when {
+            requestBody != null -> if (slow) slowBodyHttp else bodyHttp
+            else -> if (slow) slowHttp else http
+        }
+        return client.newCall(builder.build()).execute()
+    }
+
+    /** A request body, encoded with its compile-time serializer (no reflection, so R8 can't break it). */
+    private inline fun <reified B> enc(body: B): String = json.encodeToString(body)
+
+    private fun fields(vararg pairs: Pair<String, String>): String =
+        json.encodeToString(JsonObject.serializer(), JsonObject(pairs.associate { (k, v) -> k to JsonPrimitive(v) }))
+
+    companion object {
+        private const val NO_AUTH = "X-Reeltinee-No-Auth"
+        private val JSON_TYPE = "application/json".toMediaType()
+
+        @OptIn(ExperimentalSerializationApi::class)
+        val json = Json {
+            ignoreUnknownKeys = true
+            // Defaults go on the wire (a profile's hls and fmp4); nulls don't.
+            encodeDefaults = true
+            explicitNulls = false
+            namingStrategy = JsonNamingStrategy.SnakeCase
+            coerceInputValues = true
+        }
+
+        /** Whether two URLs share scheme, host and port. */
+        fun sameOrigin(a: HttpUrl, b: HttpUrl): Boolean =
+            a.scheme == b.scheme && a.host.equals(b.host, ignoreCase = true) && a.port == b.port
+
+        /** Escapes a value for a query or one path segment (refs and cursors are opaque). */
+        fun q(value: String): String = URLEncoder.encode(value, "UTF-8").replace("+", "%20")
+
+        fun iso(t: Instant): String = DateTimeFormatter.ISO_INSTANT.format(t.truncatedTo(java.time.temporal.ChronoUnit.SECONDS))
+
+        fun forAddress(address: String, tokens: TokenStore, http: OkHttpClient = OkHttpClient(), allowAssets: Boolean = false) =
+            ReeltineeClient(address.toHttpUrl(), tokens, http, allowAssets = allowAssets)
+    }
+}
