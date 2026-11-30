@@ -3,6 +3,8 @@ package io.github.reeltinee.app.ui
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
+import androidx.compose.foundation.focusGroup
+import androidx.compose.foundation.focusable
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -24,19 +26,20 @@ import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.withFrameNanos
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.graphics.graphicsLayer
-import androidx.compose.ui.semantics.clearAndSetSemantics
+import androidx.compose.ui.focus.FocusDirection
 import androidx.compose.ui.focus.FocusRequester
-import androidx.compose.foundation.focusGroup
-import androidx.compose.foundation.focusable
 import androidx.compose.ui.focus.focusProperties
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.focusRestorer
 import androidx.compose.ui.focus.onFocusChanged
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.unit.dp
 import androidx.tv.material3.Icon
 import androidx.tv.material3.MaterialTheme
@@ -51,9 +54,9 @@ import io.github.reeltinee.app.api.Channel
 import io.github.reeltinee.app.api.ClientError
 import io.github.reeltinee.app.api.Programme
 import io.github.reeltinee.app.ui.screens.DetailScreen
-import io.github.reeltinee.app.ui.screens.GuideScreen
 import io.github.reeltinee.app.ui.screens.HomeScreen
-import io.github.reeltinee.app.ui.screens.LibraryScreen
+import io.github.reeltinee.app.ui.screens.LibraryTab
+import io.github.reeltinee.app.ui.screens.LiveScreen
 import io.github.reeltinee.app.ui.screens.PairScreen
 import io.github.reeltinee.app.ui.screens.PlayerScreen
 import io.github.reeltinee.app.ui.screens.SearchScreen
@@ -93,7 +96,8 @@ val LocalNav = androidx.compose.runtime.staticCompositionLocalOf<Nav> { error("n
 /** Counts returns to the tabs from a screen on top, for screens that reload then. */
 val LocalReturns = androidx.compose.runtime.compositionLocalOf { 0 }
 
-enum class Section(val label: String) { Home("Home"), Live("Live TV"), Movies("Movies"), Series("Shows"), Search("Search"), Settings("Settings") }
+/** The tabs: the same three places as web and Apple, then Search and Settings. */
+enum class Section(val label: String) { Home("Home"), Live("Live TV"), Library("Library"), Search("Search"), Settings("Settings") }
 
 @Composable
 fun ReeltineeApp(session: Session) {
@@ -126,6 +130,9 @@ private fun SignedIn(session: Session) {
         )
     }
     val tabFocus = remember { FocusRequester() }
+    // Down from any tab lands in that tab's screen, on its first control (Live TV: Guide | Recordings),
+    // wherever that control sits under the bar.
+    val contentFocus = remember { FocusRequester() }
     var tabsFocused by remember { androidx.compose.runtime.mutableStateOf(false) }
 
     // Google TV's Continue watching row opens the player where the viewer stopped.
@@ -146,18 +153,24 @@ private fun SignedIn(session: Session) {
             }
         }
         BackHandler(enabled = top != null) { nav.back() }
+        // Closing the last screen on top gives focus back to the card or programme it was opened
+        // from, not the first tab; the content keeps that place (focusRestorer).
+        var covering by remember { androidx.compose.runtime.mutableStateOf(false) }
+        LaunchedEffect(top == null) {
+            if (top == null && covering) { withFrameNanos { }; runCatching { contentFocus.requestFocus() } }
+            covering = top != null
+        }
         // The tabs stay composed under a detail or the player, so focus and scroll come back as they were.
         Box(Modifier.fillMaxSize()) {
             // Under a screen on top, the tabs keep their state but are neither drawn nor read out (TalkBack).
             val covered = if (top != null) Modifier.clearAndSetSemantics { }.graphicsLayer { alpha = 0f } else Modifier
             Column(Modifier.fillMaxSize().then(covered)) {
-                TopBar(tab, onTab = { tab = it }, tabFocus, onFocusChanged = { tabsFocused = it })
-                Box(Modifier.fillMaxSize().focusGroup()) {
+                TopBar(tab, onTab = { tab = it }, tabFocus, contentFocus, onFocusChanged = { tabsFocused = it })
+                Box(Modifier.fillMaxSize().focusRequester(contentFocus).focusRestorer().focusGroup()) {
                     when (Section.entries[tab]) {
                         Section.Home -> HomeScreen()
-                        Section.Live -> GuideScreen()
-                        Section.Movies -> LibraryScreen("movies", key = "movies")
-                        Section.Series -> LibraryScreen("series", key = "series")
+                        Section.Live -> LiveScreen()
+                        Section.Library -> LibraryTab()
                         Section.Search -> SearchScreen()
                         Section.Settings -> SettingsScreen(session)
                     }
@@ -168,7 +181,15 @@ private fun SignedIn(session: Session) {
                 // Focus moves here at once, so the remote never acts on the hidden tabs while it loads.
                 val screenFocus = remember(top) { FocusRequester() }
                 LaunchedEffect(top) { runCatching { screenFocus.requestFocus() } }
-                Box(Modifier.fillMaxSize().focusProperties { onExit = { cancelFocusChange() } }.focusRequester(screenFocus).focusable()) {
+                // The box itself never keeps focus: holding it, no key reached the screen inside and
+                // D-pad moves were all cancelled, so the remote went dead on a real TV box.
+                // Focus that lands on it goes on into the screen.
+                val focusManager = LocalFocusManager.current
+                Box(
+                    Modifier.fillMaxSize().focusProperties { onExit = { cancelFocusChange() } }.focusRequester(screenFocus)
+                        .onFocusChanged { if (it.isFocused) runCatching { focusManager.moveFocus(FocusDirection.Enter) } }
+                        .focusable(),
+                ) {
                     when (top) {
                         is Route.Detail -> androidx.compose.runtime.key(top) { DetailScreen(top.ref) }
                         is Route.Player -> androidx.compose.runtime.key(top) { PlayerScreen(top.play, session) }
@@ -180,8 +201,11 @@ private fun SignedIn(session: Session) {
 }
 
 @Composable
-private fun TopBar(tab: Int, onTab: (Int) -> Unit, tabFocus: FocusRequester, onFocusChanged: (Boolean) -> Unit) {
+private fun TopBar(tab: Int, onTab: (Int) -> Unit, tabFocus: FocusRequester, contentFocus: FocusRequester, onFocusChanged: (Boolean) -> Unit) {
     val brand = LocalBrand.current
+    // The tab with the remote's focus: the pill follows it while the row has
+    // focus (on a real TV box).
+    var focusedTab by remember { mutableIntStateOf(tab) }
     Row(
         Modifier.fillMaxWidth().padding(start = Gutter, end = Gutter, top = 20.dp, bottom = 4.dp),
         verticalAlignment = Alignment.CenterVertically,
@@ -193,7 +217,7 @@ private fun TopBar(tab: Int, onTab: (Int) -> Unit, tabFocus: FocusRequester, onF
             modifier = Modifier.focusRequester(tabFocus).focusRestorer().onFocusChanged { onFocusChanged(it.hasFocus) },
             indicator = { positions, focused ->
                 TabRowDefaults.PillIndicator(
-                    currentTabPosition = positions[tab],
+                    currentTabPosition = positions[pillTab(tab, focusedTab, focused).coerceIn(positions.indices)],
                     doesTabRowHaveFocus = focused,
                     activeColor = brand.focus,
                     inactiveColor = brand.surfaceRaised,
@@ -203,7 +227,11 @@ private fun TopBar(tab: Int, onTab: (Int) -> Unit, tabFocus: FocusRequester, onF
             Section.entries.forEachIndexed { i, t ->
                 Tab(
                     selected = i == tab,
-                    onFocus = { onTab(i) },
+                    // Each tab, not the row: a focus search starts from the focused tab.
+                    modifier = Modifier.focusProperties { down = contentFocus }.onFocusChanged { if (it.isFocused) focusedTab = i },
+                    // A tab opens on OK, not on focus, so passing along the bar reloads nothing.
+                    onFocus = {},
+                    onClick = { onTab(i) },
                     colors = TabDefaults.pillIndicatorTabColors(
                         contentColor = brand.textMuted,
                         selectedContentColor = brand.text,
@@ -222,6 +250,15 @@ private fun TopBar(tab: Int, onTab: (Int) -> Unit, tabFocus: FocusRequester, onF
     }
     LaunchedEffect(Unit) { runCatching { tabFocus.requestFocus() } }
 }
+
+/**
+ * Where the top bar's pill sits. While the row has focus it's under the
+ * focused tab, the only one whose label is drawn for the pill (dark text on
+ * brand.focus). Otherwise it's under the open tab. With the pill under the
+ * open tab while focus moved on, the focused label was dark on no pill and
+ * the open one cream on cream: both vanished.
+ */
+internal fun pillTab(selected: Int, focused: Int, rowHasFocus: Boolean): Int = if (rowHasFocus) focused else selected
 
 /** Runs [block], handing a failure to the screen's error state and a lost sign-in to the app. */
 suspend fun <T> Nav.load(block: suspend () -> T): Result<T> =

@@ -41,6 +41,7 @@ import androidx.tv.material3.Icon
 import androidx.tv.material3.MaterialTheme
 import androidx.tv.material3.Text
 import io.github.reeltinee.app.api.LibraryItem
+import io.github.reeltinee.app.api.SearchResult
 import io.github.reeltinee.app.ui.Gutter
 import io.github.reeltinee.app.ui.LocalBrand
 import io.github.reeltinee.app.ui.LocalNav
@@ -64,8 +65,11 @@ fun SearchScreen() {
     LaunchedEffect(text) {
         if (text.isBlank()) { results = emptyList(); note = "Find a film or show by its title."; return@LaunchedEffect }
         delay(400)
-        nav.load { client.search(text.trim()) }
-            .onSuccess { results = it; note = if (it.isEmpty()) "Nothing called \"${text.trim()}\"." else null }
+        val q = text.trim()
+        nav.load {
+            searchUntilComplete({ client.search(q) }) { results = it.items; note = if (it.items.isEmpty()) STILL_SEARCHING else null }
+        }
+            .onSuccess { results = it.items; note = if (it.items.isEmpty()) "Nothing called \"$q\"." else null }
             .onFailure { note = it.message }
     }
 
@@ -105,4 +109,28 @@ fun SearchScreen() {
             items(results, key = { it.ref }) { item -> PosterCard(item, onClick = { nav.open(Route.Detail(item.ref)) }, onFocus = {}) }
         }
     }
+}
+
+internal const val STILL_SEARCHING = "Still searching…"
+internal const val SEARCH_RETRIES = 3
+internal const val SEARCH_RETRY_MS = 3_000L
+
+/**
+ * Asks again, a few times, while a source is still searching: the server answers a slow
+ * source's search with what it has and `incomplete`, then keeps the late answer for the
+ * next ask. [pending] shows each incomplete answer meanwhile.
+ */
+internal suspend fun searchUntilComplete(
+    ask: suspend () -> SearchResult,
+    pending: (SearchResult) -> Unit = {},
+): SearchResult {
+    var result = ask()
+    var tries = 0
+    while (result.incomplete && tries < SEARCH_RETRIES) {
+        pending(result)
+        delay(SEARCH_RETRY_MS)
+        result = ask()
+        tries++
+    }
+    return result
 }

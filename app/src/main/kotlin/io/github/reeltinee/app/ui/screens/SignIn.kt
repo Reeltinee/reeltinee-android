@@ -66,8 +66,10 @@ import io.github.reeltinee.app.api.PairStart
 import io.github.reeltinee.app.ui.Gutter
 import io.github.reeltinee.app.ui.LocalBrand
 import io.github.reeltinee.app.ui.LocalServices
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 /** Google TV's sign-in layout: the brand and what to do on the left, the one thing to act on at the right. */
 @Composable
@@ -200,20 +202,30 @@ fun PairScreen(session: Session) {
         }
         pair = start
         val until = System.currentTimeMillis() + start.expiresIn * 1000L
-        while (System.currentTimeMillis() < until) {
-            delay(start.interval.coerceAtLeast(1) * 1000L)
-            try {
-                if (client.pairPoll(start.deviceSecret) != null) {
-                    session.signedIn()
-                    return@LaunchedEffect
+        var signedIn = false
+        try {
+            while (System.currentTimeMillis() < until) {
+                delay(start.interval.coerceAtLeast(1) * 1000L)
+                try {
+                    if (client.pairPoll(start.deviceSecret) != null) {
+                        signedIn = true
+                        session.signedIn()
+                        return@LaunchedEffect
+                    }
+                } catch (e: ClientError.Busy) {
+                    delay(e.retryAfterSeconds * 1000)
+                } catch (e: ClientError.Server) {
+                    if (e.status in 400..499) break
+                } catch (e: kotlinx.coroutines.CancellationException) {
+                    throw e
+                } catch (_: Exception) {
+                    // Offline for a moment: keep asking until the code lapses.
                 }
-            } catch (e: ClientError.Busy) {
-                delay(e.retryAfterSeconds * 1000)
-            } catch (e: ClientError.Server) {
-                if (e.status in 400..499) break
-            } catch (_: Exception) {
-                // Offline for a moment: keep asking until the code lapses.
             }
+        } finally {
+            // Leaving the screen (or a fresh code) ends this one on the server: a code
+            // lasts only while the TV shows it (owner).
+            if (!signedIn) withContext(NonCancellable) { client.pairCancel(start.deviceSecret) }
         }
         // The code lapsed: a fresh one, as a TV app does.
         attempt++

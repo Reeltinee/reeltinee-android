@@ -166,7 +166,10 @@ data class ItemDetail(
 )
 
 @Serializable
-data class ItemPage(val items: List<LibraryItem>, val next: String? = null)
+data class ItemPage(val items: List<LibraryItem>, val next: String? = null, val incomplete: Boolean? = null)
+
+/** A search's films and shows; [incomplete] while a source is still searching (server 1.3.0). */
+data class SearchResult(val items: List<LibraryItem>, val incomplete: Boolean = false)
 
 @Serializable
 data class HomeRow(
@@ -253,3 +256,22 @@ data class PositionRequest(val positionMs: Long, val paused: Boolean)
 
 @Serializable
 data class StopRequest(val positionMs: Long)
+
+/** A DVR recording (GET /api/v1/recordings); finished ones play by [item], like a film. */
+@Serializable
+data class Recording(
+    val id: String,
+    val item: String? = null,
+    val channelName: String? = null,
+    val channelImage: String? = null,
+    val title: String,
+    val subtitle: String? = null,
+    val description: String? = null,
+    val programmeStart: String? = null,
+    val state: String? = null,
+    val positionMs: Long? = null,
+    val durationMs: Long? = null,
+)
+
+@Serializable
+data class RecordingList(val recordings: List<Recording> = emptyList())

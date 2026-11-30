@@ -182,7 +182,7 @@ fun GuideScreen() {
 }
 
 @Composable
-private fun CategoryChip(label: String, selected: Boolean, onClick: () -> Unit) {
+internal fun CategoryChip(label: String, selected: Boolean, onClick: () -> Unit) {
     val brand = LocalBrand.current
     FilterChip(
         selected = selected,

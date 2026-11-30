@@ -130,6 +130,10 @@ object Demo {
                 "POST /api/v1/auth/refresh" -> return ok(JSONObject(mapOf("access_token" to "demo-access", "refresh_token" to "demo-refresh", "expires_in" to 900)))
                 "POST /api/v1/auth/logout" -> return ok(JSONObject())
                 "GET /api/v1/home" -> return ok(home())
+                "GET /api/v1/recordings" -> return ok(JSONObject(mapOf("recordings" to JSONArray(listOf(
+                    JSONObject(mapOf("id" to "r1", "item" to films[4].ref, "title" to "Tidewater Live", "subtitle" to "Saturday night", "channel_name" to stations[0].title, "channel_image" to "/fixture-art/logo/${stations[0].ref}", "state" to "finished", "duration_ms" to 3_600_000, "position_ms" to 900_000)),
+                    JSONObject(mapOf("id" to "r2", "item" to films[6].ref, "title" to "The Coastline Hour", "channel_name" to stations[1].title, "channel_image" to "/fixture-art/logo/${stations[1].ref}", "state" to "finished", "duration_ms" to 3_600_000)),
+                )))))
                 "GET /api/v1/categories" -> return ok(JSONObject(mapOf("categories" to JSONArray(categories.map { JSONObject(mapOf("id" to it.first, "name" to it.second, "source" to JSONObject(mapOf("id" to "s", "name" to "Demo")))) }))))
                 "GET /api/v1/guide" -> {
                     val rows = q("category")?.let { c -> stations.filter { it.category == c } } ?: stations
@@ -156,7 +160,8 @@ object Demo {
                     val start = ask.optLong("start_ms", 0)
                     return ok(JSONObject(mapOf("id" to "t${System.nanoTime()}", "method" to "direct", "url" to "asset:///demo/clip.mp4", "live" to live)).apply {
                         if (!live) {
-                            put("start_offset_ms", start)
+                            // The clip runs 30 s: a title asked from part-way starts 10 s into it, so -10 s has room.
+                            put("start_offset_ms", (start - 10_000).coerceAtLeast(0))
                             put("start_ms", start)
                             put("duration_ms", (t?.minutes ?: 45) * 60_000L)
                         }
@@ -246,10 +251,14 @@ object Demo {
             }
             val rows = listOf(
                 JSONObject(mapOf("id" to "continue_watching", "title" to "Continue watching", "items" to JSONArray(listOf(watching(films[0], 0.3), watching(films[3], 0.6), watching(films[5], 0.15))))),
+                JSONObject(mapOf("id" to "up_next", "title" to "Up next", "items" to JSONArray(listOf(JSONObject(mapOf("ref" to "${shows[0].ref}-s1-e2", "kind" to "episode", "title" to "High Tide", "series" to shows[0].ref, "series_title" to shows[0].title, "image" to wide(shows[0].art + 1), "duration_ms" to shows[0].minutes * 60_000)))))),
                 JSONObject(mapOf("id" to "on_now", "title" to "On now", "items" to JSONArray(chans))),
+                // Recordings are Live TV's: the app leaves this row out of Home.
+                JSONObject(mapOf("id" to "recordings", "title" to "Recordings", "items" to JSONArray(listOf(item(films[4]))))),
                 JSONObject(mapOf("id" to "recently_added", "title" to "Recently added", "items" to JSONArray(listOf(films[7], shows[1], films[2], shows[0], films[6], shows[2]).map(::item)))),
                 JSONObject(mapOf("id" to "because_you_watched", "title" to "Because you watched The Long Light", "because" to item(films[0]), "items" to JSONArray(listOf(films[1], films[4], films[6], films[2]).map(::item)))),
-                JSONObject(mapOf("id" to "favorites", "title" to "Favourite channels", "items" to JSONArray(chans.take(2)))),
+                JSONObject(mapOf("id" to "favorites", "title" to "Favourite channels", "items" to JSONArray(listOf(chans[0], chans[3], chans[4])))),
+                JSONObject(mapOf("id" to "recent_channels", "title" to "Recently watched", "items" to JSONArray(chans.take(2)))),
             )
             return JSONObject(mapOf("rows" to JSONArray(rows)))
         }

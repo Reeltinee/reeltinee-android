@@ -12,6 +12,9 @@ import androidx.media3.common.MediaItem
 import androidx.media3.common.MimeTypes
 import androidx.media3.common.PlaybackException
 import androidx.media3.common.Player
+import androidx.media3.common.Timeline
+import androidx.media3.common.TrackSelectionOverride
+import androidx.media3.common.Tracks
 import androidx.media3.common.VideoSize
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.datasource.DefaultDataSource
@@ -34,6 +37,9 @@ import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 
 /** What the player is asked to play. */
+/** A track the panel offers: which group, which track in it, and its name. */
+data class TrackOption(val group: Tracks.Group, val index: Int, val label: String, val selected: Boolean)
+
 sealed interface Source {
     data class Live(val channel: Channel) : Source
     data class Catchup(val channel: Channel, val programme: Programme) : Source
@@ -82,6 +88,20 @@ class PlayerController(
     private var progressJob: Job? = null
     private var seekJob: Job? = null
 
+    /** The tracks Media3 reports, for the Audio and Subtitles panel. */
+    var tracks by mutableStateOf(Tracks.EMPTY)
+        private set
+    /** Quality: a top height, or null for automatic. Save data caps it further. */
+    var maxHeight by mutableStateOf<Int?>(null)
+        private set
+    var saveData by mutableStateOf(false)
+        private set
+
+    // Live: the edge estimated from the wall clock, for a stream Media3 doesn't see as live (the demo clip).
+    private var edgeWall = 0L
+    private var edgePos = 0L
+    private val window = Timeline.Window()
+
     /** Where a pending seek is going, for the scrubber; null when none. */
     var seekTarget by mutableStateOf<Long?>(null)
         private set
@@ -96,7 +116,15 @@ class PlayerController(
             override fun onVideoSizeChanged(size: VideoSize) {
                 if (size.width > 0 && size.height > 0) videoAspect = size.width * size.pixelWidthHeightRatio / size.height
             }
+            override fun onTracksChanged(t: Tracks) { tracks = t }
             override fun onPlayerError(error: PlaybackException) {
+                // Paused or rewound past what the server keeps of a live channel: back to the live edge.
+                if (error.errorCode == PlaybackException.ERROR_CODE_BEHIND_LIVE_WINDOW) {
+                    player.seekToDefaultPosition()
+                    player.prepare()
+                    syncEdge()
+                    return
+                }
                 message = "This didn't play. ${error.errorCodeName.removePrefix("ERROR_CODE_").lowercase().replace('_', ' ')}."
             }
         })
@@ -146,9 +174,14 @@ class PlayerController(
                     load(t, if (next is Source.Title) next.startMs else 0)
                     return@launch
                 } catch (e: ClientError.Busy) {
+                    if (++tries > 6 || e.retryAfterSeconds > 30) {
+                        // Out of tries: say so rather than "Trying again…" for good.
+                        message = "The server stayed busy. Try again in a minute."
+                        loading = false
+                        return@launch
+                    }
                     message = e.message
-                    if (++tries > 6) return@launch
-                    delay(e.retryAfterSeconds * 1000)
+                    delay(e.retryAfterSeconds.coerceIn(1, 30) * 1000)
                 } catch (e: Exception) {
                     if (e is kotlinx.coroutines.CancellationException) throw e
                     message = e.message ?: "This didn't play."
@@ -182,14 +215,96 @@ class PlayerController(
         if (t.live) player.setMediaItem(item.build()) else player.setMediaItem(item.build(), localMs)
         player.prepare()
         player.playWhenReady = play
+        if (t.live) syncEdge()
+    }
+
+    // Live TV within the window the server keeps (REELTINEE_LIVE_WINDOW, 3 min by default).
+
+    private fun syncEdge() {
+        edgeWall = android.os.SystemClock.elapsedRealtime()
+        edgePos = player.currentPosition.coerceAtLeast(0)
+    }
+
+    private fun liveWindowOrNull(): Timeline.Window? {
+        if (!player.isCurrentMediaItemLive || player.currentTimeline.isEmpty) return null
+        return player.currentTimeline.getWindow(player.currentMediaItemIndex, window)
+    }
+
+    /** The live edge in the player's own time: Media3's default position, else the wall clock's estimate. */
+    private fun liveEdge(): Long {
+        liveWindowOrNull()?.let { return it.defaultPositionMs }
+        val edge = edgePos + (android.os.SystemClock.elapsedRealtime() - edgeWall)
+        val d = player.duration
+        return if (d > 0) minOf(edge, d) else edge
+    }
+
+    /** How much of live TV can be scrubbed: the window the stream carries, else the server's default 3 min. */
+    val liveWindowMs: Long
+        get() = liveWindowOrNull()?.durationMs?.takeIf { it > 0 } ?: LIVE_WINDOW_MS
+
+    /** How far behind the live edge the picture is; 0 at the edge. */
+    val liveBehindMs: Long
+        get() = if (!live) 0 else (liveEdge() - player.currentPosition.coerceAtLeast(0)).coerceIn(0, liveWindowMs)
+
+    fun jumpToLive() {
+        if (liveWindowOrNull() != null) player.seekToDefaultPosition() else player.seekTo(liveEdge())
+        player.play()
+    }
+
+    private fun liveSeekBy(deltaMs: Long) {
+        val edge = liveEdge()
+        val start = (edge - liveWindowMs).coerceAtLeast(0)
+        player.seekTo((player.currentPosition + deltaMs).coerceIn(start, edge))
+    }
+
+    // Audio, subtitles and quality: Media3's track selection only; the ticket and profile stay as they are.
+
+    fun options(type: Int): List<TrackOption> = tracks.groups.filter { it.type == type && it.isSupported }.flatMap { g ->
+        (0 until g.length).filter { g.isTrackSupported(it) }.map { i -> TrackOption(g, i, trackLabel(g.getTrackFormat(i), type), g.isTrackSelected(i)) }
+    }
+
+    /** Whether the viewer picked a track of [type] (false: Reeltinee Preferred, the server's choice). */
+    fun overridden(type: Int): Boolean = player.trackSelectionParameters.overrides.values.any { it.type == type }
+    val subtitlesOff: Boolean get() = C.TRACK_TYPE_TEXT in player.trackSelectionParameters.disabledTrackTypes
+
+    /** null: Reeltinee Preferred, the tracks the server chose from the account's languages. */
+    fun selectTrack(type: Int, option: TrackOption?) {
+        val p = player.trackSelectionParameters.buildUpon().setTrackTypeDisabled(type, false)
+        if (option == null) p.clearOverridesOfType(type) else p.setOverrideForType(TrackSelectionOverride(option.group.mediaTrackGroup, option.index))
+        player.trackSelectionParameters = p.build()
+    }
+
+    fun turnSubtitlesOff() {
+        player.trackSelectionParameters = player.trackSelectionParameters.buildUpon().clearOverridesOfType(C.TRACK_TYPE_TEXT).setTrackTypeDisabled(C.TRACK_TYPE_TEXT, true).build()
+    }
+
+    /** The picture heights the stream offers, largest first. */
+    fun heights(): List<Int> = tracks.groups.filter { it.type == C.TRACK_TYPE_VIDEO }
+        .flatMap { g -> (0 until g.length).map { g.getTrackFormat(it).height } }.filter { it > 0 }.distinct().sortedDescending()
+
+    fun changeQuality(height: Int?) { maxHeight = height; applyVideoLimits() }
+    fun changeSaveData(on: Boolean) { saveData = on; applyVideoLimits() }
+
+    private fun applyVideoLimits() {
+        val h = listOfNotNull(maxHeight, if (saveData) SAVE_DATA_HEIGHT else null).minOrNull()
+        val p = player.trackSelectionParameters.buildUpon()
+        if (h == null) p.clearVideoSizeConstraints() else p.setMaxVideoSize(Int.MAX_VALUE, h)
+        p.setMaxVideoBitrate(if (saveData) SAVE_DATA_BITRATE else Int.MAX_VALUE)
+        player.trackSelectionParameters = p.build()
+    }
+
+    private fun trackLabel(f: androidx.media3.common.Format, type: Int): String {
+        val lang = f.language?.takeIf { it.isNotEmpty() && it != C.LANGUAGE_UNDETERMINED }?.let { java.util.Locale.forLanguageTag(it).displayLanguage }
+        val channels = if (type == C.TRACK_TYPE_AUDIO && f.channelCount > 0) when (f.channelCount) { 1 -> "Mono"; 2 -> "Stereo"; 6 -> "5.1"; 8 -> "7.1"; else -> "${f.channelCount} ch" } else null
+        return listOfNotNull(f.label ?: lang, if (f.label != null) lang?.takeIf { it != f.label } else null, channels).joinToString(" · ").ifEmpty { "Track ${f.id ?: ""}".trim() }
     }
 
     fun togglePause() {
         if (player.isPlaying) player.pause() else player.play()
     }
 
-    /** Moves by [deltaMs] from where a pending seek is going; presses in quick succession add up. */
-    fun seekBy(deltaMs: Long) = seekTo(positionMs + deltaMs)
+    /** Moves by [deltaMs] from where a pending seek is going; presses in quick succession add up. Live moves within its window. */
+    fun seekBy(deltaMs: Long) = if (live) liveSeekBy(deltaMs) else seekTo(positionMs + deltaMs)
 
     fun seekTo(targetMs: Long) {
         val t = ticket ?: return
@@ -219,6 +334,13 @@ class PlayerController(
             }
             seekTarget = null
         }
+    }
+
+    companion object {
+        /** The server's live window when the stream doesn't say (REELTINEE_LIVE_WINDOW's default). */
+        const val LIVE_WINDOW_MS = 3 * 60_000L
+        const val SAVE_DATA_HEIGHT = 720
+        const val SAVE_DATA_BITRATE = 3_000_000
     }
 
     fun release() {

@@ -2,13 +2,20 @@ package io.github.reeltinee.app
 
 import android.content.Intent
 import androidx.compose.ui.test.ExperimentalTestApi
+import androidx.compose.ui.semantics.getOrNull
+import androidx.compose.ui.test.assert
+import androidx.compose.ui.test.hasContentDescription
+import androidx.compose.ui.test.hasTestTag
 import androidx.compose.ui.test.hasText
+import androidx.compose.ui.test.isFocused
 import androidx.compose.ui.test.junit4.createEmptyComposeRule
+import androidx.compose.ui.test.requestFocus
 import androidx.test.core.app.ActivityScenario
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import androidx.test.uiautomator.UiDevice
 import org.junit.After
+import org.junit.Assert.assertEquals
 import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -38,7 +45,24 @@ class DemoFlowTest {
         scenario?.close()
     }
 
-    private fun waitFor(text: String, ms: Long = 15_000) = compose.waitUntilAtLeastOneExists(hasText(text, substring = true), ms)
+    /** Waits for [text]; on a timeout the failure carries what the screen showed, to see why. */
+    private fun waitFor(text: String, ms: Long = 15_000) {
+        try {
+            compose.waitUntilAtLeastOneExists(hasText(text, substring = true), ms)
+        } catch (e: androidx.compose.ui.test.ComposeTimeoutException) {
+            // One line: the instrumentation report keeps only a few lines of a failure.
+            val seen = runCatching {
+                compose.onAllNodes(androidx.compose.ui.test.SemanticsMatcher("any") { true }, useUnmergedTree = true)
+                    .fetchSemanticsNodes(atLeastOneRootRequired = false).mapNotNull { n ->
+                        val c = n.config
+                        val t = c.getOrNull(androidx.compose.ui.semantics.SemanticsProperties.Text)?.joinToString { it.text }
+                        val f = c.getOrNull(androidx.compose.ui.semantics.SemanticsProperties.Focused) == true
+                        when { t != null && f -> "[$t]*"; t != null -> t; f -> "*focus*"; else -> null }
+                    }.joinToString(" | ")
+            }.getOrDefault("(no tree)")
+            throw AssertionError("'$text' never showed. Screen: $seen", e)
+        }
+    }
 
     private fun press(vararg keys: String) {
         for (k in keys) {
@@ -55,23 +79,41 @@ class DemoFlowTest {
         }
     }
 
-    @Test fun homeLeadsWithTheFocusedCard() {
+    @Test fun downFromTheHomeTabLandsOnContinueWatchingAndRightMovesTheBackdrop() {
         launch()
-        waitFor("Continue watching")
-        press("down", "right")
-        // The focused card (the second of Continue watching) tells its story at the top of the screen.
+        waitFor("Continue Watching")
+        // Down lands on the first card (The Long Light); Right moves to the second, whose story leads.
+        press("down")
+        waitFor("A lighthouse keeper's last winter")
+        press("right")
         waitFor("Two sisters, one borrowed truck")
+        // Right never leaves the row: past its last card focus stays in Continue Watching.
+        press("right", "right", "right", "right", "right", "right", "right", "right")
+        waitFor("LIVE ·")
+    }
+
+    @Test fun homeHasOnlyItsFourRows() {
+        launch()
+        waitFor("Continue Watching")
+        waitFor("Unfinished series")
+        // Down moves a row at a time: Continue Watching, Unfinished series, then Your channels.
+        press("down", "down", "down")
+        waitFor("Your channels")
+        for (gone in listOf("Pick up", "On now", "Because you watched", "Up next")) {
+            check(compose.onAllNodes(hasText(gone, substring = true)).fetchSemanticsNodes().isEmpty()) { "$gone is on Home" }
+        }
     }
 
     @Test fun guidePlaysAChannelLiveAndZaps() {
         launch()
-        waitFor("Continue watching")
-        press("right")
+        waitFor("Continue Watching")
+        // Tabs open on OK; Guide | Recordings sits above the guide.
+        press("right", "center")
         waitFor("All channels")
-        press("down", "down", "down")
+        press("down", "down", "down", "down")
         waitFor("min left")
         press("center")
-        waitFor("Change channel")
+        waitFor("CH +")
         press("back", "down")
         // Down changes channel while the controls are hidden.
         waitFor("Cinema Classics")
@@ -79,21 +121,137 @@ class DemoFlowTest {
 
     @Test fun aFilmOpensAndPlaysFromItsDetail() {
         launch()
-        waitFor("Continue watching")
-        press("right", "right")
+        waitFor("Continue Watching")
+        press("right", "right", "center")
         waitFor("Recently added")
-        press("down", "center")
+        // Down past Library's Films | Shows chips to the first poster.
+        press("down", "down", "center")
         waitFor("Mark watched")
         press("center")
         // The player's controls: the title and the time left.
         waitFor("The Long Light")
-        waitFor("-1:")
+        // The detail line and the total time under the bar.
+        waitFor("2024 · Drama")
+        waitFor("1:47:00")
+    }
+
+    @Test fun tabsOpenOnSelectNotOnFocus() {
+        launch()
+        waitFor("Continue Watching")
+        // Passing along the bar leaves Home in place; OK opens the tab.
+        press("right", "right")
+        waitFor("Continue Watching")
+        press("center")
+        waitFor("Films")
+    }
+
+    @Test fun recordingsPlayFromLiveTv() {
+        launch()
+        waitFor("Continue Watching")
+        press("right", "center")
+        waitFor("All channels")
+        // Down lands on the selected chip (Guide); Right then OK opens Recordings.
+        press("down", "right", "center")
+        waitFor("Tidewater Live", 20_000)
+        press("down", "center")
+        // The player's controls (the tabs under it are hidden from the test): the title and the total time.
+        waitFor("Tidewater Live")
+        waitFor("1:41:00")
+    }
+
+    @Test fun dpadSeekMovesThePosition() {
+        launch {
+            action = Intent.ACTION_VIEW
+            data = android.net.Uri.parse("reeltinee://play?ref=m-long-light&t=1500000&title=The%20Long%20Light")
+        }
+        waitFor("25:0")
+        // Back hides the controls; Left then seeks back 10 s, as in Media3's player.
+        press("back", "left")
+        waitFor("24:5")
+    }
+
+    @Test fun liveShowsJumpToLiveWhenBehind() {
+        launch()
+        waitFor("Continue Watching")
+        // Continue Watching: three titles to resume, a next episode, then the live channels.
+        press("down", "right", "right", "right", "right", "center")
+        waitFor("LIVE")
+        waitFor("CH +")
+        // Pause live: the picture falls behind the edge, and Jump to live appears.
+        press("center")
+        waitFor("Jump to live", 20_000)
+    }
+
+    /** On a real TV box Back did nothing once a film was paused. */
+    @Test fun backLeavesAPausedFilm() {
+        launch()
+        waitFor("Continue Watching")
+        // The first card resumes The Long Light.
+        press("down", "center")
+        waitFor("The Long Light")
+        // Pause with OK on play/pause: the controls stay.
+        press("center")
+        waitFor("The Long Light")
+        // Back hides the controls, Back again leaves the player.
+        press("back", "back")
+        waitFor("Continue Watching")
+    }
+
+    /** On the TV box focus sat on the player itself with the controls up, and OK did nothing. */
+    @Test fun okPausesWhenFocusIsOnThePlayerItself() {
+        launch {
+            action = Intent.ACTION_VIEW
+            data = android.net.Uri.parse("reeltinee://play?ref=m-long-light&t=1500000&title=The%20Long%20Light")
+        }
+        waitFor("25:0")
+        compose.waitUntilAtLeastOneExists(androidx.compose.ui.test.hasContentDescription("Pause"), 10_000)
+        compose.onNode(androidx.compose.ui.test.hasTestTag("player")).requestFocus()
+        press("center")
+        compose.waitUntilAtLeastOneExists(androidx.compose.ui.test.hasContentDescription("Play"), 5_000)
+    }
+
+    /** Back from the player lands on the card it was opened from, not the first tab. */
+    @Test fun backFromThePlayerReturnsToTheCard() {
+        launch()
+        waitFor("Continue Watching")
+        press("down", "right", "right", "right", "right", "center")
+        waitFor("CH +")
+        press("back", "back")
+        waitFor("Continue Watching")
+        // OK on the same card opens the same channel again.
+        press("center")
+        waitFor("CH +")
+    }
+
+    /** The same on live TV: paused, Back still leaves. */
+    @Test fun backLeavesPausedLiveTv() {
+        launch()
+        waitFor("Continue Watching")
+        press("down", "right", "right", "right", "right", "center")
+        waitFor("CH +")
+        press("center")
+        waitFor("Jump to live", 20_000)
+        press("back", "back")
+        waitFor("Continue Watching")
+    }
+
+    @Test fun thePanelListsReeltineePreferredFirst() {
+        launch {
+            action = Intent.ACTION_VIEW
+            data = android.net.Uri.parse("reeltinee://play?ref=m-long-light&t=1500000&title=The%20Long%20Light")
+        }
+        waitFor("25:0")
+        // Play/pause has focus; Right twice reaches Subtitles past forward 30 s.
+        press("right", "right", "center")
+        compose.waitUntilAtLeastOneExists(androidx.compose.ui.test.hasTestTag("panel-subtitles-0"), 10_000)
+        compose.onNode(androidx.compose.ui.test.hasTestTag("panel-subtitles-0")).assert(hasText("Reeltinee Preferred", substring = true))
+        compose.onNode(androidx.compose.ui.test.hasTestTag("panel-subtitles-1")).assert(hasText("Off", substring = true))
     }
 
     @Test fun pairingSignsTheTvIn() {
         launch { putExtra("signedOut", true); putExtra("pairPolls", 2) }
         waitFor("RLT-4821")
-        waitFor("Continue watching", 20_000)
+        waitFor("Continue Watching", 20_000)
     }
 
     @Test fun firstRunAsksForTheServer() {
@@ -104,11 +262,11 @@ class DemoFlowTest {
 
     @Test fun backReturnsToTheTabsThenHome() {
         launch()
-        waitFor("Continue watching")
-        press("right", "right")
+        waitFor("Continue Watching")
+        press("right", "right", "center")
         waitFor("Recently added")
         press("down", "back", "back")
-        waitFor("Continue watching")
+        waitFor("Continue Watching")
     }
 
     @Test fun continueWatchingOnTheHomeScreenOpensThePlayerWhereItStopped() {
@@ -118,5 +276,114 @@ class DemoFlowTest {
         }
         waitFor("The Long Light")
         waitFor("25:0")
+    }
+
+    /** The text of the focused card or control, merged as TalkBack reads it. */
+    private fun focusedText(): String {
+        compose.waitUntilAtLeastOneExists(isFocused(), 5_000)
+        val n = compose.onNode(isFocused()).fetchSemanticsNode()
+        return n.config.getOrNull(androidx.compose.ui.semantics.SemanticsProperties.Text)?.joinToString { it.text }.orEmpty()
+    }
+
+    private val film = "reeltinee://play?ref=m-long-light&t=1500000&title=The%20Long%20Light"
+
+    /** The tabs, left to right: Home, Live TV, Library, Search, then the Settings gear (owner decision). */
+    @Test fun tabsAreHomeLiveTvLibrarySearchAndASettingsGear() {
+        launch()
+        waitFor("Continue Watching")
+        val tabs = listOf(
+            hasText("Home") to "Home", hasText("Live TV") to "Live TV", hasText("Library") to "Library",
+            hasContentDescription("Search") to "Search", hasContentDescription("Settings") to "Settings",
+        ).map { (matcher, name) ->
+            val nodes = compose.onAllNodes(matcher, useUnmergedTree = true).fetchSemanticsNodes()
+            check(nodes.size == 1) { "expected one $name tab, found ${nodes.size}" }
+            name to nodes.single().boundsInRoot
+        }
+        val row = tabs.first().second
+        for ((name, b) in tabs) check(kotlin.math.abs(b.center.y - row.center.y) < row.height) { "$name is not on the tab row" }
+        assertEquals(listOf("Home", "Live TV", "Library", "Search", "Settings"), tabs.sortedBy { it.second.left }.map { it.first })
+        // Search and Settings are icons; the gear is the last tab.
+        check(compose.onAllNodes(hasText("Settings"), useUnmergedTree = true).fetchSemanticsNodes().isEmpty()) { "Settings is a label, not a gear" }
+    }
+
+    /** Recently added is Home's last row: Down from it goes nowhere (owner decision). */
+    @Test fun recentlyAddedIsTheLastHomeRow() {
+        launch()
+        waitFor("Continue Watching")
+        // The live cards (and so Your channels) are in once the now-and-nexts have come.
+        waitFor("LIVE ·")
+        // Continue Watching, Unfinished series, Your channels, then Recently added's first poster.
+        press("down", "down", "down", "down")
+        waitFor("Recently added")
+        val poster = focusedText()
+        // Recently added's posters (the demo's first is The Ninth Signal), not a card of a row above.
+        check(poster.contains("The Ninth Signal")) { "Down four times focused '$poster', not Recently added's first poster" }
+        press("down", "down", "down")
+        val after = focusedText()
+        check(after == poster) { "Down from Recently added moved focus to '$after': a row follows it" }
+        check(compose.onAllNodes(hasText("Recently added")).fetchSemanticsNodes().isNotEmpty()) { "Recently added scrolled away" }
+    }
+
+    /** No Reeltinee wordmark or mark over the picture, controls up or hidden (owner decision). */
+    @Test fun noReeltineeMarkDuringPlayback() {
+        launch { action = Intent.ACTION_VIEW; data = android.net.Uri.parse(film) }
+        waitFor("25:0")
+        fun noMark(moment: String) {
+            val mark = hasText("Reeltinee", substring = true, ignoreCase = true).or(hasContentDescription("Reeltinee", substring = true, ignoreCase = true))
+            // The merged tree, as TalkBack reads it: the tabs under the player are hidden from it.
+            val found = compose.onAllNodes(mark).fetchSemanticsNodes().map { it.config }
+            check(found.isEmpty()) { "a Reeltinee mark shows during playback ($moment): $found" }
+        }
+        noMark("controls up")
+        // The controls hide themselves while it plays; the player stays.
+        compose.waitUntilDoesNotExist(hasContentDescription("Pause"), 15_000)
+        check(compose.onAllNodes(hasTestTag("player")).fetchSemanticsNodes().isNotEmpty()) { "the player closed" }
+        noMark("controls hidden")
+    }
+
+    /** Forward skips 30 s on the remote, and the controls offer "Forward 30 seconds" (owner decision). */
+    @Test fun forwardSkipsThirtySeconds() {
+        launch { action = Intent.ACTION_VIEW; data = android.net.Uri.parse(film) }
+        waitFor("25:0")
+        compose.waitUntilAtLeastOneExists(hasContentDescription("Forward 30 seconds"), 5_000)
+        // Pause at 25:0x on play/pause, so the clock holds still; Up puts focus on the seek bar.
+        press("center")
+        compose.waitUntilAtLeastOneExists(hasContentDescription("Play"), 5_000)
+        press("up")
+        compose.waitUntilAtLeastOneExists(hasContentDescription("Seek bar") and isFocused(), 5_000)
+        // On the seek bar Left and Right seek. Back 10, back 10, forward, in quick succession,
+        // add up (the demo clip is 30 s long, so a lone +30 s would run off its end):
+        // -20 +30 lands 10 s on; a forward skip of 10 s would land 10 s back, on 24:5x.
+        for (k in listOf(android.view.KeyEvent.KEYCODE_DPAD_LEFT, android.view.KeyEvent.KEYCODE_DPAD_LEFT, android.view.KeyEvent.KEYCODE_DPAD_RIGHT)) {
+            instrumentation.sendKeyDownUpSync(k)
+        }
+        // Paused at 25:0x (or 25:10 on a slow TV): +10 net lands on 25:1x or 25:2x.
+        val landed = androidx.compose.ui.test.SemanticsMatcher("the clock on 25:1x or 25:2x") { n ->
+            n.config.getOrNull(androidx.compose.ui.semantics.SemanticsProperties.Text).orEmpty().any { Regex("^25:[12][0-9]$").matches(it.text) }
+        }
+        compose.waitUntilAtLeastOneExists(landed, 5_000)
+        // Settled there, not passing through.
+        Thread.sleep(1_000)
+        compose.waitUntilAtLeastOneExists(landed, 1_000)
+    }
+
+    /** Audio starts with Reeltinee Preferred, as Subtitles does (owner decision). */
+    @Test fun theAudioListStartsWithReeltineePreferredToo() {
+        launch { action = Intent.ACTION_VIEW; data = android.net.Uri.parse(film) }
+        waitFor("25:0")
+        // Play/pause has focus; past forward 30 s and Subtitles, Audio.
+        press("right", "right", "right", "center")
+        // The panel opens on Audio's first row, focused.
+        compose.waitUntilAtLeastOneExists(hasTestTag("panel-audio-0") and isFocused(), 10_000)
+        compose.onNode(hasTestTag("panel-audio-0")).assert(hasText("Reeltinee Preferred", substring = true))
+        // The first row under the Audio heading.
+        val heading = compose.onAllNodes(hasText("Audio"), useUnmergedTree = true).fetchSemanticsNodes().first().boundsInRoot
+        val first = compose.onNode(hasTestTag("panel-audio-0")).fetchSemanticsNode().boundsInRoot
+        check(first.top >= heading.bottom) { "Reeltinee Preferred is above the Audio heading" }
+        for (n in compose.onAllNodes(androidx.compose.ui.test.SemanticsMatcher("an audio row") {
+            it.config.getOrNull(androidx.compose.ui.semantics.SemanticsProperties.TestTag)?.startsWith("panel-audio-") == true
+        }).fetchSemanticsNodes()) {
+            check(n.boundsInRoot.top >= first.top) { "an audio track is listed above Reeltinee Preferred" }
+        }
     }
 }

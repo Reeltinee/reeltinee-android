@@ -1,6 +1,7 @@
 package io.github.reeltinee.app.api
 
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
@@ -65,6 +66,8 @@ class ReeltineeClient(
     private var accessToken: String? = null
     private var accessExpiry: Instant = Instant.EPOCH
     private val refreshLock = Mutex()
+    /** Bumped by signOut: a refresh begun before it stores nothing. */
+    @Volatile private var authEpoch = 0
 
     /** Adds the bearer token to a request for the chosen server, never another host. */
     private val authInterceptor = Interceptor { chain ->
@@ -120,6 +123,15 @@ class ReeltineeClient(
     suspend fun pairStart(deviceName: String, deviceKind: String): PairStart =
         send("POST", "/api/v1/auth/pair/start", fields("device_name" to deviceName, "device_kind" to deviceKind), auth = false)
 
+    /**
+     * Ends a pending code (server 1.4.0): a code lasts only while the TV shows it
+     * (owner). Best effort: an older server keeps its
+     * ten-minute limit.
+     */
+    suspend fun pairCancel(secret: String) {
+        runCatching { sendUnit("POST", "/api/v1/auth/pair/cancel", fields("device_secret" to secret), auth = false) }
+    }
+
     /** null while pending; the signed-in user once approved. */
     suspend fun pairPoll(secret: String): Me? {
         val poll: PairPoll = send("POST", "/api/v1/auth/pair/poll", fields("device_secret" to secret), auth = false)
@@ -131,14 +143,22 @@ class ReeltineeClient(
     }
 
     suspend fun signOut() {
-        tokens.read()?.let { refresh ->
-            runCatching { sendUnit("POST", "/api/v1/auth/logout", fields("refresh_token" to refresh), auth = false) }
+        // A refresh in flight finishes first (it holds the lock), so the token signed
+        // out is the newest; the epoch stops any refresh begun later from storing.
+        // Once begun it completes: leaving the screen that asked mustn't leave the tokens.
+        val refresh = withContext(NonCancellable) { refreshLock.withLock {
+            authEpoch++
+            val token = tokens.read()
+            synchronized(this) {
+                accessToken = null
+                accessExpiry = Instant.EPOCH
+            }
+            tokens.write(null)
+            token
+        } }
+        refresh?.let {
+            runCatching { sendUnit("POST", "/api/v1/auth/logout", fields("refresh_token" to it), auth = false) }
         }
-        synchronized(this) {
-            accessToken = null
-            accessExpiry = Instant.EPOCH
-        }
-        tokens.write(null)
     }
 
     // Live TV
@@ -155,6 +175,10 @@ class ReeltineeClient(
 
     suspend fun nowNext(ref: String): NowNext = send("GET", "/api/v1/channels/${q(ref)}/now")
 
+    /** The finished recordings the viewer may watch, newest first. */
+    suspend fun recordings(): List<Recording> =
+        send<RecordingList>("GET", "/api/v1/recordings?state=finished").recordings
+
     // Films and series
 
     suspend fun home(): HomeRows = send("GET", "/api/v1/home")
@@ -169,9 +193,10 @@ class ReeltineeClient(
         return send("GET", p)
     }
 
-    suspend fun search(text: String, limit: Int = 60): List<LibraryItem> =
-        send<ItemPage>("GET", "/api/v1/search?q=${q(text)}&kinds=movie,series&limit=$limit")
-            .items.filter { it.kind == "movie" || it.kind == "series" }
+    suspend fun search(text: String, limit: Int = 60): SearchResult =
+        send<ItemPage>("GET", "/api/v1/search?q=${q(text)}&kinds=movie,series&limit=$limit").let { page ->
+            SearchResult(page.items.filter { it.kind == "movie" || it.kind == "series" }, page.incomplete == true)
+        }
 
     suspend fun item(ref: String): ItemDetail = send("GET", "/api/v1/items/${q(ref)}")
 
@@ -250,13 +275,17 @@ class ReeltineeClient(
         accessToken?.takeIf { accessExpiry.isAfter(clock()) }
     }
 
-    private fun dropAccessToken() = synchronized(this) { accessToken = null }
+    /** Drops [sent] (the token a 401'd request carried), not one refreshed meanwhile. */
+    private fun dropAccessToken(sent: String?) = synchronized(this) {
+        if (sent == null || accessToken == sent) accessToken = null
+    }
 
     internal suspend fun validAccessToken(): String {
         currentToken()?.let { return it }
         // One refresh at a time: a rotated refresh token reused past the server's 30 s grace ends the session.
         refreshLock.withLock {
             currentToken()?.let { return it }
+            val epoch = authEpoch
             val token = tokens.read() ?: throw ClientError.SignedOut()
             val fresh: Tokens = try {
                 send("POST", "/api/v1/auth/refresh", fields("refresh_token" to token), auth = false)
@@ -267,6 +296,7 @@ class ReeltineeClient(
                 }
                 throw e
             }
+            if (authEpoch != epoch) throw ClientError.SignedOut()
             store(fresh.accessToken, fresh.refreshToken, fresh.expiresIn)
             return fresh.accessToken
         }
@@ -288,8 +318,9 @@ class ReeltineeClient(
         var response = raw(method, path, body, auth, slow)
         if (response.code == 401 && auth) {
             // The access token was revoked or lapsed early: refresh once and retry.
+            val sent = response.request.header("Authorization")?.removePrefix("Bearer ")
             response.close()
-            dropAccessToken()
+            dropAccessToken(sent)
             response = raw(method, path, body, auth, slow)
         }
         response.use { res ->
@@ -349,7 +380,12 @@ class ReeltineeClient(
             a.scheme == b.scheme && a.host.equals(b.host, ignoreCase = true) && a.port == b.port
 
         /** Escapes a value for a query or one path segment (refs and cursors are opaque). */
-        fun q(value: String): String = URLEncoder.encode(value, "UTF-8").replace("+", "%20")
+        fun q(value: String): String {
+            // Never a dot segment, which resolving the path would climb out with; OkHttp
+            // reads %2E as a dot too, so such a value is refused.
+            require(value != "." && value != "..") { "not a path segment: $value" }
+            return URLEncoder.encode(value, "UTF-8").replace("+", "%20")
+        }
 
         fun iso(t: Instant): String = DateTimeFormatter.ISO_INSTANT.format(t.truncatedTo(java.time.temporal.ChronoUnit.SECONDS))
 

@@ -11,6 +11,14 @@ cleanup() {
   adb uninstall "$pkg.test" >/dev/null 2>&1 || true
   adb uninstall "$pkg" >/dev/null 2>&1 || true
 }
+# The adb server is shared: a real TV may be attached beside the emulator. Use the emulator
+# unless ANDROID_SERIAL names a device.
+if [ -z "${ANDROID_SERIAL:-}" ]; then
+  ANDROID_SERIAL=$(adb devices | awk '$1 ~ /^emulator-/ && $2 == "device" { print $1; exit }')
+  [ -n "$ANDROID_SERIAL" ] || { echo "no emulator attached to the adb server" >&2; adb devices >&2; exit 1; }
+  export ANDROID_SERIAL
+fi
+echo "UI tests on $ANDROID_SERIAL"
 trap cleanup EXIT
 adb wait-for-device
 adb install -r -t "$app" >/dev/null

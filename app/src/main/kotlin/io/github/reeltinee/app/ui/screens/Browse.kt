@@ -173,14 +173,16 @@ fun BrowseScreen(rows: List<BrowseRow>, empty: String?) {
                                 RowStyle.Posters -> PosterCard(item, onClick = open, onFocus = { focused = item }, modifier = entry)
                                 RowStyle.Wide -> WideCard(
                                     title = item.title,
-                                    subtitle = item.durationMs?.let { d -> "${Format.minutes((d - (item.positionMs ?: 0)).coerceAtLeast(0))} left" },
+                                    subtitle = if (item.kind == "episode" && (item.positionMs ?: 0) <= 0) item.seriesTitle
+                                        else item.durationMs?.let { d -> "${Format.minutes((d - (item.positionMs ?: 0)).coerceAtLeast(0))} left" },
                                     image = details[item.ref]?.first ?: item.image,
                                     onClick = open, onFocus = { focused = item }, progress = item.watched, modifier = entry,
                                 )
                                 RowStyle.Channels -> WideCard(
                                     title = item.now?.title ?: item.title,
                                     subtitle = listOfNotNull(item.asChannel().numberText, item.title).joinToString("  "),
-                                    image = item.now?.backdrop ?: item.now?.image,
+                                    image = item.now?.let { HomeModel.liveArt(it).path },
+                                    imageLandscapeOnly = item.now?.let { HomeModel.liveArt(it).landscapeOnly } ?: false,
                                     onClick = open, onFocus = { focused = item },
                                     progress = item.now?.let { p -> fraction(p.startAt, p.stopAt, now) },
                                     badge = "LIVE", logo = item.image, modifier = entry,
@@ -198,31 +200,6 @@ fun fraction(a: Instant, b: Instant, now: Instant): Float {
     val total = (b.toEpochMilli() - a.toEpochMilli()).toFloat()
     if (total <= 0) return 0f
     return ((now.toEpochMilli() - a.toEpochMilli()) / total).coerceIn(0f, 1f)
-}
-
-@Composable
-fun HomeScreen() {
-    val nav = LocalNav.current
-    val client = LocalServices.current.client
-    var rows by remember { mutableStateOf<List<BrowseRow>>(emptyList()) }
-    var empty by remember { mutableStateOf<String?>(null) }
-    val returns = LocalReturns.current
-    LaunchedEffect(client, returns) {
-        nav.load { client.home() }
-            .onSuccess { home ->
-                rows = home.rows.filter { it.items.isNotEmpty() }.map { r ->
-                    val style = when {
-                        r.items.all { it.isChannel } -> RowStyle.Channels
-                        r.id == "continue_watching" -> RowStyle.Wide
-                        else -> RowStyle.Posters
-                    }
-                    BrowseRow(r.id, r.title.ifEmpty { r.id }, r.items, style)
-                }
-                if (rows.isEmpty()) empty = "Nothing here yet. Your server's films, shows and channels will show up here."
-            }
-            .onFailure { empty = it.message ?: "Couldn't reach your server." }
-    }
-    BrowseScreen(rows, empty)
 }
 
 /** Films or series as Google TV shows a catalogue: recently added, top rated, then a shelf per genre. */

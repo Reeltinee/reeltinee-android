@@ -37,8 +37,10 @@ class ReeltineeClientTest {
                         if (request.body?.utf8()?.contains("revoked") == true) json(401, """{"error":{"code":"unauthorized","message":"no"}}""")
                         else json(200, """{"access_token":"a$n","refresh_token":"r$n","expires_in":900}""")
                     }
+                    path == "/api/v1/auth/pair/cancel" -> MockResponse.Builder().code(204).build()
                     path == "/api/v1/auth/pair/poll" -> json(200, """{"status":"approved","access_token":"pa","refresh_token":"pr","expires_in":900,"user":{"id":"u","username":"morgan"}}""")
                     path == "/api/v1/home" -> json(200, """{"rows":[{"id":"on_now","title":"On now","items":[{"ref":"ch1","kind":"channel","title":"One","number":4,"now":{"start":"2026-11-29T00:00:00Z","stop":"2026-11-29T01:00:00-06:00","title":"News"}}]}],"extra":true}""")
+                    path == "/api/v1/search" -> json(200, """{"items":[{"ref":"m1","kind":"movie","title":"Blade Runner"},{"ref":"c1","kind":"channel","title":"Blade TV"}],"incomplete":true}""")
                     path == "/api/v1/playback" -> json(429, "").newBuilder().addHeader("Retry-After", "7").build()
                     path.startsWith("/api/v1/items/") -> json(404, """{"error":{"code":"not_found","message":"No such title."}}""")
                     else -> json(500, "oops")
@@ -75,6 +77,12 @@ class ReeltineeClientTest {
         val e = runCatching { c.home() }.exceptionOrNull()
         assertTrue(e is ClientError.SignedOut)
         assertNull(tokens.read())
+    }
+
+    @Test fun aSearchSaysWhenASourceIsStillSearching() = runBlocking {
+        val result = client().search("blade")
+        assertEquals(listOf("m1"), result.items.map { it.ref })
+        assertTrue(result.incomplete)
     }
 
     @Test fun serverErrorsCarryTheirMessage() = runBlocking {
@@ -128,6 +136,14 @@ class ReeltineeClientTest {
         assertEquals(0, refreshes.get())
     }
 
+    /** Owner rule: leaving sign-in ends the code on the server. */
+    @Test fun cancellingACodeSendsTheDeviceSecretWithoutAToken() = runBlocking {
+        client(token = null).pairCancel("kd_x")
+        val r = synchronized(requests) { requests.single { it.url.encodedPath == "/api/v1/auth/pair/cancel" } }
+        assertTrue(r.body?.utf8()?.contains("\"device_secret\":\"kd_x\"") == true)
+        assertEquals(null, r.headers["Authorization"])
+    }
+
     @Test fun discoveryAndCompatibilityNeedNoToken() = runBlocking {
         val c = client(null)
         assertEquals(ServerCompat.Verdict.Supported, c.compatibility())
@@ -148,5 +164,21 @@ class ReeltineeClientTest {
 
     @Test fun refsAreEscapedAsOnePathSegment() {
         assertEquals("a%2Fb%20c", ReeltineeClient.q("a/b c"))
+        // Review: never a dot segment.
+        for (dot in listOf(".", "..")) {
+            assertTrue(runCatching { ReeltineeClient.q(dot) }.isFailure)
+        }
+        assertEquals("..a", ReeltineeClient.q("..a"))
+    }
+
+    // Review: sign-out leaves no token behind and sends the newest one.
+    @Test fun signOutForgetsTheTokenAndLogsOutWithIt() = runBlocking {
+        val tokens = TokenStore.Memory("r0")
+        val c = ReeltineeClient(server.url("/"), tokens)
+        c.home()
+        c.signOut()
+        assertNull(tokens.read())
+        val logout = synchronized(requests) { requests.last { it.url.encodedPath == "/api/v1/auth/logout" } }
+        assertTrue(logout.body?.utf8()?.contains("r1") == true)
     }
 }

@@ -2,6 +2,7 @@ package io.github.reeltinee.app.ui
 
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
+import androidx.compose.foundation.basicMarquee
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -21,10 +22,14 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Brush
@@ -47,6 +52,7 @@ import coil3.request.ImageRequest
 import coil3.request.crossfade
 import io.github.reeltinee.app.api.LibraryItem
 import io.github.reeltinee.app.api.ReeltineeClient
+import io.github.reeltinee.app.ui.screens.HomeModel
 import java.time.Instant
 import java.time.ZoneId
 import java.time.format.DateTimeFormatter
@@ -72,16 +78,24 @@ fun ProvideServices(client: ReeltineeClient, content: @Composable () -> Unit) {
 
 /** A picture by the path the server gave; nothing while there's none. */
 @Composable
-fun RemoteImage(path: String?, modifier: Modifier = Modifier, contentScale: ContentScale = ContentScale.Crop) {
+fun RemoteImage(
+    path: String?,
+    modifier: Modifier = Modifier,
+    contentScale: ContentScale = ContentScale.Crop,
+    /** Show it only once it has loaded and measured landscape: a poster stays hidden. */
+    landscapeOnly: Boolean = false,
+) {
     if (path.isNullOrEmpty()) return
     val s = LocalServices.current
     val context = LocalContext.current
+    var shown by remember(path, landscapeOnly) { mutableStateOf(!landscapeOnly) }
     AsyncImage(
         model = remember(path) { ImageRequest.Builder(context).data(s.client.url(path)).build() },
         imageLoader = s.images,
         contentDescription = null,
         contentScale = contentScale,
-        modifier = modifier,
+        onSuccess = if (landscapeOnly) { st -> shown = HomeModel.isLandscape(st.result.image.width, st.result.image.height) } else null,
+        modifier = modifier.alpha(if (shown) 1f else 0f),
     )
 }
 
@@ -132,12 +146,24 @@ fun WideCard(
     progress: Float? = null,
     badge: String? = null,
     logo: String? = null,
+    /** A LIVE badge in the live colour; false gives a quieter label (RESUME, NEXT EPISODE). */
+    badgeLive: Boolean = true,
+    /** The bar's colour: airtime differs from the viewer's own progress. */
+    progressColor: Color? = null,
+    /** [image] may be a poster: show it only if it measures landscape. */
+    imageLandscapeOnly: Boolean = false,
 ) {
     val brand = LocalBrand.current
+    // A long title or line scrolls on the focused card instead of being cut off
+    // ("Blade Runner 2099 · S1 · E3 · Hades").
+    var focused by remember { mutableStateOf(false) }
     Column(modifier.width(width)) {
         Card(
             onClick = onClick,
-            modifier = Modifier.fillMaxWidth().aspectRatio(16f / 9f).onFocusChanged { if (it.isFocused) onFocus() },
+            modifier = Modifier.fillMaxWidth().aspectRatio(16f / 9f).onFocusChanged {
+                focused = it.isFocused
+                if (it.isFocused) onFocus()
+            },
             shape = CardDefaults.shape(WideShape),
             colors = CardDefaults.colors(containerColor = brand.surface),
             scale = CardDefaults.scale(focusedScale = 1.1f),
@@ -145,39 +171,49 @@ fun WideCard(
             glow = cardGlow(),
         ) {
             Box(Modifier.fillMaxSize()) {
-                RemoteImage(image, Modifier.fillMaxSize())
+                RemoteImage(image, Modifier.fillMaxSize(), landscapeOnly = imageLandscapeOnly)
                 if (logo != null) {
                     Box(
                         Modifier.align(Alignment.BottomStart).padding(8.dp).size(56.dp, 36.dp)
                             .clip(RoundedCornerShape(6.dp)).background(brand.background.copy(alpha = 0.85f)),
                     ) { RemoteImage(logo, Modifier.fillMaxSize().padding(4.dp), ContentScale.Fit) }
                 }
-                if (badge != null) LiveBadge(badge, Modifier.align(Alignment.TopStart).padding(8.dp))
-                progress?.let { ProgressLine(it, Modifier.align(Alignment.BottomCenter)) }
+                if (badge != null) LiveBadge(badge, Modifier.align(Alignment.TopStart).padding(8.dp), live = badgeLive)
+                progress?.let { ProgressLine(it, Modifier.align(Alignment.BottomCenter), progressColor) }
             }
         }
         Spacer(Modifier.height(10.dp))
-        Text(title, style = MaterialTheme.typography.titleSmall, color = brand.text, maxLines = 1, overflow = TextOverflow.Ellipsis)
-        if (subtitle != null) {
-            Text(subtitle, style = MaterialTheme.typography.bodySmall, color = brand.textMuted, maxLines = 1, overflow = TextOverflow.Ellipsis)
-        }
+        CardLine(title, focused, MaterialTheme.typography.titleSmall, brand.text)
+        if (subtitle != null) CardLine(subtitle, focused, MaterialTheme.typography.bodySmall, brand.textMuted)
+    }
+}
+
+/** One line under a card: cut off with an ellipsis, or scrolling while the card has focus. */
+@Composable
+private fun CardLine(text: String, focused: Boolean, style: androidx.compose.ui.text.TextStyle, color: Color) {
+    if (focused) {
+        Text(text, style = style, color = color, maxLines = 1, softWrap = false,
+            modifier = Modifier.basicMarquee(iterations = Int.MAX_VALUE, initialDelayMillis = 1200))
+    } else {
+        Text(text, style = style, color = color, maxLines = 1, overflow = TextOverflow.Ellipsis)
     }
 }
 
 @Composable
-fun LiveBadge(text: String = "LIVE", modifier: Modifier = Modifier) {
+fun LiveBadge(text: String = "LIVE", modifier: Modifier = Modifier, live: Boolean = true) {
     val brand = LocalBrand.current
     Text(
-        text, style = MaterialTheme.typography.labelSmall, color = brand.liveText,
-        modifier = modifier.clip(RoundedCornerShape(4.dp)).background(brand.live).padding(horizontal = 6.dp, vertical = 2.dp),
+        text, style = MaterialTheme.typography.labelSmall, color = if (live) brand.liveText else brand.text,
+        modifier = modifier.clip(RoundedCornerShape(4.dp)).background(if (live) brand.live else brand.background.copy(alpha = 0.8f))
+            .padding(horizontal = 6.dp, vertical = 2.dp),
     )
 }
 
 @Composable
-fun ProgressLine(fraction: Float, modifier: Modifier = Modifier) {
+fun ProgressLine(fraction: Float, modifier: Modifier = Modifier, color: Color? = null) {
     val brand = LocalBrand.current
     Box(modifier.fillMaxWidth().height(4.dp).background(brand.background.copy(alpha = 0.6f))) {
-        Box(Modifier.fillMaxHeight().fillMaxWidth(fraction.coerceIn(0f, 1f)).background(brand.progress))
+        Box(Modifier.fillMaxHeight().fillMaxWidth(fraction.coerceIn(0f, 1f)).background(color ?: brand.progress))
     }
 }
 

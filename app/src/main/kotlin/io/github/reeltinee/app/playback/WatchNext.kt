@@ -105,6 +105,7 @@ object WatchNext {
     }
 
     private const val TAG = "ReeltineeWatchNext"
+    private const val MAX_POSTER_BYTES = 10L shl 20
 
     /** The row's entry this app made for [ref], if any (an app sees only its own). */
     @SuppressLint("RestrictedApi")
@@ -125,8 +126,17 @@ object WatchNext {
         val file = File(PosterProvider.dir(context), name)
         if (!file.exists()) {
             client.http.newCall(Request.Builder().url(client.url(path)).build()).execute().use { res ->
+                // Artwork only, and not too much of it: the path can come from a launcher
+                // intent any app may send, and the cache is readable by the launcher, so
+                // an API answer fetched with the token never lands there.
                 if (!res.isSuccessful) return null
-                file.writeBytes(res.body.bytes())
+                if (res.body.contentType()?.type != "image") return null
+                if (res.body.contentLength() > MAX_POSTER_BYTES) return null
+                val bytes = res.body.source().let { src ->
+                    if (src.request(MAX_POSTER_BYTES + 1)) return null
+                    src.buffer.readByteArray()
+                }
+                file.writeBytes(bytes)
             }
         }
         return Uri.Builder().scheme("content").authority(PosterProvider.authority(context)).appendPath(name).build()
@@ -157,6 +167,11 @@ class PosterProvider : ContentProvider() {
     companion object {
         private val NAME = Regex("[0-9a-f]{32}\\.img")
         fun authority(context: Context) = "${context.packageName}.posters"
-        fun dir(context: Context) = File(context.cacheDir, "posters").apply { mkdirs() }
+        // posters-v2: only image responses. The old cache could hold
+        // anything an intent named, so it goes on first use.
+        fun dir(context: Context): File {
+            File(context.cacheDir, "posters").takeIf { it.exists() }?.deleteRecursively()
+            return File(context.cacheDir, "posters-v2").apply { mkdirs() }
+        }
     }
 }
