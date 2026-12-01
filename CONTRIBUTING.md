@@ -12,7 +12,7 @@ security problem privately; see [SECURITY.md](SECURITY.md).
 
 ## Building and testing
 
-See [README.md](README.md). The tests run against a demo catalogue inside debug
+See [README.md](README.md). The tests run against a demo catalog inside debug
 builds, so you need no Reeltinee server, account or signing.
 
 ## Pull requests

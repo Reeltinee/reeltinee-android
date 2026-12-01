@@ -60,7 +60,7 @@ class ReeltineeClient(
     private val tokens: TokenStore,
     baseHttp: OkHttpClient = OkHttpClient(),
     private val clock: () -> Instant = Instant::now,
-    /** The demo catalogue's clip is an app asset; a real server's URLs are only ever http(s). */
+    /** The demo catalog's clip is an app asset; a real server's URLs are only ever http(s). */
     private val allowAssets: Boolean = false,
 ) {
     private var accessToken: String? = null
@@ -85,7 +85,7 @@ class ReeltineeClient(
         .addInterceptor(authInterceptor)
         .build()
 
-    /** For calls that wait on FFmpeg: starting a programme from the archive can take 20 s and more. */
+    /** For calls that wait on FFmpeg: starting a program from the archive can take 20 s and more. */
     private val slowHttp: OkHttpClient = http.newBuilder().readTimeout(90, TimeUnit.SECONDS).build()
 
     // A call with a body (tokens, codes, positions) never follows a redirect: a 307 or 308
@@ -220,7 +220,7 @@ class ReeltineeClient(
 
     // Playback
 
-    /** A channel live (HLS, not the raw ingest), or with [catchup] a past programme of it. */
+    /** A channel live (HLS, not the raw ingest), or with [catchup] a past program of it. */
     suspend fun playChannel(ref: String, profile: DeviceProfile, catchup: Programme? = null, startMs: Long = 0): Ticket =
         send(
             "POST", "/api/v1/playback",

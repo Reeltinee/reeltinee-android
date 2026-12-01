@@ -119,6 +119,8 @@ data class LibraryItem(
     val year: Int? = null,
     val number: Double? = null,
     val image: String? = null,
+    /** The server's one rating, 0 to 10 (Start a series shows it); absent when unknown. */
+    val rating: Double? = null,
     val ratings: Ratings? = null,
     val genres: List<String>? = null,
     val parent: String? = null,

@@ -9,10 +9,12 @@ import io.github.reeltinee.app.api.Programme
 import java.time.Instant
 
 /**
- * Home's rows, built as the web app builds them
- * (reeltinee web/src/lib/home.ts): Continue Watching (titles to resume, next
- * episodes, then channels live now), Unfinished series, Your channels and
- * Recently added. Nothing else from the server's home goes on Home.
+ * Home's rows, built as the web app builds them (reeltinee web/src/lib/home.ts;
+ * owner's pick, 2026-12-01): Continue Watching (titles to resume,
+ * next episodes, then channels live now), Unfinished series then Start a
+ * series, Your channels, Favorites, Top rated you haven't seen, New films and
+ * New episodes. Never "Because you watched" (owner, 2026-11-29); nothing else
+ * from the server's home goes on Home.
  */
 object HomeModel {
     /** At most this many LIVE cards in Continue Watching. */
@@ -29,6 +31,9 @@ object HomeModel {
 
     private fun row(home: HomeRows?, id: String) = home?.rows?.firstOrNull { it.id == id }?.items.orEmpty()
     private fun titles(home: HomeRows?, id: String) = row(home, id).filter { !it.isChannel }
+    /** A row's titles, or null when the server didn't send that row (an older server). */
+    private fun titlesOrNull(home: HomeRows?, id: String) =
+        home?.rows?.firstOrNull { it.id == id }?.items?.filter { !it.isChannel }
     private fun channels(home: HomeRows?, id: String) = row(home, id).filter { it.isChannel }.map { it.ref }
 
     /** The channels Continue Watching's LIVE cards may come from: recent_channels, else on_now. Twice the cards, as some have nothing on. */
@@ -37,8 +42,13 @@ object HomeModel {
         return (recent.ifEmpty { channels(home, "on_now").distinct() }).take(LIVE_IN_ROW * 2)
     }
 
-    /** Your channels: the favourite channels. */
-    fun yourChannelRefs(home: HomeRows?): List<String> = channels(home, "favorites").distinct().take(YOUR_CHANNELS_MAX)
+    /**
+     * Your channels (owner, 2026-12-01): the favorite channels, then the ones watched most
+     * (recent_channels), then the most watched (on_now's order), so the row stays filled.
+     */
+    fun yourChannelRefs(home: HomeRows?): List<String> =
+        (channels(home, "favorites") + channels(home, "recent_channels") + channels(home, "on_now"))
+            .distinct().take(YOUR_CHANNELS_MAX)
 
     /** Wider than tall by this much counts as landscape (a 4:3 frame is 1.33), as on the web. */
     const val LANDSCAPE = 1.2f
@@ -53,13 +63,13 @@ object HomeModel {
     data class Art(val path: String?, val landscapeOnly: Boolean)
 
     /**
-     * A LIVE card's art: the programme's backdrop, else its image, which is the guide's icon or
+     * A LIVE card's art: the program's backdrop, else its image, which is the guide's icon or
      * the matched film's or series' poster, so it counts only if it turns out landscape.
      */
     fun liveArt(p: Programme): Art =
         p.backdrop?.takeIf { it.isNotBlank() }?.let { Art(it, false) } ?: Art(p.image?.takeIf { it.isNotBlank() }, true)
 
-    /** The programme p, if it is on at now. */
+    /** The program p, if it is on at now. */
     fun airing(p: Programme?, now: Instant): Programme? = p?.takeIf { !it.startAt.isAfter(now) && now.isBefore(it.stopAt) }
 
     /** The channels of refs with something on at now, in refs' order, at most max. */
@@ -87,11 +97,38 @@ object HomeModel {
         return titles(home, "up_next").filter { val s = it.series; s != null && seen.add(s) }
     }
 
-    /** Your channels live now, leaving out those already live in Continue Watching. */
-    fun yourChannels(home: HomeRows?, nn: Map<String, NowNext>, now: Instant, inRow: Set<String>): List<Card.Live> =
-        liveCards(yourChannelRefs(home).filter { it !in inRow }, nn, now)
+    /** Your channels live now. A channel live in Continue Watching stays here too (owner, 2026-12-01). */
+    fun yourChannels(home: HomeRows?, nn: Map<String, NowNext>, now: Instant): List<Card.Live> =
+        liveCards(yourChannelRefs(home), nn, now)
 
-    fun recentlyAdded(home: HomeRows?): List<LibraryItem> = titles(home, "recently_added")
+    /** Start a series: start_series (unwatched series from the libraries, best rated first), less those unfinished. */
+    fun startSeries(home: HomeRows?): List<LibraryItem> {
+        val begun = unfinishedSeries(home).mapNotNull { it.series }.toSet()
+        return titles(home, "start_series").filter { it.ref !in begun }
+    }
+
+    /** A Start a series card's line: "Start S1 E1 · ★ 8.5", the rating left out when unknown. */
+    fun startLine(item: LibraryItem): String {
+        val r = item.rating
+        return if (r != null && r > 0) "Start S1 E1 · ★ " + String.format(java.util.Locale.US, "%.1f", r) else "Start S1 E1"
+    }
+
+    /** Favorites: the favorites row's films and shows (its channels lead Your channels). */
+    fun favoriteTitles(home: HomeRows?): List<LibraryItem> = titles(home, "favorites")
+
+    /** Top rated you haven't seen: top_rated (which leaves out what was started or finished), less Continue Watching's. */
+    fun topRatedUnseen(home: HomeRows?): List<LibraryItem> {
+        val cont = titles(home, "continue_watching").map { it.ref }.toSet()
+        return titles(home, "top_rated").filter { it.ref !in cont }
+    }
+
+    /** New films: new_films; from an older server, recently_added's films. */
+    fun newFilms(home: HomeRows?): List<LibraryItem> =
+        titlesOrNull(home, "new_films") ?: titles(home, "recently_added").filter { it.kind == "movie" }
+
+    /** New episodes: new_series; from an older server, recently_added's series. */
+    fun newEpisodes(home: HomeRows?): List<LibraryItem> =
+        titlesOrNull(home, "new_series") ?: titles(home, "recently_added").filter { it.kind == "series" }
 
     /** How far through p is at now, 0 to 1. */
     fun fraction(p: Programme, now: Instant): Float {
@@ -100,7 +137,7 @@ object HomeModel {
         return ((now.toEpochMilli() - p.startAt.toEpochMilli()) / total).coerceIn(0f, 1f)
     }
 
-    /** When to ask the now-and-nexts again: just after the first programme on now ends, within 5 s and 10 min. */
+    /** When to ask the now-and-nexts again: just after the first program on now ends, within 5 s and 10 min. */
     fun refreshInMs(nn: Collection<NowNext>, now: Instant): Long {
         var wait = 10 * 60_000L
         for (d in nn) {

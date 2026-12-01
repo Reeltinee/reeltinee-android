@@ -19,8 +19,8 @@ with the same server and sign-in, and screens designed for a remote.
   art and story filling the screen, rows of cards beneath (Continue watching,
   On now, Recently added, and whatever else your server offers).
 - **Live TV**: a full-screen guide made for the D-pad. Up and down change
-  channel, left and right move through programmes and through time, and
-  channel categories sit in a row of chips. A programme on now plays live; a
+  channel, left and right move through programs and through time, and
+  channel categories sit in a row of chips. A program on now plays live; a
   past one in the channel's archive plays from its start.
 - **Films and shows**: rows by recently added, top rated and genre; detail
   pages with Resume, My list and Mark watched; seasons and episodes; More like
@@ -65,7 +65,7 @@ release build (`io.github.reeltinee.app`).
 ```
 
 The UI tests drive the app with the D-pad on a connected Android TV device or
-emulator (any one `adb` sees), against a demo catalogue built into debug builds,
+emulator (any one `adb` sees), against a demo catalog built into debug builds,
 and uninstall the debug app and its tests afterwards (a debug build already on
 the device goes too):
 
@@ -74,7 +74,7 @@ the device goes too):
 tools/emulator-tests.sh
 ```
 
-To look around the demo catalogue yourself, or take screenshots
+To look around the demo catalog yourself, or take screenshots
 (`tools/shots.sh <dir>`):
 
 ```sh
@@ -96,7 +96,7 @@ run, and `--ez sunset true` for the other theme.
   screen stack and Back; `screens/` one file per screen.
 - `playback/`: the Media3 player and the server's playback tickets (progress,
   server-side seeks, stop where it got to), the device profile, and Watch Next.
-- `app/src/debug`: the demo catalogue. Release builds don't contain it.
+- `app/src/debug`: the demo catalog. Release builds don't contain it.
 
 ## Privacy
 

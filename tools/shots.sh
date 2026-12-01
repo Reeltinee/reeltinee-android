@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Screenshots of the demo catalogue on a connected Android TV (emulator or box):
+# Screenshots of the demo catalog on a connected Android TV (emulator or box):
 # tools/shots.sh <out dir> [extra am-start args, e.g. --ez sunset true]
 # Every title, channel and picture in them is made up (app/src/debug/.../Demo.kt).
 set -euo pipefail

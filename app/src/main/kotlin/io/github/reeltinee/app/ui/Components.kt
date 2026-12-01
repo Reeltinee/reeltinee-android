@@ -146,9 +146,9 @@ fun WideCard(
     progress: Float? = null,
     badge: String? = null,
     logo: String? = null,
-    /** A LIVE badge in the live colour; false gives a quieter label (RESUME, NEXT EPISODE). */
+    /** A LIVE badge in the live color; false gives a quieter label (RESUME, NEXT EPISODE). */
     badgeLive: Boolean = true,
-    /** The bar's colour: airtime differs from the viewer's own progress. */
+    /** The bar's color: airtime differs from the viewer's own progress. */
     progressColor: Color? = null,
     /** [image] may be a poster: show it only if it measures landscape. */
     imageLandscapeOnly: Boolean = false,

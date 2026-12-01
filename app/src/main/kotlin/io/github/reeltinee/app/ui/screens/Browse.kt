@@ -202,7 +202,7 @@ fun fraction(a: Instant, b: Instant, now: Instant): Float {
     return ((now.toEpochMilli() - a.toEpochMilli()) / total).coerceIn(0f, 1f)
 }
 
-/** Films or series as Google TV shows a catalogue: recently added, top rated, then a shelf per genre. */
+/** Films or series as Google TV shows a catalog: recently added, top rated, then a shelf per genre. */
 @Composable
 fun LibraryScreen(path: String, key: String) {
     val nav = LocalNav.current

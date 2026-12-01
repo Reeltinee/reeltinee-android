@@ -92,7 +92,7 @@ fun RecordingsScreen() {
     var message by remember { mutableStateOf<String?>(null) }
     LaunchedEffect(client, returns) {
         nav.load { client.recordings() }
-            .onSuccess { r -> list = r.filter { it.item != null }; message = if (list!!.isEmpty()) "No recordings yet. Record a programme from the guide on the web or iPhone app." else null }
+            .onSuccess { r -> list = r.filter { it.item != null }; message = if (list!!.isEmpty()) "No recordings yet. Record a program from the guide on the web or iPhone app." else null }
             .onFailure { message = it.message ?: "Couldn't load your recordings." }
     }
     val items = list

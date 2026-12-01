@@ -94,8 +94,8 @@ private data class Focused(val channel: Channel, val programme: Programme?)
 
 /**
  * The full-screen guide, the way a TV's own guide works with a remote: up and down
- * change channel, left and right move through the programmes and page the time
- * window, and the panel at the top tells the focused programme's story.
+ * change channel, left and right move through the programs and page the time
+ * window, and the panel at the top tells the focused program's story.
  */
 @Composable
 fun GuideScreen() {
@@ -209,7 +209,7 @@ private fun InfoPanel(f: Focused?, now: Instant) {
         Column(Modifier.padding(start = Gutter, top = 10.dp, end = 380.dp)) {
             if (f == null) {
                 Text("Live TV", style = MaterialTheme.typography.headlineMedium, color = brand.text)
-                Text("Pick a programme on now to watch it, or one in the archive to watch from its start.", style = MaterialTheme.typography.bodyMedium, color = brand.textMuted)
+                Text("Pick a program on now to watch it, or one in the archive to watch from its start.", style = MaterialTheme.typography.bodyMedium, color = brand.textMuted)
                 return@Column
             }
             Row(verticalAlignment = Alignment.CenterVertically) {

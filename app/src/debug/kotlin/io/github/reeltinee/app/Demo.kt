@@ -28,12 +28,12 @@ import kotlin.math.cos
 import kotlin.math.sin
 
 /**
- * The demo catalogue for debug builds: a canned Reeltinee server, started with
+ * The demo catalog for debug builds: a canned Reeltinee server, started with
  * `adb shell am start -n io.github.reeltinee.app.debug/io.github.reeltinee.app.MainActivity --ez demo true`
  * (plus `--ez signedOut true`, `--ez noServer true` or `--ez sunset true`). Every title,
  * channel and picture is made up here, and the pictures are drawn on the device from the
- * brand's colours, so a screenshot never shows anyone else's artwork, logos or titles.
- * The same catalogue as the iPhone and Apple TV app's store screenshots.
+ * brand's colors, so a screenshot never shows anyone else's artwork, logos or titles.
+ * The same catalog as the iPhone and Apple TV app's store screenshots.
  */
 object Demo {
     const val SERVER = "https://demo.reeltinee.invalid"
@@ -77,8 +77,8 @@ object Demo {
     )
 
     private val shows = listOf(
-        Title("s-harbour", "series", "Harbour Lights", 2023, "Drama", "A harbour town's long summer, one family at a time.", 45, 8.0, 8),
-        Title("s-marigold", "series", "Marigold Lane", 2024, "Comedy", "Neighbours, hedges and a street party nobody planned.", 30, 7.6, 9),
+        Title("s-harbour", "series", "Harbor Lights", 2023, "Drama", "A harbor town's long summer, one family at a time.", 45, 8.0, 8),
+        Title("s-marigold", "series", "Marigold Lane", 2024, "Comedy", "Neighbors, hedges and a street party nobody planned.", 30, 7.6, 9),
         Title("s-night-diner", "series", "The Night Shift Diner", 2022, "Drama", "Midnight to six at the only diner on the highway.", 42, 7.9, 10),
     )
 
@@ -257,8 +257,13 @@ object Demo {
                 JSONObject(mapOf("id" to "recordings", "title" to "Recordings", "items" to JSONArray(listOf(item(films[4]))))),
                 JSONObject(mapOf("id" to "recently_added", "title" to "Recently added", "items" to JSONArray(listOf(films[7], shows[1], films[2], shows[0], films[6], shows[2]).map(::item)))),
                 JSONObject(mapOf("id" to "because_you_watched", "title" to "Because you watched The Long Light", "because" to item(films[0]), "items" to JSONArray(listOf(films[1], films[4], films[6], films[2]).map(::item)))),
-                JSONObject(mapOf("id" to "favorites", "title" to "Favourite channels", "items" to JSONArray(listOf(chans[0], chans[3], chans[4])))),
+                JSONObject(mapOf("id" to "favorites", "title" to "Favorites", "items" to JSONArray(listOf(chans[0], chans[3], chans[4], item(films[2]), item(shows[0]))))),
+                JSONObject(mapOf("id" to "top_rated", "title" to "Top rated you haven't seen", "items" to JSONArray(listOf(films[6], films[1], films[4]).map { item(it).put("rating", 8.7) }))),
                 JSONObject(mapOf("id" to "recent_channels", "title" to "Recently watched", "items" to JSONArray(chans.take(2)))),
+                // Home's rows since 2026-12-01: series to start, and recently added split by kind.
+                JSONObject(mapOf("id" to "start_series", "title" to "Start a series", "items" to JSONArray(listOf(item(shows[1]).put("rating", 8.5), item(shows[2]).put("rating", 8.1))))),
+                JSONObject(mapOf("id" to "new_films", "title" to "New films", "items" to JSONArray(listOf(films[7], films[2], films[6]).map(::item)))),
+                JSONObject(mapOf("id" to "new_series", "title" to "New episodes", "items" to JSONArray(listOf(shows[1], shows[0], shows[2]).map(::item)))),
             )
             return JSONObject(mapOf("rows" to JSONArray(rows)))
         }

@@ -317,7 +317,7 @@ fun PlayerScreen(play: Play, session: Session) {
                     if (line.isNotEmpty()) Text(line, style = MaterialTheme.typography.titleSmall, color = Color.White.copy(alpha = 0.75f), maxLines = 1, overflow = TextOverflow.Ellipsis)
                 }
                 Column(Modifier.align(Alignment.BottomStart).fillMaxWidth().padding(horizontal = 48.dp, vertical = 32.dp)) {
-                    // Times over the bar: elapsed and total; live, the programme's slot and the delay with its pill.
+                    // Times over the bar: elapsed and total; live, the program's slot and the delay with its pill.
                     Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                         if (live) {
                             Text(p?.let { Format.span(it.startAt, it.stopAt) } ?: "", style = MaterialTheme.typography.labelLarge, color = Color.White.copy(alpha = 0.85f))
@@ -370,7 +370,7 @@ fun PlayerScreen(play: Play, session: Session) {
     LaunchedEffect(Unit) { runCatching { playButton.requestFocus() } }
 }
 
-/** Behind the live edge by more than this, the pill turns grey and Jump to live appears. */
+/** Behind the live edge by more than this, the pill turns gray and Jump to live appears. */
 private const val BEHIND_MS = 5_000L
 
 enum class PanelSection(val title: String) { Audio("Audio"), Subtitles("Subtitles"), Quality("Quality"), SaveData("Save data"), PlayOn("Play on") }
@@ -506,6 +506,6 @@ private fun RoundButton(icon: ImageVector, label: String, modifier: Modifier = M
     ) { Icon(icon, contentDescription = label, modifier = Modifier.size(if (big) 38.dp else 26.dp)) }
 }
 
-/** A ring outside a focused control, in the brand's focus colour, so focus shows on any fill. */
+/** A ring outside a focused control, in the brand's focus color, so focus shows on any fill. */
 @Composable
 private fun focusRing() = Border(BorderStroke(3.dp, LocalBrand.current.focus), inset = 4.dp, shape = CircleShape)

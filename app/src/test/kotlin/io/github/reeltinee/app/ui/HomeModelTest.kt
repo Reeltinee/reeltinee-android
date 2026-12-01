@@ -48,10 +48,52 @@ class HomeModelTest {
         assertEquals(listOf("e1", "e3"), HomeModel.unfinishedSeries(h).map { it.ref })
     }
 
-    @Test fun yourChannelsLeaveOutThoseInContinueWatching() {
-        val h = home("favorites" to listOf(ch("c1"), ch("c2"), ch("c3")))
-        val got = HomeModel.yourChannels(h, mapOf(nn("c1"), nn("c2"), nn("c3", on = false)), now, inRow = setOf("c1"))
-        assertEquals(listOf("c2"), got.map { it.channel.ref })
+    /** Owner, 2026-12-01: favorites, then the channels watched most, then the most watched; one live in Continue Watching stays. */
+    @Test fun yourChannelsFallBackAndKeepThoseInContinueWatching() {
+        val h = home(
+            "favorites" to listOf(ch("c1"), film("m1")),
+            "recent_channels" to listOf(ch("c2"), ch("c1")),
+            "on_now" to listOf(ch("c1"), ch("c3"), ch("c4")),
+        )
+        assertEquals(listOf("c1", "c2", "c3", "c4"), HomeModel.yourChannelRefs(h))
+        val got = HomeModel.yourChannels(h, mapOf(nn("c1"), nn("c2"), nn("c3", on = false), nn("c4")), now)
+        assertEquals(listOf("c1", "c2", "c4"), got.map { it.channel.ref })
+        // No favorites: still filled.
+        assertEquals(listOf("c3"), HomeModel.yourChannelRefs(home("favorites" to emptyList(), "on_now" to listOf(ch("c3")))))
+    }
+
+    private fun show(ref: String, rating: Double? = null) = LibraryItem(ref = ref, kind = "series", title = ref, rating = rating)
+
+    /** Owner, 2026-12-01: Start a series follows the unfinished ones, less those already unfinished. */
+    @Test fun startASeriesFollowsUnfinishedSeries() {
+        val h = home("up_next" to listOf(ep("e1", "s1")), "start_series" to listOf(show("s1", 9.1), show("s2", 8.5), show("s3")))
+        assertEquals(listOf("s2", "s3"), HomeModel.startSeries(h).map { it.ref })
+        assertEquals(listOf("Start S1 E1 · ★ 8.5", "Start S1 E1"), HomeModel.startSeries(h).map(HomeModel::startLine))
+        assertEquals("Start S1 E1 · ★ 9.0", HomeModel.startLine(show("x", 9.0)))
+        // Nothing in progress: the row still has series.
+        assertEquals(listOf("s2"), HomeModel.startSeries(home("start_series" to listOf(show("s2", 8.5)))).map { it.ref })
+    }
+
+    /** Owner, 2026-12-01: Favorites are the favorites row's films and shows; its channels lead Your channels. */
+    @Test fun favoritesAreTitlesOnly() {
+        val h = home("favorites" to listOf(ch("c1"), film("m1"), show("s1")))
+        assertEquals(listOf("m1", "s1"), HomeModel.favoriteTitles(h).map { it.ref })
+    }
+
+    /** Owner, 2026-12-01: Top rated you haven't seen, less anything in Continue Watching. */
+    @Test fun topRatedUnseen() {
+        val h = home("continue_watching" to listOf(film("m1")), "top_rated" to listOf(film("m1"), film("m2")))
+        assertEquals(listOf("m2"), HomeModel.topRatedUnseen(h).map { it.ref })
+    }
+
+    /** Owner, 2026-12-01: New films and New episodes; an older server's recently_added is split by kind. */
+    @Test fun newFilmsAndNewEpisodes() {
+        val old = home("recently_added" to listOf(film("m1"), show("s1"), film("m2")))
+        assertEquals(listOf("m1", "m2"), HomeModel.newFilms(old).map { it.ref })
+        assertEquals(listOf("s1"), HomeModel.newEpisodes(old).map { it.ref })
+        val new = home("recently_added" to listOf(film("m1")), "new_films" to listOf(film("m9")), "new_series" to listOf(show("s9")))
+        assertEquals(listOf("m9"), HomeModel.newFilms(new).map { it.ref })
+        assertEquals(listOf("s9"), HomeModel.newEpisodes(new).map { it.ref })
     }
 
     @Test fun airtimeIsHowFarThroughTheProgramme() {
@@ -74,9 +116,9 @@ class HomeModelTest {
         val live = mapOf(nn("c1"), nn("c2"), nn("soon-c"))
         val onHome = HomeModel.continueCards(h, live, now).map { it.key } +
             HomeModel.unfinishedSeries(h).map { it.ref } +
-            HomeModel.yourChannels(h, live, now, inRow = emptySet()).map { it.channel.ref } +
-            HomeModel.recentlyAdded(h).map { it.ref }
-        assertEquals(listOf("r-a", "n-e1", "l-c1", "e1", "c2", "r"), onHome)
+            HomeModel.yourChannels(h, live, now).map { it.channel.ref } +
+            HomeModel.newFilms(h).map { it.ref }
+        assertEquals(listOf("r-a", "n-e1", "l-c1", "e1", "c2", "c1", "r"), onHome)
     }
 
     /** Owner decision: wide cards and Home's backdrop never show a portrait poster. */

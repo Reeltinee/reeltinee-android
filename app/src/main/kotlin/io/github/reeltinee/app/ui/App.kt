@@ -64,7 +64,7 @@ import io.github.reeltinee.app.ui.screens.ServerScreen
 import io.github.reeltinee.app.ui.screens.SettingsScreen
 import kotlinx.coroutines.launch
 
-/** What plays: a channel live (with the guide's channels to zap through), a past programme, or a title. */
+/** What plays: a channel live (with the guide's channels to zap through), a past program, or a title. */
 sealed interface Play {
     data class Live(val channel: Channel, val lineup: List<Channel>) : Play
     data class Catchup(val channel: Channel, val programme: Programme) : Play
@@ -153,7 +153,7 @@ private fun SignedIn(session: Session) {
             }
         }
         BackHandler(enabled = top != null) { nav.back() }
-        // Closing the last screen on top gives focus back to the card or programme it was opened
+        // Closing the last screen on top gives focus back to the card or program it was opened
         // from, not the first tab; the content keeps that place (focusRestorer).
         var covering by remember { androidx.compose.runtime.mutableStateOf(false) }
         LaunchedEffect(top == null) {
@@ -182,7 +182,7 @@ private fun SignedIn(session: Session) {
                 val screenFocus = remember(top) { FocusRequester() }
                 LaunchedEffect(top) { runCatching { screenFocus.requestFocus() } }
                 // The box itself never keeps focus: holding it, no key reached the screen inside and
-                // D-pad moves were all cancelled, so the remote went dead on a real TV box.
+                // D-pad moves were all canceled, so the remote went dead on a real TV box.
                 // Focus that lands on it goes on into the screen.
                 val focusManager = LocalFocusManager.current
                 Box(

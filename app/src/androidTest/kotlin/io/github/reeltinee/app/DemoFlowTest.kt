@@ -22,7 +22,7 @@ import org.junit.runner.RunWith
 
 /**
  * The app on a TV, driven the way a viewer drives it: with the remote's D-pad,
- * against the demo catalogue (debug builds only; nothing leaves the device).
+ * against the demo catalog (debug builds only; nothing leaves the device).
  */
 @OptIn(ExperimentalTestApi::class)
 @RunWith(AndroidJUnit4::class)
@@ -92,14 +92,22 @@ class DemoFlowTest {
         waitFor("LIVE ·")
     }
 
-    @Test fun homeHasOnlyItsFourRows() {
+    /**
+     * Home's rows in the owner's order (2026-12-01), labels in American English, Start a series after the unfinished ones, and none of the rows Home leaves out.
+     */
+    @Test fun homeHasTheOwnersSevenRows() {
         launch()
         waitFor("Continue Watching")
         waitFor("Unfinished series")
-        // Down moves a row at a time: Continue Watching, Unfinished series, then Your channels.
-        press("down", "down", "down")
-        waitFor("Your channels")
-        for (gone in listOf("Pick up", "On now", "Because you watched", "Up next")) {
+        waitFor("Start S1 E1 · ★ 8.5")
+        // Down moves a row at a time: from the tabs to Continue Watching, Unfinished series, then
+        // Your channels and the rows after it, in order.
+        press("down", "down")
+        for (row in listOf("Your channels", "Favorites", "Top rated you haven't seen", "New films", "New episodes")) {
+            press("down")
+            waitFor(row)
+        }
+        for (gone in listOf("Pick up", "On now", "Because you watched", "Up next", "Recently added", "Favourite")) {
             check(compose.onAllNodes(hasText(gone, substring = true)).fetchSemanticsNodes().isEmpty()) { "$gone is on Home" }
         }
     }
@@ -306,22 +314,22 @@ class DemoFlowTest {
         check(compose.onAllNodes(hasText("Settings"), useUnmergedTree = true).fetchSemanticsNodes().isEmpty()) { "Settings is a label, not a gear" }
     }
 
-    /** Recently added is Home's last row: Down from it goes nowhere (owner decision). */
-    @Test fun recentlyAddedIsTheLastHomeRow() {
+    /** New episodes is Home's last row (owner's order, 2026-12-01): Down from it goes nowhere. */
+    @Test fun newEpisodesIsTheLastHomeRow() {
         launch()
         waitFor("Continue Watching")
         // The live cards (and so Your channels) are in once the now-and-nexts have come.
         waitFor("LIVE ·")
-        // Continue Watching, Unfinished series, Your channels, then Recently added's first poster.
-        press("down", "down", "down", "down")
-        waitFor("Recently added")
+        // Continue Watching, Unfinished series, Your channels, Favorites, Top rated, New films, then New episodes.
+        press("down", "down", "down", "down", "down", "down", "down")
+        waitFor("New episodes")
         val poster = focusedText()
-        // Recently added's posters (the demo's first is The Ninth Signal), not a card of a row above.
-        check(poster.contains("The Ninth Signal")) { "Down four times focused '$poster', not Recently added's first poster" }
+        // New episodes' posters (the demo's first is Marigold Lane), not a card of a row above.
+        check(poster.contains("Marigold Lane")) { "Down seven times focused '$poster', not New episodes' first poster" }
         press("down", "down", "down")
         val after = focusedText()
-        check(after == poster) { "Down from Recently added moved focus to '$after': a row follows it" }
-        check(compose.onAllNodes(hasText("Recently added")).fetchSemanticsNodes().isNotEmpty()) { "Recently added scrolled away" }
+        check(after == poster) { "Down from New episodes moved focus to '$after': a row follows it" }
+        check(compose.onAllNodes(hasText("New episodes")).fetchSemanticsNodes().isNotEmpty()) { "New episodes scrolled away" }
     }
 
     /** No Reeltinee wordmark or mark over the picture, controls up or hidden (owner decision). */

@@ -85,9 +85,10 @@ private data class Lead(
 )
 
 /**
- * Home: Continue Watching, whose focused card fills the top of
- * the screen with its art and story, then Unfinished series, Your channels and
- * Recently added. Up and Down move between rows; Left and Right stay in a row.
+ * Home: Continue Watching, whose focused card fills the top of the screen with its art and
+ * story, then Unfinished series (then Start a series), Your channels, Favorites, Top rated you
+ * haven't seen, New films and New episodes (owner, 2026-12-01). Up and Down move
+ * between rows; Left and Right stay in a row.
  */
 @Composable
 fun HomeScreen() {
@@ -97,7 +98,7 @@ fun HomeScreen() {
     var home by remember { mutableStateOf<HomeRows?>(null) }
     var message by remember { mutableStateOf<String?>(null) }
     var nn by remember { mutableStateOf<Map<String, NowNext>>(emptyMap()) }
-    // The clock the live cards draw from: their airtime bars move, and a programme that ends leaves.
+    // The clock the live cards draw from: their airtime bars move, and a program that ends leaves.
     var now by remember { mutableStateOf(Instant.now()) }
     LaunchedEffect(Unit) { while (true) { delay(30_000); now = Instant.now() } }
     // Backdrops and stories of titles, asked once each.
@@ -108,7 +109,7 @@ fun HomeScreen() {
             .onSuccess { home = it; message = null }
             .onFailure { message = it.message ?: "Couldn't reach your server." }
     }
-    // What's on the channels Home shows, asked again just after a programme ends.
+    // What's on the channels Home shows, asked again just after a program ends.
     LaunchedEffect(client, home) {
         val h = home ?: return@LaunchedEffect
         val refs = (HomeModel.liveRefs(h) + HomeModel.yourChannelRefs(h)).distinct()
@@ -128,10 +129,16 @@ fun HomeScreen() {
     }
     val cont = remember(h, nn, now) { HomeModel.continueCards(h, nn, now) }
     val unfinished = remember(h) { HomeModel.unfinishedSeries(h) }
-    val inRow = remember(cont) { cont.filterIsInstance<Card.Live>().map { it.channel.ref }.toSet() }
-    val yours = remember(h, nn, now, inRow) { HomeModel.yourChannels(h, nn, now, inRow) }
-    val added = remember(h) { HomeModel.recentlyAdded(h) }
-    if (cont.isEmpty() && unfinished.isEmpty() && yours.isEmpty() && added.isEmpty()) {
+    // Owner, 2026-12-01: the next episodes, then series to start, so the row is never empty while the library has series.
+    val seriesRow: List<SeriesRowCard> = remember(h) { unfinished.map { SeriesCard(it) } + HomeModel.startSeries(h).map { StartCard(it) } }
+    val yours = remember(h, nn, now) { HomeModel.yourChannels(h, nn, now) }
+    val favorites = remember(h) { HomeModel.favoriteTitles(h) }
+    val topRated = remember(h) { HomeModel.topRatedUnseen(h) }
+    val newFilms = remember(h) { HomeModel.newFilms(h) }
+    val newEpisodes = remember(h) { HomeModel.newEpisodes(h) }
+    if (cont.isEmpty() && seriesRow.isEmpty() && yours.isEmpty() && favorites.isEmpty() && topRated.isEmpty() &&
+        newFilms.isEmpty() && newEpisodes.isEmpty()
+    ) {
         Centered("Nothing here yet. Your server's films, shows and channels will show up here.")
         return
     }
@@ -139,7 +146,8 @@ fun HomeScreen() {
 
     // Titles' backdrops for the 16:9 cards and the lead: Continue Watching and Unfinished series.
     LaunchedEffect(h) {
-        val refs = cont.mapNotNull { (it as? Card.Resume)?.item?.ref ?: (it as? Card.Next)?.item?.ref } + unfinished.mapNotNull { it.series }
+        val refs = cont.mapNotNull { (it as? Card.Resume)?.item?.ref ?: (it as? Card.Next)?.item?.ref } +
+            seriesRow.mapNotNull { (it as? SeriesCard)?.item?.series ?: (it as? StartCard)?.item?.ref }
         for (ref in refs.distinct()) {
             if (details.containsKey(ref)) continue
             nav.load { client.item(ref) }.onSuccess { details[ref] = it.backdrop to it.overview }
@@ -165,13 +173,16 @@ fun HomeScreen() {
             is SeriesCard -> f.item.let { i ->
                 Lead("UNFINISHED SERIES", false, i.seriesTitle ?: i.title, "Next: ${episodeLine(i)}", details[i.series]?.first ?: i.image, null, details[i.series]?.second)
             }
+            is StartCard -> f.item.let { i ->
+                Lead("START A SERIES", false, i.title, HomeModel.startLine(i), details[i.ref]?.first, null, details[i.ref]?.second)
+            }
             is LibraryItem -> Lead(if (f.kind == "series") "SHOW" else "FILM", false, f.title,
                 listOfNotNull(f.year?.toString(), f.genres?.firstOrNull(), Format.rating(f.ratings?.imdb)).joinToString("  ·  ").ifEmpty { null },
                 details[f.ref]?.first, null, details[f.ref]?.second)
             else -> null
         }
     }
-    val lead = leadOf(focused ?: cont.firstOrNull() ?: unfinished.firstOrNull()?.let { SeriesCard(it) })
+    val lead = leadOf(focused ?: cont.firstOrNull() ?: seriesRow.firstOrNull())
     // A poster focused below: ask for its backdrop after a short pause, so a fast scroll doesn't ask for every card.
     LaunchedEffect(focused) {
         val f = focused as? LibraryItem ?: return@LaunchedEffect
@@ -222,33 +233,58 @@ fun HomeScreen() {
                 contentPadding = PaddingValues(top = 44.dp, bottom = 48.dp),
                 verticalArrangement = Arrangement.spacedBy(8.dp),
             ) {
+                // The first row with something in it takes focus coming down from the tabs.
+                val firstRow = listOf("cw" to cont, "unfinished" to seriesRow, "yours" to yours, "favorites" to favorites,
+                    "top_rated" to topRated, "new_films" to newFilms, "new_episodes" to newEpisodes)
+                    .firstOrNull { it.second.isNotEmpty() }?.first
+                fun entry(key: String, i: Int) = if (i == 0 && key == firstRow) Modifier.focusRequester(first) else Modifier
                 row("cw", "Continue Watching", cont) { i, c ->
-                    val entry = if (i == 0) Modifier.focusRequester(first) else Modifier
-                    ContinueCard(c, details, now, entry, onFocus = { focused = c }) { open(nav, c, lineup) }
+                    ContinueCard(c, details, now, entry("cw", i), onFocus = { focused = c }) { open(nav, c, lineup) }
                 }
-                row("unfinished", "Unfinished series", unfinished) { i, item ->
-                    val entry = if (i == 0 && cont.isEmpty()) Modifier.focusRequester(first) else Modifier
-                    WideCard(
-                        title = item.seriesTitle ?: item.title, subtitle = "Next: ${episodeLine(item)}",
-                        image = details[item.series]?.first ?: item.image, modifier = entry,
-                        onFocus = { focused = SeriesCard(item) }, onClick = { item.series?.let { nav.open(Route.Detail(it)) } },
-                    )
+                row("unfinished", "Unfinished series", seriesRow) { i, card ->
+                    when (card) {
+                        is SeriesCard -> card.item.let { item ->
+                            WideCard(
+                                title = item.seriesTitle ?: item.title, subtitle = "Next: ${episodeLine(item)}",
+                                image = details[item.series]?.first ?: item.image, modifier = entry("unfinished", i),
+                                onFocus = { focused = card }, onClick = { item.series?.let { nav.open(Route.Detail(it)) } },
+                            )
+                        }
+                        is StartCard -> card.item.let { item ->
+                            WideCard(
+                                title = item.title, subtitle = HomeModel.startLine(item),
+                                image = details[item.ref]?.first ?: item.image, modifier = entry("unfinished", i),
+                                onFocus = { focused = card }, onClick = { nav.open(Route.Detail(item.ref)) },
+                            )
+                        }
+                    }
                 }
                 row("yours", "Your channels", yours) { i, c ->
-                    val entry = if (i == 0 && cont.isEmpty() && unfinished.isEmpty()) Modifier.focusRequester(first) else Modifier
-                    ContinueCard(c, details, now, entry, onFocus = { focused = c }) { open(nav, c, lineup) }
+                    ContinueCard(c, details, now, entry("yours", i), onFocus = { focused = c }) { open(nav, c, lineup) }
                 }
-                row("added", "Recently added", added) { i, item ->
-                    val entry = if (i == 0 && cont.isEmpty() && unfinished.isEmpty() && yours.isEmpty()) Modifier.focusRequester(first) else Modifier
-                    PosterCard(item, onClick = { nav.open(Route.Detail(item.ref)) }, onFocus = { focused = item }, modifier = entry)
+                for ((key, title, items) in listOf(
+                    Triple("favorites", "Favorites", favorites),
+                    Triple("top_rated", "Top rated you haven't seen", topRated),
+                    Triple("new_films", "New films", newFilms),
+                    Triple("new_episodes", "New episodes", newEpisodes),
+                )) {
+                    row(key, title, items) { i, item ->
+                        PosterCard(item, onClick = { nav.open(Route.Detail(item.ref)) }, onFocus = { focused = item }, modifier = entry(key, i))
+                    }
                 }
             }
         }
     }
 }
 
+/** A card in the Unfinished series row: the next episode of a series, or a series to start. */
+private sealed interface SeriesRowCard
+
 /** An Unfinished series card's identity, apart from the same episode in Continue Watching. */
-private data class SeriesCard(val item: LibraryItem)
+private data class SeriesCard(val item: LibraryItem) : SeriesRowCard
+
+/** A Start a series card: an unwatched series, "Start S1 E1 · ★ 8.5". */
+private data class StartCard(val item: LibraryItem) : SeriesRowCard
 
 /** A resume card's line: the episode, when the server named its show, and the time left. */
 internal fun resumeLine(i: LibraryItem): String? {

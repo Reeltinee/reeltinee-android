@@ -1,5 +1,5 @@
 # Unit tests, lint and the debug and release builds on every push to main and every
-# pull request (against the app's demo catalogue: no Reeltinee server, account or
+# pull request (against the app's demo catalog: no Reeltinee server, account or
 # signing). The D-pad UI tests (tools/emulator-tests.sh) need an Android TV device or
 # emulator and run before a release.
 name: ci

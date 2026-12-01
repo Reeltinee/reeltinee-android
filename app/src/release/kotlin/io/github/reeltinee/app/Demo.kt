@@ -4,7 +4,7 @@ import android.content.Context
 import android.content.Intent
 import okhttp3.OkHttpClient
 
-/** Release builds have no demo catalogue: the app always talks to the viewer's own server. */
+/** Release builds have no demo catalog: the app always talks to the viewer's own server. */
 object Demo {
     const val SERVER = ""
 

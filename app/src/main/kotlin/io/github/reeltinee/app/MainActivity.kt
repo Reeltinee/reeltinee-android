@@ -15,7 +15,7 @@ class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         // One session for the app's life: a configuration change keeps the screens and the player.
-        // (A fresh launch of the demo catalogue starts it afresh: debug builds and their tests.)
+        // (A fresh launch of the demo catalog starts it afresh: debug builds and their tests.)
         val demo = Demo.mode(intent)
         val reuse = shared?.takeUnless { demo != null && savedInstanceState == null }
         session = reuse ?: Session(applicationContext, demo).also { shared = it }
