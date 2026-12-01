@@ -8,7 +8,7 @@ with the same server and sign-in, and screens designed for a remote.
 
 *Every day's a matinee.*
 
-> **Early build (0.1.0).** It has been tested on the Google TV emulator and
+> **Early build (0.2.0).** It has been tested on the Google TV emulator and
 > against a real Reeltinee server, but not yet on real hardware: a box's own
 > decoders, HDR, Dolby Vision, surround sound and performance are untested.
 > There is no store listing yet; build it yourself (below) or sideload a build.
