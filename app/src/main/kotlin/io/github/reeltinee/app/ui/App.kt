@@ -28,6 +28,22 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.withFrameNanos
 import androidx.compose.runtime.setValue
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.layout.systemBarsPadding
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.outlined.Home
+import androidx.compose.material.icons.outlined.LiveTv
+import androidx.compose.material.icons.outlined.VideoLibrary
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.role
+import androidx.compose.ui.semantics.selected
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.unit.sp
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.FocusDirection
@@ -129,6 +145,7 @@ private fun SignedIn(session: Session) {
             onError = { if (it is ClientError.SignedOut) session.lostSession() },
         )
     }
+    val phone = LocalPhone.current
     val tabFocus = remember { FocusRequester() }
     // Down from any tab lands in that tab's screen, on its first control (Live TV: Guide | Recordings),
     // wherever that control sits under the bar.
@@ -147,6 +164,9 @@ private fun SignedIn(session: Session) {
         // on the tabs, back to Home; on Home's tab, the app goes to the background.
         BackHandler(enabled = top == null) {
             when {
+                // A phone: Back goes to Home, then leaves.
+                phone && tab != 0 -> tab = 0
+                phone -> activity?.moveTaskToBack(true)
                 !tabsFocused -> runCatching { tabFocus.requestFocus() }
                 tab != 0 -> tab = 0
                 else -> activity?.moveTaskToBack(true)
@@ -165,8 +185,10 @@ private fun SignedIn(session: Session) {
             // Under a screen on top, the tabs keep their state but are neither drawn nor read out (TalkBack).
             val covered = if (top != null) Modifier.clearAndSetSemantics { }.graphicsLayer { alpha = 0f } else Modifier
             Column(Modifier.fillMaxSize().then(covered)) {
-                TopBar(tab, onTab = { tab = it }, tabFocus, contentFocus, onFocusChanged = { tabsFocused = it })
-                Box(Modifier.fillMaxSize().focusRequester(contentFocus).focusRestorer().focusGroup()) {
+                // A phone: the brand at the top, the tabs at the bottom under a thumb.
+                if (phone) PhoneHeader()
+                else TopBar(tab, onTab = { tab = it }, tabFocus, contentFocus, onFocusChanged = { tabsFocused = it })
+                Box(Modifier.fillMaxWidth().weight(1f).focusRequester(contentFocus).focusRestorer().focusGroup()) {
                     when (Section.entries[tab]) {
                         Section.Home -> HomeScreen()
                         Section.Live -> LiveScreen()
@@ -175,6 +197,7 @@ private fun SignedIn(session: Session) {
                         Section.Settings -> SettingsScreen(session)
                     }
                 }
+                if (phone) BottomBar(tab, onTab = { tab = it })
             }
             if (top != null) {
                 // A screen on top keeps the remote to itself: focus never wanders to the tabs under it.
@@ -185,8 +208,10 @@ private fun SignedIn(session: Session) {
                 // D-pad moves were all canceled, so the remote went dead on a real TV box.
                 // Focus that lands on it goes on into the screen.
                 val focusManager = LocalFocusManager.current
+                // A phone's detail page keeps clear of the status and navigation bars; the player takes the whole screen.
+                val insets = if (phone && top is Route.Detail) Modifier.background(LocalBrand.current.background).systemBarsPadding() else Modifier
                 Box(
-                    Modifier.fillMaxSize().focusProperties { onExit = { cancelFocusChange() } }.focusRequester(screenFocus)
+                    Modifier.fillMaxSize().then(insets).focusProperties { onExit = { cancelFocusChange() } }.focusRequester(screenFocus)
                         .onFocusChanged { if (it.isFocused) runCatching { focusManager.moveFocus(FocusDirection.Enter) } }
                         .focusable(),
                 ) {
@@ -249,6 +274,47 @@ private fun TopBar(tab: Int, onTab: (Int) -> Unit, tabFocus: FocusRequester, con
         }
     }
     LaunchedEffect(Unit) { runCatching { tabFocus.requestFocus() } }
+}
+
+/** A phone's slim header: the wordmark, below the status bar. */
+@Composable
+private fun PhoneHeader() {
+    Row(Modifier.fillMaxWidth().statusBarsPadding().padding(start = Gutter, end = Gutter, top = 8.dp, bottom = 4.dp)) {
+        Image(painterResource(LocalBrand.current.wordmark), contentDescription = "Reeltinee", modifier = Modifier.height(26.dp))
+    }
+}
+
+/** A phone's tabs: the same five places as the TV's top bar, along the bottom. */
+@Composable
+private fun BottomBar(tab: Int, onTab: (Int) -> Unit) {
+    val brand = LocalBrand.current
+    Row(
+        Modifier.fillMaxWidth().background(brand.surface).navigationBarsPadding().height(64.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Section.entries.forEachIndexed { i, s ->
+            val on = i == tab
+            val icon = when (s) {
+                Section.Home -> Icons.Outlined.Home
+                Section.Live -> Icons.Outlined.LiveTv
+                Section.Library -> Icons.Outlined.VideoLibrary
+                Section.Search -> Icons.Outlined.Search
+                Section.Settings -> Icons.Outlined.Settings
+            }
+            Column(
+                Modifier.weight(1f).fillMaxHeight().tap { onTab(i) }
+                    .semantics(mergeDescendants = true) { role = Role.Tab; selected = on },
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.Center,
+            ) {
+                Box(
+                    Modifier.clip(RoundedCornerShape(16.dp)).background(if (on) brand.surfaceRaised else Color.Transparent).padding(horizontal = 18.dp, vertical = 4.dp),
+                ) { Icon(icon, contentDescription = null, tint = if (on) brand.text else brand.textMuted, modifier = Modifier.size(22.dp)) }
+                Spacer(Modifier.height(2.dp))
+                Text(s.label, style = MaterialTheme.typography.labelSmall.copy(letterSpacing = 0.sp), color = if (on) brand.text else brand.textMuted, maxLines = 1)
+            }
+        }
+    }
 }
 
 /**

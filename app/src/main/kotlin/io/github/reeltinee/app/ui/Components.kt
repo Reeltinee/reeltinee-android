@@ -115,7 +115,7 @@ fun PosterCard(item: LibraryItem, onClick: () -> Unit, onFocus: () -> Unit, modi
     val brand = LocalBrand.current
     Card(
         onClick = onClick,
-        modifier = modifier.width(width).aspectRatio(2f / 3f).onFocusChanged { if (it.isFocused) onFocus() },
+        modifier = modifier.width(width).aspectRatio(2f / 3f).tap(onClick).onFocusChanged { if (it.isFocused) onFocus() },
         shape = CardDefaults.shape(PosterShape),
         colors = CardDefaults.colors(containerColor = brand.surface),
         scale = CardDefaults.scale(focusedScale = 1.1f),
@@ -160,7 +160,7 @@ fun WideCard(
     Column(modifier.width(width)) {
         Card(
             onClick = onClick,
-            modifier = Modifier.fillMaxWidth().aspectRatio(16f / 9f).onFocusChanged {
+            modifier = Modifier.fillMaxWidth().aspectRatio(16f / 9f).tap(onClick).onFocusChanged {
                 focused = it.isFocused
                 if (it.isFocused) onFocus()
             },
@@ -232,8 +232,6 @@ fun Shelf(title: String, modifier: Modifier = Modifier, content: androidx.compos
         )
     }
 }
-
-val Gutter = 48.dp
 
 /** The focused title's art behind a screen, fading into the background left and down. */
 @Composable

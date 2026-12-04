@@ -6,6 +6,7 @@ import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
@@ -24,6 +25,8 @@ import io.github.reeltinee.app.Session
 import io.github.reeltinee.app.ThemeChoice
 import io.github.reeltinee.app.api.ServerCompat
 import io.github.reeltinee.app.ui.Gutter
+import io.github.reeltinee.app.ui.LocalPhone
+import io.github.reeltinee.app.ui.tap
 import io.github.reeltinee.app.ui.LocalBrand
 import kotlinx.coroutines.launch
 
@@ -36,13 +39,14 @@ fun SettingsScreen(session: Session) {
         focusedContainerColor = brand.focus, focusedContentColor = brand.background,
         selectedContainerColor = brand.surfaceRaised, selectedContentColor = brand.text,
     )
+    val phone = LocalPhone.current
     Row(Modifier.fillMaxSize().padding(horizontal = Gutter, vertical = 16.dp)) {
-        LazyColumn(Modifier.width(520.dp), verticalArrangement = Arrangement.spacedBy(8.dp), contentPadding = PaddingValues(bottom = 32.dp)) {
+        LazyColumn(if (phone) Modifier.fillMaxWidth() else Modifier.width(520.dp), verticalArrangement = Arrangement.spacedBy(8.dp), contentPadding = PaddingValues(bottom = 32.dp)) {
             item { Header("Theme") }
             ThemeChoice.entries.forEach { t ->
                 item {
                     ListItem(
-                        selected = session.theme == t, onClick = { session.chooseTheme(t) }, colors = colors,
+                        selected = session.theme == t, onClick = { session.chooseTheme(t) }, colors = colors, modifier = Modifier.tap { session.chooseTheme(t) },
                         headlineContent = { Text(t.label) },
                         trailingContent = { RadioButton(selected = session.theme == t, onClick = null) },
                     )
@@ -51,36 +55,45 @@ fun SettingsScreen(session: Session) {
             item { Header("Server") }
             item {
                 ListItem(
-                    selected = false, onClick = { session.changeServer() }, colors = colors,
+                    selected = false, onClick = { session.changeServer() }, colors = colors, modifier = Modifier.tap { session.changeServer() },
                     headlineContent = { Text("Change server") },
                     supportingContent = { Text(session.server.removePrefix("https://")) },
                 )
             }
             item {
                 ListItem(
-                    selected = false, onClick = { scope.launch { session.signOut() } }, colors = colors,
+                    selected = false, onClick = { scope.launch { session.signOut() } }, colors = colors, modifier = Modifier.tap { scope.launch { session.signOut() } },
                     headlineContent = { Text("Sign out") },
-                    supportingContent = { Text("This TV only. Sign in again with your phone.") },
+                    supportingContent = { Text(if (phone) "This phone only." else "This TV only. Sign in again with your phone.") },
                 )
             }
             item { Header("About") }
             item {
                 ListItem(
                     selected = false, onClick = {}, colors = colors,
-                    headlineContent = { Text("Reeltinee for Android TV ${BuildConfig.VERSION_NAME}") },
+                    headlineContent = { Text("Reeltinee for Android${if (phone) "" else " TV"} ${BuildConfig.VERSION_NAME}") },
                     supportingContent = { Text("Needs a Reeltinee server ${ServerCompat.MINIMUM_VERSION} or newer. Apache License 2.0.") },
                 )
             }
+            if (phone) item { Notes(session) }
         }
-        Spacer(Modifier.width(48.dp))
-        Column(Modifier.padding(top = 8.dp)) {
-            session.unsupported?.let {
-                Text(it, style = MaterialTheme.typography.bodyLarge, color = brand.accentText)
-                Spacer(Modifier.height(16.dp))
-            }
-            Text("Fonts: DM Sans and Barlow Condensed, SIL Open Font License 1.1.", style = MaterialTheme.typography.bodySmall, color = brand.textMuted)
-            Text("Playback: AndroidX Media3, Apache License 2.0.", style = MaterialTheme.typography.bodySmall, color = brand.textMuted)
+        if (!phone) {
+            Spacer(Modifier.width(48.dp))
+            Notes(session)
         }
+    }
+}
+
+@Composable
+private fun Notes(session: Session) {
+    val brand = LocalBrand.current
+    Column(Modifier.padding(top = 8.dp)) {
+        session.unsupported?.let {
+            Text(it, style = MaterialTheme.typography.bodyLarge, color = brand.accentText)
+            Spacer(Modifier.height(16.dp))
+        }
+        Text("Fonts: DM Sans and Barlow Condensed, SIL Open Font License 1.1.", style = MaterialTheme.typography.bodySmall, color = brand.textMuted)
+        Text("Playback: AndroidX Media3, Apache License 2.0.", style = MaterialTheme.typography.bodySmall, color = brand.textMuted)
     }
 }
 

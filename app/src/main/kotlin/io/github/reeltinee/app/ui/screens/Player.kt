@@ -53,6 +53,13 @@ import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.foundation.gestures.detectHorizontalDragGestures
+import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.LocalConfiguration
+import io.github.reeltinee.app.ui.LocalPhone
+import io.github.reeltinee.app.ui.Portrait
+import io.github.reeltinee.app.ui.tap
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -176,6 +183,10 @@ fun PlayerScreen(play: Play, session: Session) {
         }
     }
 
+    val phone = LocalPhone.current
+    val portrait = Portrait
+    val gutter = if (phone) 16.dp else 48.dp
+    PhoneFullScreen(phone)
     var overlay by remember { mutableStateOf(true) }
     var panel by remember { mutableStateOf<PanelSection?>(null) }
     var poke by remember { mutableIntStateOf(0) }
@@ -274,9 +285,22 @@ fun PlayerScreen(play: Play, session: Session) {
                     }
                 }
             }
-            .focusable(),
+            .focusable()
+            // A finger: a tap shows the controls, or hides them (and closes the panel).
+            .pointerInput(Unit) {
+                detectTapGestures(onTap = {
+                    when {
+                        panel != null -> panel = null
+                        overlay -> overlay = false
+                        else -> show()
+                    }
+                })
+            },
     ) {
-        PlayerSurface(player = controller.player, modifier = Modifier.align(Alignment.Center).fillMaxHeight().aspectRatio(controller.videoAspect, matchHeightConstraintsFirst = true))
+        // Fit the picture: by height on a TV or a phone held sideways, by width on a phone upright.
+        val fit = if (portrait) Modifier.fillMaxWidth().aspectRatio(controller.videoAspect)
+        else Modifier.fillMaxHeight().aspectRatio(controller.videoAspect, matchHeightConstraintsFirst = true)
+        PlayerSurface(player = controller.player, modifier = Modifier.align(Alignment.Center).then(fit))
 
         if (controller.loading || controller.ticket == null) {
             Box(Modifier.align(Alignment.Center).clip(RoundedCornerShape(12.dp)).background(Color.Black.copy(alpha = 0.7f)).padding(horizontal = 24.dp, vertical = 14.dp)) {
@@ -291,8 +315,8 @@ fun PlayerScreen(play: Play, session: Session) {
         // Skip intro and friends: a button over the picture while the segment plays; OK presses it.
         val segment = controller.segments.firstOrNull { clock in it.startMs until it.endMs - 1000 }
         if (segment != null && !overlay) {
-            Box(Modifier.align(Alignment.BottomEnd).padding(48.dp).clip(RoundedCornerShape(14.dp)).background(Color.White).padding(horizontal = 22.dp, vertical = 12.dp)) {
-                Text("${segment.skipLabel}  ·  OK", style = MaterialTheme.typography.labelLarge, color = Color.Black)
+            Box(Modifier.align(Alignment.BottomEnd).padding(gutter).clip(RoundedCornerShape(14.dp)).background(Color.White).tap { controller.seekTo(segment.endMs) }.padding(horizontal = 22.dp, vertical = 12.dp)) {
+                Text(if (phone) segment.skipLabel else "${segment.skipLabel}  ·  OK", style = MaterialTheme.typography.labelLarge, color = Color.Black)
             }
         }
 
@@ -312,18 +336,27 @@ fun PlayerScreen(play: Play, session: Session) {
                     play is Play.Title -> (heading ?: play.title) to (detail ?: play.subtitle.orEmpty())
                     else -> "" to ""
                 }
-                Column(Modifier.align(Alignment.TopStart).padding(start = 48.dp, top = 32.dp, end = 48.dp)) {
+                // On a phone the menus sit at the top right, so the transport fits across an upright screen.
+                if (phone) {
+                    Row(Modifier.align(Alignment.TopEnd).padding(top = 24.dp, end = gutter), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                        RoundButton(Icons.Outlined.ClosedCaption, "Subtitles", small = true) { panel = PanelSection.Subtitles }
+                        RoundButton(Icons.Outlined.Audiotrack, "Audio", small = true) { panel = PanelSection.Audio }
+                        RoundButton(Icons.Outlined.Settings, "Settings", small = true) { panel = PanelSection.Quality }
+                    }
+                }
+                Column(Modifier.align(Alignment.TopStart).padding(start = gutter, top = 32.dp, end = if (phone) gutter + 160.dp else 48.dp)) {
                     Text(title, style = MaterialTheme.typography.headlineMedium, color = Color.White, maxLines = 1, overflow = TextOverflow.Ellipsis)
                     if (line.isNotEmpty()) Text(line, style = MaterialTheme.typography.titleSmall, color = Color.White.copy(alpha = 0.75f), maxLines = 1, overflow = TextOverflow.Ellipsis)
                 }
-                Column(Modifier.align(Alignment.BottomStart).fillMaxWidth().padding(horizontal = 48.dp, vertical = 32.dp)) {
+                Column(Modifier.align(Alignment.BottomStart).fillMaxWidth().padding(horizontal = gutter, vertical = if (phone) 24.dp else 32.dp)) {
                     // Times over the bar: elapsed and total; live, the program's slot and the delay with its pill.
                     Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                         if (live) {
                             Text(p?.let { Format.span(it.startAt, it.stopAt) } ?: "", style = MaterialTheme.typography.labelLarge, color = Color.White.copy(alpha = 0.85f))
                             Spacer(Modifier.weight(1f))
                             if (behind >= BEHIND_MS) Text("−${Format.clock(behind)}  ", style = MaterialTheme.typography.labelLarge, color = Color.White.copy(alpha = 0.85f))
-                            LivePill(atEdge = behind < BEHIND_MS)
+                            // On a phone the pill jumps to live (the transport has no room for the button).
+                            Box(if (phone && behind >= BEHIND_MS) Modifier.tap { controller.jumpToLive(); poke++ } else Modifier) { LivePill(atEdge = behind < BEHIND_MS) }
                         } else {
                             Text(Format.clock(clock), style = MaterialTheme.typography.labelLarge, color = Color.White.copy(alpha = 0.9f))
                             Spacer(Modifier.weight(1f))
@@ -335,10 +368,18 @@ fun PlayerScreen(play: Play, session: Session) {
                         val w = controller.liveWindowMs
                         if (w > 0) 1f - behind.toFloat() / w else 1f
                     } else if (controller.durationMs > 0) clock.toFloat() / controller.durationMs else 0f
-                    Scrubber(fraction, controller.seekTarget != null, Modifier.onFocusChanged { scrubberFocused = it.isFocused })
+                    Scrubber(
+                        fraction, controller.seekTarget != null, Modifier.onFocusChanged { scrubberFocused = it.isFocused },
+                        // A finger seeks a film or episode by tapping or dragging along the bar.
+                        onSeek = if (!live && controller.durationMs > 0) { f -> controller.seekTo((f * controller.durationMs).toLong()); poke++ } else null,
+                    )
                     Spacer(Modifier.height(22.dp))
                     // Transport: back 10, play/pause, forward 30; live adds CH−/CH+ and Jump to live; menus to the right.
-                    Row(horizontalArrangement = Arrangement.spacedBy(18.dp), verticalAlignment = Alignment.CenterVertically) {
+                    Row(
+                        Modifier.fillMaxWidth(),
+                        horizontalArrangement = if (phone) Arrangement.spacedBy(12.dp, Alignment.CenterHorizontally) else Arrangement.spacedBy(18.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
                         if (live && lineup.size > 1) TextRound("CH −", "Channel down") { zap(-1) }
                         RoundButton(Icons.Outlined.Replay10, "Back 10 seconds") { seek(-10_000) }
                         RoundButton(
@@ -348,16 +389,18 @@ fun PlayerScreen(play: Play, session: Session) {
                         ) { controller.togglePause(); poke++ }
                         RoundButton(Icons.Outlined.Forward30, "Forward 30 seconds") { seek(30_000) }
                         if (live && lineup.size > 1) TextRound("CH +", "Channel up") { zap(1) }
-                        if (live && behind >= BEHIND_MS) {
+                        if (live && behind >= BEHIND_MS && !phone) {
                             Button(
                                 onClick = { controller.jumpToLive(); poke++ },
                                 colors = ButtonDefaults.colors(containerColor = Color.White.copy(alpha = 0.18f), contentColor = Color.White, focusedContainerColor = Color.White, focusedContentColor = Color.Black),
                             ) { Text("Jump to live", style = MaterialTheme.typography.labelLarge) }
                         }
-                        Spacer(Modifier.weight(1f))
-                        RoundButton(Icons.Outlined.ClosedCaption, "Subtitles") { panel = PanelSection.Subtitles }
-                        RoundButton(Icons.Outlined.Audiotrack, "Audio") { panel = PanelSection.Audio }
-                        RoundButton(Icons.Outlined.Settings, "Settings") { panel = PanelSection.Quality }
+                        if (!phone) {
+                            Spacer(Modifier.weight(1f))
+                            RoundButton(Icons.Outlined.ClosedCaption, "Subtitles") { panel = PanelSection.Subtitles }
+                            RoundButton(Icons.Outlined.Audiotrack, "Audio") { panel = PanelSection.Audio }
+                            RoundButton(Icons.Outlined.Settings, "Settings") { panel = PanelSection.Quality }
+                        }
                     }
                 }
             }
@@ -387,19 +430,30 @@ private fun LivePill(atEdge: Boolean) {
 
 /** Media3's time bar: a coral line that grows a knob when focused; Left and Right seek (handled above). */
 @Composable
-private fun Scrubber(fraction: Float, seeking: Boolean, modifier: Modifier = Modifier) {
+private fun Scrubber(fraction: Float, seeking: Boolean, modifier: Modifier = Modifier, onSeek: ((Float) -> Unit)? = null) {
     val brand = LocalBrand.current
     var focused by remember { mutableStateOf(false) }
+    // While a finger drags the knob: where it is, drawn until it lets go and the player seeks.
+    var dragAt by remember { mutableStateOf<Float?>(null) }
+    val touch = if (onSeek == null) Modifier else Modifier
+        .pointerInput(onSeek) { detectTapGestures { o -> onSeek((o.x / size.width).coerceIn(0f, 1f)) } }
+        .pointerInput(onSeek) {
+            detectHorizontalDragGestures(
+                onDragStart = { o -> dragAt = (o.x / size.width).coerceIn(0f, 1f) },
+                onDragEnd = { dragAt?.let(onSeek); dragAt = null },
+                onDragCancel = { dragAt = null },
+            ) { change, _ -> change.consume(); dragAt = (change.position.x / size.width).coerceIn(0f, 1f) }
+        }
     Box(
-        modifier.fillMaxWidth().height(22.dp).onFocusChanged { focused = it.isFocused }.focusable()
+        modifier.fillMaxWidth().height(if (onSeek != null) 32.dp else 22.dp).then(touch).onFocusChanged { focused = it.isFocused }.focusable()
             .semantics { contentDescription = "Seek bar" },
         contentAlignment = Alignment.CenterStart,
     ) {
-        val f = fraction.coerceIn(0f, 1f)
+        val f = (dragAt ?: fraction).coerceIn(0f, 1f)
         Box(Modifier.fillMaxWidth().height(if (focused) 6.dp else 4.dp).clip(RoundedCornerShape(3.dp)).background(Color.White.copy(alpha = 0.3f))) {
             Box(Modifier.fillMaxHeight().fillMaxWidth(f).background(if (seeking) brand.highlight else brand.progress))
         }
-        if (focused) {
+        if (focused || dragAt != null || onSeek != null && LocalPhone.current) {
             BoxWithConstraints(Modifier.fillMaxWidth()) {
                 Box(Modifier.padding(start = (maxWidth - 18.dp) * f).size(18.dp).clip(RoundedCornerShape(9.dp)).background(brand.progress).border(2.dp, Color.White, RoundedCornerShape(9.dp)))
             }
@@ -419,6 +473,7 @@ private fun SettingsPanel(controller: PlayerController, start: PanelSection, mod
     val audio = remember(tracks) { controller.options(C.TRACK_TYPE_AUDIO) }
     val text = remember(tracks) { controller.options(C.TRACK_TYPE_TEXT) }
     val heights = remember(tracks) { controller.heights() }
+    val phone = LocalPhone.current
     var version by remember { mutableIntStateOf(0) }
     val rows = remember(tracks, version, controller.maxHeight, controller.saveData) {
         buildList {
@@ -439,7 +494,8 @@ private fun SettingsPanel(controller: PlayerController, start: PanelSection, mod
                 PanelRow(PanelSection.SaveData, 1, "On", "Up to 720p and 3 Mbps", controller.saveData) { controller.changeSaveData(true) },
             ))
             // Android TV has no cast target yet: this TV only.
-            section(PanelSection.PlayOn, listOf(PanelRow(PanelSection.PlayOn, 0, "This TV", "Other screens aren't offered on Android TV yet", true) {}))
+            section(PanelSection.PlayOn, listOf(if (phone) PanelRow(PanelSection.PlayOn, 0, "This phone", "Other screens aren't offered on Android yet", true) {}
+                else PanelRow(PanelSection.PlayOn, 0, "This TV", "Other screens aren't offered on Android TV yet", true) {}))
         }
     }
     val list = rememberLazyListState()
@@ -450,7 +506,7 @@ private fun SettingsPanel(controller: PlayerController, start: PanelSection, mod
         withFrameNanos { }
         runCatching { first.requestFocus() }
     }
-    Box(modifier.fillMaxHeight().width(380.dp).background(Color(0xF2141618))) {
+    Box(modifier.fillMaxHeight().width(if (LocalPhone.current) minOf(380.dp, LocalConfiguration.current.screenWidthDp.dp * 0.85f) else 380.dp).background(Color(0xF2141618))) {
         LazyColumn(
             state = list,
             modifier = Modifier.fillMaxSize().focusProperties { onExit = { cancelFocusChange() } },
@@ -463,7 +519,7 @@ private fun SettingsPanel(controller: PlayerController, start: PanelSection, mod
                     ListItem(
                         selected = r.on,
                         onClick = { r.pick(); version++ },
-                        modifier = Modifier.testTag("panel-${r.section.name.lowercase()}-${r.index}").then(if (i == startIndex) Modifier.focusRequester(first) else Modifier),
+                        modifier = Modifier.tap { r.pick(); version++ }.testTag("panel-${r.section.name.lowercase()}-${r.index}").then(if (i == startIndex) Modifier.focusRequester(first) else Modifier),
                         headlineContent = { Text(r.label, maxLines = 1, overflow = TextOverflow.Ellipsis) },
                         supportingContent = r.detail?.let { d -> { Text(d, maxLines = 1, overflow = TextOverflow.Ellipsis) } },
                         leadingContent = { Text(if (r.on) "◉" else "○", color = if (r.on) brand.progress else Color.White.copy(alpha = 0.7f)) },
@@ -486,26 +542,43 @@ private class PanelRow(val section: PanelSection, val index: Int, val label: Str
 private fun TextRound(text: String, label: String, onClick: () -> Unit) {
     Button(
         onClick = onClick,
-        modifier = Modifier.semantics { contentDescription = label },
+        modifier = Modifier.semantics { contentDescription = label }.tap(onClick),
         colors = ButtonDefaults.colors(containerColor = Color.White.copy(alpha = 0.16f), contentColor = Color.White, focusedContainerColor = Color.White, focusedContentColor = Color.Black),
         border = ButtonDefaults.border(focusedBorder = focusRing()),
     ) { Text(text, style = MaterialTheme.typography.labelLarge) }
 }
 
 @Composable
-private fun RoundButton(icon: ImageVector, label: String, modifier: Modifier = Modifier, big: Boolean = false, onClick: () -> Unit) {
+private fun RoundButton(icon: ImageVector, label: String, modifier: Modifier = Modifier, big: Boolean = false, small: Boolean = false, onClick: () -> Unit) {
     IconButton(
         onClick = onClick,
-        modifier = modifier.size(if (big) 72.dp else 52.dp),
+        modifier = modifier.size(if (big) 72.dp else if (small) 44.dp else 52.dp).tap(onClick),
         colors = IconButtonDefaults.colors(
             containerColor = if (big) Color.White else Color.White.copy(alpha = 0.16f), contentColor = if (big) Color.Black else Color.White,
             focusedContainerColor = Color.White, focusedContentColor = Color.Black,
         ),
         // Play/pause is white either way: the ring shows where focus is.
         border = IconButtonDefaults.border(focusedBorder = focusRing()),
-    ) { Icon(icon, contentDescription = label, modifier = Modifier.size(if (big) 38.dp else 26.dp)) }
+    ) { Icon(icon, contentDescription = label, modifier = Modifier.size(if (big) 38.dp else if (small) 22.dp else 26.dp)) }
 }
 
 /** A ring outside a focused control, in the brand's focus color, so focus shows on any fill. */
 @Composable
 private fun focusRing() = Border(BorderStroke(3.dp, LocalBrand.current.focus), inset = 4.dp, shape = CircleShape)
+
+/**
+ * On a phone the player has the whole screen: the status and navigation bars hide, and a swipe
+ * from the edge brings them back for a moment. A TV has neither.
+ */
+@Composable
+private fun PhoneFullScreen(phone: Boolean) {
+    if (!phone) return
+    val view = LocalView.current
+    DisposableEffect(view) {
+        val window = (view.context as? android.app.Activity)?.window
+        val bars = window?.let { androidx.core.view.WindowCompat.getInsetsController(it, view) }
+        bars?.systemBarsBehavior = androidx.core.view.WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
+        bars?.hide(androidx.core.view.WindowInsetsCompat.Type.systemBars())
+        onDispose { bars?.show(androidx.core.view.WindowInsetsCompat.Type.systemBars()) }
+    }
+}

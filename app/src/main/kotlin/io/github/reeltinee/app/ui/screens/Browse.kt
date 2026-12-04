@@ -47,6 +47,7 @@ import io.github.reeltinee.app.ui.Backdrop
 import io.github.reeltinee.app.ui.Centered
 import io.github.reeltinee.app.ui.Format
 import io.github.reeltinee.app.ui.Gutter
+import io.github.reeltinee.app.ui.sideRoom
 import io.github.reeltinee.app.ui.LiveBadge
 import io.github.reeltinee.app.ui.LocalBrand
 import io.github.reeltinee.app.ui.LocalNav
@@ -134,7 +135,7 @@ fun BrowseScreen(rows: List<BrowseRow>, empty: String?) {
         }
         Column(Modifier.fillMaxSize()) {
             AnimatedContent(hero, transitionSpec = { fadeIn() togetherWith fadeOut() }, label = "hero") { h ->
-                Column(Modifier.fillMaxWidth().height(176.dp).padding(start = Gutter, top = 16.dp, end = 420.dp)) {
+                Column(Modifier.fillMaxWidth().height(176.dp).padding(start = Gutter, top = 16.dp, end = sideRoom(420.dp))) {
                     if (h == null) return@Column
                     Row {
                         if (h.live) { LiveBadge(); Spacer(Modifier.width(10.dp)) }

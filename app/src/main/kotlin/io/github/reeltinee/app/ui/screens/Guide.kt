@@ -44,6 +44,9 @@ import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.input.key.type
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.role
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.tv.material3.ClickableSurfaceDefaults
@@ -59,6 +62,10 @@ import io.github.reeltinee.app.api.Programme
 import io.github.reeltinee.app.ui.Centered
 import io.github.reeltinee.app.ui.Format
 import io.github.reeltinee.app.ui.Gutter
+import io.github.reeltinee.app.ui.LocalPhone
+import io.github.reeltinee.app.ui.Portrait
+import io.github.reeltinee.app.ui.sideRoom
+import io.github.reeltinee.app.ui.tap
 import io.github.reeltinee.app.ui.LiveBadge
 import io.github.reeltinee.app.ui.LocalBrand
 import io.github.reeltinee.app.ui.LocalNav
@@ -71,9 +78,15 @@ import kotlinx.coroutines.delay
 import java.time.Duration
 import java.time.Instant
 
-private val ChannelColumn = 188.dp
+/** The channel column: number, logo and name on a TV; number and logo on a phone. */
+private val ChannelColumn: Dp
+    @Composable @androidx.compose.runtime.ReadOnlyComposable get() = if (LocalPhone.current) 96.dp else 188.dp
 private val RowHeight = 60.dp
-private const val WINDOW_MINUTES = 120L
+private const val TV_WINDOW_MINUTES = 120L
+
+/** The hours the grid shows at once: two, or one on a phone held upright. */
+private val WINDOW_MINUTES: Long
+    @Composable @androidx.compose.runtime.ReadOnlyComposable get() = if (Portrait) 60L else TV_WINDOW_MINUTES
 private val HalfHour: Duration = Duration.ofMinutes(30)
 
 /** The half hour [t] falls in. */
@@ -151,12 +164,16 @@ fun GuideScreen() {
             Centered(message!!)
             return@Column
         }
-        BoxWithConstraints(Modifier.fillMaxSize().padding(start = Gutter, end = 24.dp)) {
+        BoxWithConstraints(Modifier.fillMaxSize().padding(start = Gutter, end = if (LocalPhone.current) Gutter else 24.dp)) {
             val gridWidth = maxWidth - ChannelColumn
             val perMinute = gridWidth / WINDOW_MINUTES.toFloat()
             val windowEnd = windowStart.plus(Duration.ofMinutes(WINDOW_MINUTES))
             Column {
-                TimeRuler(windowStart, perMinute, now)
+                val page = Duration.ofMinutes(WINDOW_MINUTES / 2)
+                val maxStart = floorHalfHour(now).plus(Duration.ofHours(12)).minus(Duration.ofMinutes(WINDOW_MINUTES))
+                TimeRuler(windowStart, perMinute, now, onPage = if (!LocalPhone.current) null else { forward ->
+                    windowStart = if (forward) minOf(windowStart.plus(page), maxStart) else maxOf(windowStart.minus(page), minStart)
+                })
                 LazyColumn(Modifier.fillMaxSize().focusRestorer(), contentPadding = PaddingValues(bottom = 32.dp)) {
                     itemsIndexed(rows, key = { _, r -> r.channel.ref }) { _, row ->
                         GuideRowView(
@@ -187,6 +204,7 @@ internal fun CategoryChip(label: String, selected: Boolean, onClick: () -> Unit)
     FilterChip(
         selected = selected,
         onClick = onClick,
+        modifier = Modifier.tap(onClick),
         colors = FilterChipDefaults.colors(
             containerColor = brand.surface, contentColor = brand.text,
             selectedContainerColor = brand.surfaceRaised, selectedContentColor = brand.accentText,
@@ -201,12 +219,12 @@ private fun InfoPanel(f: Focused?, now: Instant) {
     val brand = LocalBrand.current
     Box(Modifier.fillMaxWidth().height(120.dp)) {
         val p = f?.programme
-        Box(Modifier.align(Alignment.TopEnd).fillMaxHeight().width(360.dp)) {
+        if (!Portrait) Box(Modifier.align(Alignment.TopEnd).fillMaxHeight().width(sideRoom(380.dp) - 20.dp)) {
             RemoteImage(p?.backdrop ?: p?.image, Modifier.fillMaxSize())
             Box(Modifier.fillMaxSize().background(Brush.horizontalGradient(0f to brand.background, 1f to Color.Transparent)))
             Box(Modifier.fillMaxSize().background(Brush.verticalGradient(0.6f to Color.Transparent, 1f to brand.background)))
         }
-        Column(Modifier.padding(start = Gutter, top = 10.dp, end = 380.dp)) {
+        Column(Modifier.padding(start = Gutter, top = 10.dp, end = sideRoom(380.dp))) {
             if (f == null) {
                 Text("Live TV", style = MaterialTheme.typography.headlineMedium, color = brand.text)
                 Text("Pick a program on now to watch it, or one in the archive to watch from its start.", style = MaterialTheme.typography.bodyMedium, color = brand.textMuted)
@@ -236,9 +254,16 @@ private fun InfoPanel(f: Focused?, now: Instant) {
 }
 
 @Composable
-private fun TimeRuler(windowStart: Instant, perMinute: Dp, now: Instant) {
+private fun TimeRuler(windowStart: Instant, perMinute: Dp, now: Instant, onPage: ((forward: Boolean) -> Unit)? = null) {
     val brand = LocalBrand.current
-    Box(Modifier.fillMaxWidth().height(26.dp)) {
+    Box(Modifier.fillMaxWidth().height(if (onPage != null) 36.dp else 26.dp)) {
+        // A phone has no Left and Right to page the time: earlier and later buttons over the channels.
+        if (onPage != null) {
+            Row(Modifier.width(ChannelColumn - 8.dp), horizontalArrangement = Arrangement.SpaceBetween) {
+                PageButton("‹", "Earlier") { onPage(false) }
+                PageButton("›", "Later") { onPage(true) }
+            }
+        }
         for (i in 0 until (WINDOW_MINUTES / 30).toInt()) {
             val t = windowStart.plus(HalfHour.multipliedBy(i.toLong()))
             Text(
@@ -276,11 +301,13 @@ private fun GuideRowView(
             Modifier.width(ChannelColumn).fillMaxHeight().padding(end = 8.dp).clip(RoundedCornerShape(8.dp)).background(brand.surface.copy(alpha = 0.6f)),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            Text(row.channel.numberText ?: "", style = MaterialTheme.typography.titleSmall, color = brand.textMuted, modifier = Modifier.width(44.dp).padding(start = 10.dp))
-            Box(Modifier.size(64.dp, 40.dp)) {
+            Text(row.channel.numberText ?: "", style = MaterialTheme.typography.titleSmall, color = brand.textMuted, modifier = Modifier.width(if (LocalPhone.current) 34.dp else 44.dp).padding(start = if (LocalPhone.current) 6.dp else 10.dp))
+            Box(Modifier.size(if (LocalPhone.current) 52.dp else 64.dp, 40.dp)) {
                 RemoteImage(row.channel.image, Modifier.fillMaxSize(), ContentScale.Fit)
             }
-            Text(row.channel.title, style = MaterialTheme.typography.labelMedium, color = brand.text, maxLines = 2, overflow = TextOverflow.Ellipsis, modifier = Modifier.padding(start = 8.dp, end = 6.dp))
+            if (!LocalPhone.current || row.channel.image.isNullOrEmpty()) {
+                Text(row.channel.title, style = MaterialTheme.typography.labelMedium, color = brand.text, maxLines = 2, overflow = TextOverflow.Ellipsis, modifier = Modifier.padding(start = 8.dp, end = 6.dp))
+            }
         }
         Box(Modifier.fillMaxSize()) {
             if (visible.isEmpty()) {
@@ -374,6 +401,7 @@ private fun Cell(
         onClick = onClick,
         modifier = Modifier.offset(x = x).width((width - 4.dp).coerceAtLeast(8.dp)).fillMaxHeight()
             .focusRequester(requester)
+            .tap { onFocus(); onClick() }
             .onFocusChanged { if (it.isFocused) onFocus() }
             .onPreviewKeyEvent { e -> e.type == KeyEventType.KeyDown && onKey(e.key) },
         shape = ClickableSurfaceDefaults.shape(shape),
@@ -400,3 +428,13 @@ private fun Cell(
     }
 }
 
+
+@Composable
+private fun PageButton(text: String, label: String, onClick: () -> Unit) {
+    val brand = LocalBrand.current
+    Box(
+        Modifier.size(40.dp, 32.dp).clip(RoundedCornerShape(8.dp)).background(brand.surface)
+            .tap(onClick).semantics { contentDescription = label; role = androidx.compose.ui.semantics.Role.Button },
+        contentAlignment = Alignment.Center,
+    ) { Text(text, style = MaterialTheme.typography.titleMedium, color = brand.text) }
+}

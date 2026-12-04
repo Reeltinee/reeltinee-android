@@ -49,6 +49,9 @@ import io.github.reeltinee.app.ui.Backdrop
 import io.github.reeltinee.app.ui.Centered
 import io.github.reeltinee.app.ui.Format
 import io.github.reeltinee.app.ui.Gutter
+import io.github.reeltinee.app.ui.LocalPhone
+import io.github.reeltinee.app.ui.sideRoom
+import io.github.reeltinee.app.ui.tap
 import io.github.reeltinee.app.ui.LocalBrand
 import io.github.reeltinee.app.ui.LocalNav
 import io.github.reeltinee.app.ui.LocalServices
@@ -99,7 +102,7 @@ fun DetailScreen(ref: String) {
         Backdrop(d.backdrop ?: d.image, heightFraction = 1f)
         LazyColumn(Modifier.fillMaxSize().focusRestorer(), contentPadding = PaddingValues(top = 56.dp, bottom = 48.dp)) {
             item {
-                Column(Modifier.padding(start = Gutter, end = 380.dp).fillMaxWidth()) {
+                Column(Modifier.padding(start = Gutter, end = sideRoom(380.dp)).fillMaxWidth()) {
                     Text(if (d.kind == "series") "SHOW" else "FILM", style = MaterialTheme.typography.labelMedium, color = brand.highlight)
                     Spacer(Modifier.height(6.dp))
                     Text(d.title, style = MaterialTheme.typography.displayMedium, color = brand.text, maxLines = 2, overflow = TextOverflow.Ellipsis)
@@ -190,7 +193,8 @@ fun DetailScreen(ref: String) {
                 }
             }
         }
-        LaunchedEffect(d.ref) { runCatching { primary.requestFocus() } }
+        val phone = LocalPhone.current
+        LaunchedEffect(d.ref) { if (!phone) runCatching { primary.requestFocus() } }
     }
 }
 
@@ -209,7 +213,7 @@ private fun ActionButton(label: String, icon: ImageVector, primary: Boolean = fa
     val brand = LocalBrand.current
     Button(
         onClick = onClick,
-        modifier = modifier,
+        modifier = modifier.tap(onClick),
         colors = ButtonDefaults.colors(
             containerColor = if (primary) brand.action else brand.surface.copy(alpha = 0.85f),
             contentColor = if (primary) brand.actionText else brand.text,
@@ -230,6 +234,7 @@ private fun SeasonChip(label: String, selected: Boolean, onClick: () -> Unit) {
     androidx.tv.material3.FilterChip(
         selected = selected,
         onClick = onClick,
+        modifier = Modifier.tap(onClick),
         colors = androidx.tv.material3.FilterChipDefaults.colors(
             containerColor = brand.surface, contentColor = brand.text,
             selectedContainerColor = brand.surfaceRaised, selectedContentColor = brand.accentText,

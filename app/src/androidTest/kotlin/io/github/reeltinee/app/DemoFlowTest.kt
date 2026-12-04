@@ -15,6 +15,8 @@ import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import androidx.test.uiautomator.UiDevice
 import org.junit.After
+import org.junit.Assume.assumeFalse
+import org.junit.Before
 import org.junit.Assert.assertEquals
 import org.junit.Rule
 import org.junit.Test
@@ -39,6 +41,11 @@ class DemoFlowTest {
             .putExtra("demo", true)
             .apply(configure)
         scenario = ActivityScenario.launch(intent)
+    }
+
+    /** D-pad flows: a TV's. On a phone the touch flows run instead (PhoneFlowTest). */
+    @Before fun tvOnly() {
+        assumeFalse("a phone", io.github.reeltinee.app.ui.isPhone(instrumentation.targetContext))
     }
 
     @After fun close() {
@@ -355,8 +362,15 @@ class DemoFlowTest {
         waitFor("25:0")
         compose.waitUntilAtLeastOneExists(hasContentDescription("Forward 30 seconds"), 5_000)
         // Pause at 25:0x on play/pause, so the clock holds still; Up puts focus on the seek bar.
-        press("center")
-        compose.waitUntilAtLeastOneExists(hasContentDescription("Play"), 5_000)
+        // On a busy emulator the first press can land before focus reaches play/pause: press
+        // again until the player says Play.
+        repeat(3) {
+            if (compose.onAllNodes(hasContentDescription("Play")).fetchSemanticsNodes().isEmpty()) {
+                press("center")
+                runCatching { compose.waitUntilAtLeastOneExists(hasContentDescription("Play"), 3_000) }
+            }
+        }
+        compose.waitUntilAtLeastOneExists(hasContentDescription("Play"), 2_000)
         press("up")
         compose.waitUntilAtLeastOneExists(hasContentDescription("Seek bar") and isFocused(), 5_000)
         // On the seek bar Left and Right seek. Back 10, back 10, forward, in quick succession,

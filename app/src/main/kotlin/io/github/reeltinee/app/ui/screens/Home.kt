@@ -9,6 +9,7 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.focusGroup
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
@@ -50,6 +51,8 @@ import io.github.reeltinee.app.api.NowNext
 import io.github.reeltinee.app.ui.Centered
 import io.github.reeltinee.app.ui.Format
 import io.github.reeltinee.app.ui.Gutter
+import io.github.reeltinee.app.ui.Portrait
+import io.github.reeltinee.app.ui.sideRoom
 import io.github.reeltinee.app.ui.LiveBadge
 import io.github.reeltinee.app.ui.LocalBrand
 import io.github.reeltinee.app.ui.LocalNav
@@ -195,7 +198,8 @@ fun HomeScreen() {
     Box(Modifier.fillMaxSize()) {
         // The full-width backdrop of the focused card, fading into the background downwards and to the left.
         Crossfade(lead?.let { l -> l.image?.let { HomeModel.Art(it, l.imageLandscapeOnly) } }, label = "backdrop") { art ->
-            Box(Modifier.fillMaxWidth().fillMaxHeight(0.7f)) {
+            // Upright on a phone the art keeps its 16:9 instead of being cropped to a tall strip.
+            Box(Modifier.fillMaxWidth().then(if (Portrait) Modifier.aspectRatio(16f / 9f) else Modifier.fillMaxHeight(0.7f))) {
                 if (art != null) {
                     RemoteImage(art.path, Modifier.fillMaxSize(), landscapeOnly = art.landscapeOnly)
                     Box(Modifier.fillMaxSize().background(Brush.horizontalGradient(0f to brand.background, 0.5f to brand.background.copy(alpha = 0.4f), 1f to Color.Transparent)))
@@ -205,7 +209,7 @@ fun HomeScreen() {
         }
         Column(Modifier.fillMaxSize()) {
             AnimatedContent(lead, transitionSpec = { fadeIn() togetherWith fadeOut() }, label = "lead") { l ->
-                Column(Modifier.fillMaxWidth().height(180.dp).padding(start = Gutter, top = 12.dp, end = 520.dp)) {
+                Column(Modifier.fillMaxWidth().height(180.dp).padding(start = Gutter, top = 12.dp, end = sideRoom(520.dp))) {
                     if (l == null) return@Column
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         if (l.live) { LiveBadge(); Spacer(Modifier.width(10.dp)) }

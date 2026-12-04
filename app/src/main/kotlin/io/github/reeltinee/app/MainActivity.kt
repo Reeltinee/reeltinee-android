@@ -8,6 +8,12 @@ import io.github.reeltinee.app.playback.WatchNext
 import io.github.reeltinee.app.ui.Play
 import io.github.reeltinee.app.ui.ReeltineeApp
 import io.github.reeltinee.app.ui.ReeltineeTheme
+import io.github.reeltinee.app.ui.LocalPhone
+import io.github.reeltinee.app.ui.isPhone
+import android.graphics.Color
+import androidx.activity.SystemBarStyle
+import androidx.activity.enableEdgeToEdge
+import androidx.compose.runtime.CompositionLocalProvider
 
 class MainActivity : ComponentActivity() {
     private lateinit var session: Session
@@ -20,9 +26,14 @@ class MainActivity : ComponentActivity() {
         val reuse = shared?.takeUnless { demo != null && savedInstanceState == null }
         session = reuse ?: Session(applicationContext, demo).also { shared = it }
         if (savedInstanceState == null) handle(intent)
+        // A phone or tablet gets the touch layout; debug builds can ask for it on a TV (tests, screenshots).
+        val phone = isPhone(this) || (BuildConfig.DEBUG && intent.getBooleanExtra("phone", false))
+        if (phone) enableEdgeToEdge(SystemBarStyle.dark(Color.TRANSPARENT), SystemBarStyle.dark(Color.TRANSPARENT))
         setContent {
-            ReeltineeTheme(session.theme) {
-                ReeltineeApp(session)
+            CompositionLocalProvider(LocalPhone provides phone) {
+                ReeltineeTheme(session.theme) {
+                    ReeltineeApp(session)
+                }
             }
         }
     }

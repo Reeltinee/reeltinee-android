@@ -3,7 +3,8 @@
     <uses-permission android:name="android.permission.INTERNET" />
     <!-- Android 17: a server on the home network (asked for only when one can't be reached). -->
     <uses-permission android:name="android.permission.ACCESS_LOCAL_NETWORK" />
-    <uses-feature android:name="android.software.leanback" android:required="true" />
+    <!-- One app for TVs and phones: neither leanback nor a touchscreen is required. -->
+    <uses-feature android:name="android.software.leanback" android:required="false" />
     <uses-feature android:name="android.hardware.touchscreen" android:required="false" />
     <application
         android:allowBackup="false"
@@ -16,10 +17,12 @@
         android:theme="@style/Theme.Reeltinee">
         <activity
             android:name=".MainActivity"
+            android:configChanges="orientation|screenSize|screenLayout|smallestScreenSize|keyboard|keyboardHidden|navigation|density"
             android:exported="true"
             android:launchMode="singleTask">
             <intent-filter>
                 <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
                 <category android:name="android.intent.category.LEANBACK_LAUNCHER" />
             </intent-filter>
         </activity>

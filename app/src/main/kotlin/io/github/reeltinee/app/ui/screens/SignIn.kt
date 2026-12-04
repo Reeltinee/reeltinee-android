@@ -36,6 +36,15 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
+import android.content.Intent
+import android.net.Uri
+import androidx.compose.foundation.layout.imePadding
+import androidx.compose.foundation.layout.systemBarsPadding
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
+import io.github.reeltinee.app.ui.LocalPhone
+import io.github.reeltinee.app.ui.Portrait
+import io.github.reeltinee.app.ui.tap
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -75,10 +84,26 @@ import kotlinx.coroutines.withContext
 @Composable
 private fun SplitScreen(left: @Composable () -> Unit, right: @Composable () -> Unit) {
     val brand = LocalBrand.current
-    Row(Modifier.fillMaxSize().background(brand.background).padding(horizontal = 72.dp, vertical = 32.dp)) {
-        Column(Modifier.weight(1f).fillMaxHeight(), verticalArrangement = Arrangement.Center) { left() }
-        Spacer(Modifier.width(56.dp))
-        Column(Modifier.weight(1f).fillMaxHeight(), verticalArrangement = Arrangement.Center) { right() }
+    // A phone upright: one column, the thing to act on under what to do, scrolling if it must.
+    if (Portrait) {
+        Column(
+            Modifier.fillMaxSize().background(brand.background).systemBarsPadding().imePadding()
+                .verticalScroll(rememberScrollState()).padding(horizontal = 24.dp, vertical = 24.dp),
+        ) {
+            left()
+            Spacer(Modifier.height(32.dp))
+            right()
+        }
+        return
+    }
+    val phone = LocalPhone.current
+    Row(
+        Modifier.fillMaxSize().background(brand.background).then(if (phone) Modifier.systemBarsPadding().imePadding() else Modifier)
+            .padding(horizontal = if (phone) 24.dp else 72.dp, vertical = if (phone) 16.dp else 32.dp),
+    ) {
+        Column(Modifier.weight(1f).fillMaxHeight().then(if (phone) Modifier.verticalScroll(rememberScrollState()) else Modifier), verticalArrangement = Arrangement.Center) { left() }
+        Spacer(Modifier.width(if (phone) 32.dp else 56.dp))
+        Column(Modifier.weight(1f).fillMaxHeight().then(if (phone) Modifier.verticalScroll(rememberScrollState()) else Modifier), verticalArrangement = Arrangement.Center) { right() }
     }
 }
 
@@ -164,7 +189,7 @@ fun ServerScreen(session: Session) {
             )
             Spacer(Modifier.height(10.dp))
             Text(
-                error ?: "Select the box to type with the remote or your voice.",
+                error ?: if (LocalPhone.current) "As it appears in your browser, like tv.example.com." else "Select the box to type with the remote or your voice.",
                 style = MaterialTheme.typography.bodyMedium,
                 color = if (error != null) brand.accentText else brand.textMuted,
             )
@@ -174,12 +199,14 @@ fun ServerScreen(session: Session) {
                 // the screen, so it comes up when asked, not as soon as the screen opens.
                 onClick = { if (address.isBlank()) runCatching { field.requestFocus() } else submit() },
                 enabled = !busy,
-                modifier = Modifier.focusRequester(button),
+                modifier = Modifier.focusRequester(button).tap { if (busy) Unit else if (address.isBlank()) runCatching { field.requestFocus() } else submit() },
                 colors = ButtonDefaults.colors(containerColor = brand.action, contentColor = brand.actionText, focusedContainerColor = brand.focus, focusedContentColor = brand.background),
             ) { Text(if (busy) "Checking…" else if (address.isBlank()) "Type the address" else "Continue") }
         },
     )
-    LaunchedEffect(Unit) { runCatching { button.requestFocus() } }
+    // The remote starts on the button; a phone shows no focus until something is touched.
+    val phone = LocalPhone.current
+    LaunchedEffect(Unit) { if (!phone) runCatching { button.requestFocus() } }
 }
 
 @Composable
@@ -190,12 +217,13 @@ fun PairScreen(session: Session) {
     var error by remember { mutableStateOf<String?>(null) }
     var attempt by remember { mutableStateOf(0) }
     val change = remember { FocusRequester() }
+    val phone = LocalPhone.current
 
     LaunchedEffect(attempt) {
         error = null
         pair = null
         val start = try {
-            client.pairStart(session.deviceName, "androidtv")
+            client.pairStart(session.deviceName, if (phone) "android" else "androidtv")
         } catch (e: Exception) {
             error = e.message ?: "Couldn't reach your server."
             return@LaunchedEffect
@@ -232,8 +260,32 @@ fun PairScreen(session: Session) {
     }
 
     val link = "${session.server}/pair"
+    val context = LocalContext.current
+    // On a phone, approve right here: the server's Pair page opens in the browser, signed in to
+    // Reeltinee there (or signing in), and the app signs in by itself once it's approved.
+    fun approveHere() {
+        val p = pair ?: return
+        runCatching { context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse("$link?code=${p.code}"))) }
+    }
     SplitScreen(
         left = {
+            if (phone) {
+                BrandHeader("Sign in", "Approve this phone from Reeltinee in your browser, here or on any device that's signed in.")
+                Spacer(Modifier.height(20.dp))
+                Step("1", "Choose Approve in browser below, or on another device go to")
+                Text(link.removePrefix("https://"), style = MaterialTheme.typography.titleMedium, color = brand.accentText, modifier = Modifier.padding(start = 44.dp, bottom = 12.dp))
+                Step("2", "Sign in there if it asks, and check the code matches")
+                Step("3", "Choose Approve, then come back. The app signs in by itself.")
+                Spacer(Modifier.height(16.dp))
+                Row {
+                    Button(onClick = { approveHere() }, enabled = pair != null, modifier = Modifier.tap { approveHere() }) { Text("Approve in browser") }
+                    Spacer(Modifier.width(12.dp))
+                    OutlinedButton(onClick = { session.changeServer() }, modifier = Modifier.focusRequester(change).tap { session.changeServer() }) {
+                        Text("Use another server")
+                    }
+                }
+                return@SplitScreen
+            }
             BrandHeader("Sign in with your phone", "No typing on the TV. Use a phone or computer that's signed in to Reeltinee.")
             Spacer(Modifier.height(20.dp))
             Step("1", "Scan the code with your phone's camera, or go to")
@@ -252,16 +304,16 @@ fun PairScreen(session: Session) {
                     error != null -> {
                         Text(error!!, style = MaterialTheme.typography.titleMedium, color = brand.accentText, textAlign = TextAlign.Center)
                         Spacer(Modifier.height(20.dp))
-                        Button(onClick = { attempt++ }) { Text("Try again") }
+                        Button(onClick = { attempt++ }, modifier = Modifier.tap { attempt++ }) { Text("Try again") }
                     }
                     p == null -> Text("Getting a code…", style = MaterialTheme.typography.titleMedium, color = brand.textMuted)
                     else -> {
                         val qr = remember(p.code) { qr("$link?code=${p.code}", 512) }
-                        Box(Modifier.size(232.dp).clip(RoundedCornerShape(16.dp)).background(Color.White).padding(14.dp)) {
+                        Box(Modifier.size(if (phone) 180.dp else 232.dp).clip(RoundedCornerShape(16.dp)).background(Color.White).padding(14.dp)) {
                             Image(qr.asImageBitmap(), contentDescription = "Sign-in code to scan", filterQuality = FilterQuality.None, modifier = Modifier.fillMaxSize())
                         }
                         Spacer(Modifier.height(24.dp))
-                        Text(p.code, style = MaterialTheme.typography.displayMedium.copy(letterSpacing = 6.sp), color = brand.text)
+                        Text(p.code, style = (if (phone) MaterialTheme.typography.displaySmall else MaterialTheme.typography.displayMedium).copy(letterSpacing = 6.sp), color = brand.text)
                         Spacer(Modifier.height(6.dp))
                         Text("Waiting for approval…", style = MaterialTheme.typography.bodyMedium, color = brand.textMuted)
                     }
@@ -269,7 +321,7 @@ fun PairScreen(session: Session) {
             }
         },
     )
-    LaunchedEffect(Unit) { runCatching { change.requestFocus() } }
+    LaunchedEffect(Unit) { if (!phone) runCatching { change.requestFocus() } }
 }
 
 @Composable

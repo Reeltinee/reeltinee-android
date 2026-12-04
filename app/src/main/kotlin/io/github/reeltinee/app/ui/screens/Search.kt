@@ -43,6 +43,7 @@ import androidx.tv.material3.Text
 import io.github.reeltinee.app.api.LibraryItem
 import io.github.reeltinee.app.api.SearchResult
 import io.github.reeltinee.app.ui.Gutter
+import io.github.reeltinee.app.ui.LocalPhone
 import io.github.reeltinee.app.ui.LocalBrand
 import io.github.reeltinee.app.ui.LocalNav
 import io.github.reeltinee.app.ui.LocalServices
@@ -81,7 +82,7 @@ fun SearchScreen() {
             textStyle = MaterialTheme.typography.titleLarge.copy(color = brand.text),
             cursorBrush = SolidColor(brand.accentText),
             keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
-            modifier = Modifier.padding(horizontal = Gutter).fillMaxWidth(0.6f).onFocusChanged { focused = it.isFocused },
+            modifier = Modifier.padding(horizontal = Gutter).fillMaxWidth(if (LocalPhone.current) 1f else 0.6f).onFocusChanged { focused = it.isFocused },
             decorationBox = { inner ->
                 Row(
                     Modifier.clip(RoundedCornerShape(28.dp)).background(brand.surface)

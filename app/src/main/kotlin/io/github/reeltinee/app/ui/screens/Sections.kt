@@ -29,6 +29,7 @@ import io.github.reeltinee.app.api.Recording
 import io.github.reeltinee.app.ui.Centered
 import io.github.reeltinee.app.ui.Format
 import io.github.reeltinee.app.ui.Gutter
+import io.github.reeltinee.app.ui.LocalPhone
 import io.github.reeltinee.app.ui.LocalNav
 import io.github.reeltinee.app.ui.LocalReturns
 import io.github.reeltinee.app.ui.LocalServices
@@ -101,7 +102,7 @@ fun RecordingsScreen() {
         return
     }
     LazyVerticalGrid(
-        columns = GridCells.Adaptive(220.dp),
+        columns = GridCells.Adaptive(if (LocalPhone.current) 160.dp else 220.dp),
         modifier = Modifier.fillMaxSize().focusRestorer(),
         contentPadding = PaddingValues(start = Gutter, end = Gutter, top = 16.dp, bottom = 48.dp),
         horizontalArrangement = Arrangement.spacedBy(20.dp),
@@ -118,7 +119,7 @@ fun RecordingsScreen() {
                 progress = r.durationMs?.let { d -> if (d > 0 && (r.positionMs ?: 0) > 0) (r.positionMs!!.toFloat() / d).coerceAtMost(1f) else null },
                 onClick = { nav.open(Route.Player(Play.Title(r.item!!, r.title, r.channelName, r.positionMs ?: 0))) },
                 onFocus = {},
-                width = 220.dp,
+                width = if (LocalPhone.current) 160.dp else 220.dp,
             )
         }
     }
