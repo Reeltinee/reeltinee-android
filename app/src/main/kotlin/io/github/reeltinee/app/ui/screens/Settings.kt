@@ -12,22 +12,33 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
+import androidx.tv.material3.Button
+import androidx.tv.material3.ButtonDefaults
 import androidx.tv.material3.ListItem
 import androidx.tv.material3.ListItemDefaults
 import androidx.tv.material3.MaterialTheme
 import androidx.tv.material3.RadioButton
+import androidx.tv.material3.Switch
 import androidx.tv.material3.Text
 import io.github.reeltinee.app.BuildConfig
 import io.github.reeltinee.app.Session
 import io.github.reeltinee.app.ThemeChoice
+import io.github.reeltinee.app.api.HomeRowPref
 import io.github.reeltinee.app.api.ServerCompat
 import io.github.reeltinee.app.ui.Gutter
 import io.github.reeltinee.app.ui.LocalPhone
+import io.github.reeltinee.app.ui.LocalServices
 import io.github.reeltinee.app.ui.tap
 import io.github.reeltinee.app.ui.LocalBrand
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.launch
 
 @Composable
@@ -40,6 +51,30 @@ fun SettingsScreen(session: Session) {
         selectedContainerColor = brand.surfaceRaised, selectedContentColor = brand.text,
     )
     val phone = LocalPhone.current
+    val client = LocalServices.current.client
+    // The person's Home rows, in order; null from a server before 1.11.0 (the section stays out).
+    var rows by remember { mutableStateOf<List<HomeRowPref>?>(null) }
+    var rowsError by remember { mutableStateOf<String?>(null) }
+    LaunchedEffect(client) {
+        rows = try { client.preferences().homeRows?.let { HomeRowOrder.resolve(it) } } catch (e: CancellationException) { throw e } catch (_: Exception) { null }
+    }
+    // Saves [next] (null: back to the default) and shows it at once; a failed save puts the old list back.
+    fun saveRows(next: List<HomeRowPref>?) {
+        val before = rows ?: return
+        if (next != null && next == before) return
+        rows = next ?: HomeRowOrder.resolve(null)
+        rowsError = null
+        scope.launch {
+            try {
+                client.setHomeRows(next)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                rows = before
+                rowsError = "Couldn't save your Home rows. Try again."
+            }
+        }
+    }
     Row(Modifier.fillMaxSize().padding(horizontal = Gutter, vertical = 16.dp)) {
         LazyColumn(if (phone) Modifier.fillMaxWidth() else Modifier.width(520.dp), verticalArrangement = Arrangement.spacedBy(8.dp), contentPadding = PaddingValues(bottom = 32.dp)) {
             item { Header("Theme") }
@@ -51,6 +86,25 @@ fun SettingsScreen(session: Session) {
                         trailingContent = { RadioButton(selected = session.theme == t, onClick = null) },
                     )
                 }
+            }
+            rows?.let { current ->
+                item { Header("Home rows") }
+                item { Text("Choose which rows Home shows and in what order.", style = MaterialTheme.typography.bodySmall, color = brand.textMuted) }
+                current.forEachIndexed { i, row ->
+                    item(key = "home-row-${row.id}") {
+                        HomeRowItem(row, first = i == 0, last = i == current.lastIndex, colors = colors,
+                            onShow = { saveRows(HomeRowOrder.setHidden(current, row.id, !row.hidden)) },
+                            onMove = { delta -> saveRows(HomeRowOrder.move(current, row.id, delta)) })
+                    }
+                }
+                item {
+                    ListItem(
+                        selected = false, onClick = { saveRows(null) }, colors = colors, modifier = Modifier.tap { saveRows(null) },
+                        headlineContent = { Text("Reset to default") },
+                        supportingContent = { Text("Every row shown, in the usual order.") },
+                    )
+                }
+                rowsError?.let { item { Text(it, style = MaterialTheme.typography.bodyMedium, color = brand.accentText) } }
             }
             item { Header("Server") }
             item {
@@ -94,6 +148,37 @@ private fun Notes(session: Session) {
         }
         Text("Fonts: DM Sans and Barlow Condensed, SIL Open Font License 1.1.", style = MaterialTheme.typography.bodySmall, color = brand.textMuted)
         Text("Playback: AndroidX Media3, Apache License 2.0.", style = MaterialTheme.typography.bodySmall, color = brand.textMuted)
+    }
+}
+
+/**
+ * One Home row: its name with a Show switch (Select toggles it), and Move up and Move down
+ * below. Each is a focusable control for the D-pad and a tap target on a phone; a move that
+ * can't go further does nothing.
+ */
+@Composable
+private fun HomeRowItem(
+    row: HomeRowPref, first: Boolean, last: Boolean, colors: androidx.tv.material3.ListItemColors,
+    onShow: () -> Unit, onMove: (Int) -> Unit,
+) {
+    val brand = LocalBrand.current
+    val label = HomeRowOrder.label(row.id)
+    val buttonColors = ButtonDefaults.colors(
+        containerColor = brand.surface.copy(alpha = 0.85f), contentColor = brand.text,
+        focusedContainerColor = brand.focus, focusedContentColor = brand.background,
+        disabledContainerColor = brand.surface.copy(alpha = 0.3f), disabledContentColor = brand.textMuted,
+    )
+    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+        ListItem(
+            selected = false, onClick = onShow, colors = colors, modifier = Modifier.tap(onShow),
+            headlineContent = { Text(label) },
+            supportingContent = { Text(if (row.hidden) "Hidden" else "Shown") },
+            trailingContent = { Switch(checked = !row.hidden, onCheckedChange = null) },
+        )
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            Button(onClick = { onMove(-1) }, enabled = !first, colors = buttonColors, modifier = Modifier.tap { onMove(-1) }) { Text("Move up") }
+            Button(onClick = { onMove(1) }, enabled = !last, colors = buttonColors, modifier = Modifier.tap { onMove(1) }) { Text("Move down") }
+        }
     }
 }
 

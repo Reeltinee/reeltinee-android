@@ -45,6 +45,8 @@ import androidx.tv.material3.MaterialTheme
 import androidx.tv.material3.Text
 import io.github.reeltinee.app.api.ItemDetail
 import io.github.reeltinee.app.api.LibraryItem
+import io.github.reeltinee.app.api.scheduledBy
+import io.github.reeltinee.app.ui.ChoiceButton
 import io.github.reeltinee.app.ui.Backdrop
 import io.github.reeltinee.app.ui.Centered
 import io.github.reeltinee.app.ui.Format
@@ -77,6 +79,7 @@ fun DetailScreen(ref: String) {
     var season by remember(ref) { mutableStateOf<LibraryItem?>(null) }
     var episodes by remember(ref) { mutableStateOf<List<LibraryItem>>(emptyList()) }
     var next by remember(ref) { mutableStateOf<LibraryItem?>(null) }
+    var reporting by remember(ref) { mutableStateOf(false) }
     val primary = remember { FocusRequester() }
 
     LaunchedEffect(ref) {
@@ -112,6 +115,9 @@ fun DetailScreen(ref: String) {
                         d.genres?.take(2)?.joinToString(", "),
                         Format.rating(d.ratings?.imdb),
                     ).joinToString("  ·  ")
+                    scheduledBy(d.owner, d.mine)?.let {
+                        Text(it, style = MaterialTheme.typography.bodyMedium, color = brand.textMuted)
+                    }
                     Text(meta, style = MaterialTheme.typography.titleSmall, color = brand.textMuted)
                     Spacer(Modifier.height(14.dp))
                     d.overview?.let { Text(it, style = MaterialTheme.typography.bodyLarge, color = brand.text, maxLines = 4, overflow = TextOverflow.Ellipsis) }
@@ -136,12 +142,12 @@ fun DetailScreen(ref: String) {
                             }
                             resume > 0 -> {
                                 ActionButton("Resume · ${Format.clock(resume)}", Icons.Filled.PlayArrow, primary = true, modifier = Modifier.focusRequester(primary)) {
-                                    nav.open(Route.Player(Play.Title(d.ref, d.title, null, resume, d.image)))
+                                    nav.open(Route.Player(Play.Title(d.ref, d.title, null, resume, d.image, episode = d.kind == "episode")))
                                 }
-                                ActionButton("From the start", Icons.Outlined.Replay) { nav.open(Route.Player(Play.Title(d.ref, d.title, null, 0, d.image))) }
+                                ActionButton("From the start", Icons.Outlined.Replay) { nav.open(Route.Player(Play.Title(d.ref, d.title, null, 0, d.image, episode = d.kind == "episode"))) }
                             }
                             else -> ActionButton("Play", Icons.Filled.PlayArrow, primary = true, modifier = Modifier.focusRequester(primary)) {
-                                nav.open(Route.Player(Play.Title(d.ref, d.title, null, 0, d.image)))
+                                nav.open(Route.Player(Play.Title(d.ref, d.title, null, 0, d.image, episode = d.kind == "episode")))
                             }
                         }
                         val fav = d.favorite == true
@@ -154,6 +160,10 @@ fun DetailScreen(ref: String) {
                                 scope.launch { nav.load { client.setPlayed(d.ref, !played) }.onSuccess { detail = d.copy(played = !played) } }
                             }
                         }
+                    }
+                    if (d.reportIssue) {
+                        Spacer(Modifier.height(12.dp))
+                        ChoiceButton("Report a problem") { reporting = true }
                     }
                 }
             }
@@ -193,6 +203,7 @@ fun DetailScreen(ref: String) {
                 }
             }
         }
+        if (reporting && d.reportIssue) ReportProblem(d.ref) { reporting = false }
         val phone = LocalPhone.current
         LaunchedEffect(d.ref) { if (!phone) runCatching { primary.requestFocus() } }
     }

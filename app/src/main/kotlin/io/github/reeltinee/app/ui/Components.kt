@@ -50,6 +50,7 @@ import coil3.compose.AsyncImage
 import coil3.network.okhttp.OkHttpNetworkFetcherFactory
 import coil3.request.ImageRequest
 import coil3.request.crossfade
+import io.github.reeltinee.app.api.scheduledBy
 import io.github.reeltinee.app.api.LibraryItem
 import io.github.reeltinee.app.api.ReeltineeClient
 import io.github.reeltinee.app.ui.screens.HomeModel
@@ -128,6 +129,13 @@ fun PosterCard(item: LibraryItem, onClick: () -> Unit, onFocus: () -> Unit, modi
                 modifier = Modifier.align(Alignment.Center).padding(12.dp), maxLines = 3,
             )
             RemoteImage(item.image, Modifier.fillMaxSize())
+            scheduledBy(item.owner, item.mine)?.let {
+                Text(
+                    it, color = brand.text, style = MaterialTheme.typography.bodySmall,
+                    modifier = Modifier.align(Alignment.BottomCenter).fillMaxWidth().background(brand.surface).padding(6.dp),
+                    maxLines = 1, overflow = TextOverflow.Ellipsis,
+                )
+            }
             item.watched?.let { ProgressLine(it, Modifier.align(Alignment.BottomCenter)) }
         }
     }
@@ -152,6 +160,7 @@ fun WideCard(
     progressColor: Color? = null,
     /** [image] may be a poster: show it only if it measures landscape. */
     imageLandscapeOnly: Boolean = false,
+    attribution: String? = null,
 ) {
     val brand = LocalBrand.current
     // A long title or line scrolls on the focused card instead of being cut off
@@ -185,6 +194,7 @@ fun WideCard(
         Spacer(Modifier.height(10.dp))
         CardLine(title, focused, MaterialTheme.typography.titleSmall, brand.text)
         if (subtitle != null) CardLine(subtitle, focused, MaterialTheme.typography.bodySmall, brand.textMuted)
+        if (attribution != null) CardLine(attribution, focused, MaterialTheme.typography.bodySmall, brand.textMuted)
     }
 }
 

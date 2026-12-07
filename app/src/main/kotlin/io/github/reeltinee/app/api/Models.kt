@@ -135,6 +135,8 @@ data class LibraryItem(
     val seriesTitle: String? = null,
     val season: Double? = null,
     val now: Programme? = null,
+    val owner: DvrOwner? = null,
+    val mine: Boolean? = null,
 ) {
     val watched: Float?
         get() {
@@ -168,6 +170,11 @@ data class ItemDetail(
     val played: Boolean? = null,
     val favorite: Boolean? = null,
     val released: String? = null,
+    val reportIssue: Boolean = false,
+    val owner: DvrOwner? = null,
+    val mine: Boolean? = null,
+    /** Server 1.11.0: the title's source can search subtitle providers. */
+    val subtitleSearch: Boolean = false,
 )
 
 @Serializable
@@ -186,6 +193,14 @@ data class HomeRow(
 
 @Serializable
 data class HomeRows(val rows: List<HomeRow>)
+
+/** One of the person's own Home rows: its stable id and whether they hid it (server 1.11.0). */
+@Serializable
+data class HomeRowPref(val id: String, val hidden: Boolean = false)
+
+/** GET /api/v1/me/preferences, only what the app uses. [homeRows] is null from a server before 1.11.0. */
+@Serializable
+data class Preferences(val homeRows: List<HomeRowPref>? = null, val subtitleLanguage: String = "")
 
 @Serializable
 data class LandingGenre(val name: String, val count: Int? = null, val image: String? = null)
@@ -225,6 +240,8 @@ data class PlayRequest(
     val startMs: Long? = null,
     val startDurationMs: Long? = null,
     val catchup: CatchupRequest? = null,
+    /** An ISO 639-2 code the server prefers a version and subtitle track in (server 1.1x). */
+    val subtitleLanguage: String? = null,
 )
 
 @Serializable
@@ -248,7 +265,53 @@ data class Ticket(
     val durationMs: Long? = null,
     val startMs: Long? = null,
     val segments: List<Segment>? = null,
+    val tracks: TicketTracks? = null,
+    /** The seek bar's preview thumbnails, when the server has them for this item. */
+    val trickplay: Trickplay? = null,
 )
+
+/**
+ * Preview thumbnails for scrubbing: one picture every [intervalMs], [width] by [height] pixels,
+ * laid row by row on [sheets] sheets of [tileWidth] by [tileHeight] pictures.
+ */
+@Serializable
+data class Trickplay(
+    val width: Int,
+    val height: Int,
+    val tileWidth: Int,
+    val tileHeight: Int,
+    val count: Int,
+    val intervalMs: Long,
+    val sheets: Int,
+)
+
+@Serializable
+data class TicketTracks(val subtitles: List<SubtitleTrack>? = null)
+
+/** A subtitle track of a ticket; [external] ones are files kept beside the video, always WebVTT. */
+@Serializable
+data class SubtitleTrack(
+    val index: Int,
+    val language: String? = null,
+    val label: String = "",
+    val delivery: String = "",
+    val url: String? = null,
+    val external: Boolean = false,
+)
+
+/** One subtitle a server's provider offers (GET /items/{ref}/subtitles/search). */
+@Serializable
+data class SubtitleResult(
+    val id: String,
+    val name: String,
+    val provider: String? = null,
+    val format: String? = null,
+    val downloads: Int = 0,
+    val hashMatch: Boolean = false,
+)
+
+@Serializable
+data class SubtitleResults(val subtitles: List<SubtitleResult> = emptyList())
 
 @Serializable
 data class SeekRequest(val positionMs: Long)
@@ -262,7 +325,19 @@ data class PositionRequest(val positionMs: Long, val paused: Boolean)
 @Serializable
 data class StopRequest(val positionMs: Long)
 
-/** A DVR recording (GET /api/v1/recordings); finished ones play by [item], like a film. */
+@Serializable
+data class IssueReport(val type: String, val message: String)
+
+@Serializable
+data class DvrOwner(val displayName: String? = null, val username: String? = null)
+
+internal val DvrOwner.name: String?
+    get() = displayName?.takeIf { it.isNotBlank() } ?: username?.takeIf { it.isNotBlank() }
+
+internal fun scheduledBy(owner: DvrOwner?, mine: Boolean?): String? =
+    if (mine == false) owner?.name?.let { "Scheduled by $it" } else null
+
+/** DVR entries with an item reference use the same playback call as a film. */
 @Serializable
 data class Recording(
     val id: String,
@@ -273,6 +348,12 @@ data class Recording(
     val subtitle: String? = null,
     val description: String? = null,
     val programmeStart: String? = null,
+    val start: String? = null,
+    val channel: String? = null,
+    val owner: DvrOwner? = null,
+    val mine: Boolean? = null,
+    val shared: Boolean? = null,
+    val canDelete: Boolean? = null,
     val state: String? = null,
     val positionMs: Long? = null,
     val durationMs: Long? = null,
@@ -280,3 +361,17 @@ data class Recording(
 
 @Serializable
 data class RecordingList(val recordings: List<Recording> = emptyList())
+
+
+@Serializable
+data class RecordingSeries(
+    val id: String,
+    val title: String,
+    val channelName: String? = null,
+    val owner: DvrOwner? = null,
+    val mine: Boolean? = null,
+    val canDelete: Boolean? = null,
+)
+
+@Serializable
+data class RecordingSeriesList(val series: List<RecordingSeries> = emptyList())

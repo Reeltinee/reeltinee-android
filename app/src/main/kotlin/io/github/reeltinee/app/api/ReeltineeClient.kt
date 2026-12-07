@@ -11,6 +11,8 @@ import kotlinx.serialization.KSerializer
 import kotlinx.serialization.decodeFromString
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.builtins.ListSerializer
+import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.JsonNamingStrategy
@@ -181,13 +183,36 @@ class ReeltineeClient(
 
     suspend fun nowNext(ref: String): NowNext = send("GET", "/api/v1/channels/${q(ref)}/now")
 
-    /** The finished recordings the viewer may watch, newest first. */
     suspend fun recordings(): List<Recording> =
-        send<RecordingList>("GET", "/api/v1/recordings?state=finished").recordings
+        send<RecordingList>("GET", "/api/v1/recordings").recordings
+
+    suspend fun dvrRecordings(): List<Recording> = try {
+        send<RecordingList>("GET", "/api/v1/dvr/recordings").recordings
+    } catch (e: ClientError.Server) {
+        if (e.status != 404) throw e
+        recordings()
+    }
+
+    suspend fun recordingSeries(): List<RecordingSeries> =
+        send<RecordingSeriesList>("GET", "/api/v1/recording-series").series
+
+    suspend fun deleteRecording(id: String) =
+        sendUnit("DELETE", "/api/v1/recordings/${q(id)}")
+
+    suspend fun deleteRecordingSeries(id: String) =
+        sendUnit("DELETE", "/api/v1/recording-series/${q(id)}")
 
     // Films and series
 
     suspend fun home(): HomeRows = send("GET", "/api/v1/home")
+
+    suspend fun preferences(): Preferences = send("GET", "/api/v1/me/preferences")
+
+    /** Saves the person's Home rows, in order; null puts them back to the default. Other preferences stay as they are. */
+    suspend fun setHomeRows(rows: List<HomeRowPref>?): Preferences {
+        val value = if (rows == null) JsonNull else json.encodeToJsonElement(ListSerializer(HomeRowPref.serializer()), rows)
+        return send("PATCH", "/api/v1/me/preferences", json.encodeToString(JsonObject.serializer(), JsonObject(mapOf("home_rows" to value))))
+    }
 
     suspend fun landing(kind: String): LibraryLanding = send("GET", "/api/v1/library/landing?kind=$kind")
 
@@ -205,6 +230,17 @@ class ReeltineeClient(
         }
 
     suspend fun item(ref: String): ItemDetail = send("GET", "/api/v1/items/${q(ref)}")
+
+    /** Subtitles the server's providers offer for an item in [language] (ISO 639-2, such as "eng"). */
+    suspend fun searchSubtitles(ref: String, language: String): List<SubtitleResult> =
+        send<SubtitleResults>("GET", "/api/v1/items/${q(ref)}/subtitles/search?language=${q(language)}").subtitles
+
+    /** Has the media server keep a search result with the item (204). */
+    suspend fun downloadSubtitle(ref: String, id: String) =
+        send<Unit>("POST", "/api/v1/items/${q(ref)}/subtitles/${q(id)}", decode = false, expectedStatus = 204)
+
+    suspend fun reportIssue(ref: String, report: IssueReport) =
+        send<Unit>("POST", "/api/v1/items/${q(ref)}/issue", enc(report), decode = false, expectedStatus = 201)
 
     suspend fun similar(ref: String): List<LibraryItem> =
         send<ItemPage>("GET", "/api/v1/items/${q(ref)}/similar?limit=20").items
@@ -241,13 +277,14 @@ class ReeltineeClient(
         )
 
     /** A film or an episode from [startMs] in. */
-    suspend fun playItem(ref: String, profile: DeviceProfile, startMs: Long, startDurationMs: Long? = null): Ticket =
+    suspend fun playItem(ref: String, profile: DeviceProfile, startMs: Long, startDurationMs: Long? = null, subtitleLanguage: String? = null): Ticket =
         send(
             "POST", "/api/v1/playback",
             enc(
                 PlayRequest(
                     item = ref, profile = profile, startMs = startMs.coerceAtLeast(0),
                     startDurationMs = if (startMs > 0 && (startDurationMs ?: 0) > 0) startDurationMs else null,
+                    subtitleLanguage = subtitleLanguage,
                 ),
             ),
             slow = true,
@@ -314,12 +351,12 @@ class ReeltineeClient(
 
     private suspend inline fun <reified T> send(
         method: String, path: String, body: String? = null, auth: Boolean = true,
-        slow: Boolean = false, decode: Boolean = true,
-    ): T = sendWith(serializer(), method, path, body, auth, slow, decode)
+        slow: Boolean = false, decode: Boolean = true, expectedStatus: Int? = null,
+    ): T = sendWith(serializer(), method, path, body, auth, slow, decode, expectedStatus)
 
     @Suppress("UNCHECKED_CAST")
     private suspend fun <T> sendWith(
-        out: KSerializer<T>, method: String, path: String, body: String?, auth: Boolean, slow: Boolean, decode: Boolean,
+        out: KSerializer<T>, method: String, path: String, body: String?, auth: Boolean, slow: Boolean, decode: Boolean, expectedStatus: Int?,
     ): T = withContext(Dispatchers.IO) {
         var response = raw(method, path, body, auth, slow)
         if (response.code == 401 && auth) {
@@ -340,6 +377,7 @@ class ReeltineeClient(
                 if (e != null) throw ClientError.Server(res.code, e.error.code, e.error.message)
                 throw ClientError.Server(res.code, "http", "Your server answered ${res.code}.")
             }
+            if (expectedStatus != null && res.code != expectedStatus) throw ClientError.BadResponse()
             if (!decode) return@withContext Unit as T
             try {
                 json.decodeFromString(out, text)

@@ -1,6 +1,9 @@
 package io.github.reeltinee.app.ui.screens
 
+import android.os.SystemClock
 import androidx.activity.compose.BackHandler
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
@@ -55,11 +58,14 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalConfiguration
 import io.github.reeltinee.app.ui.LocalPhone
 import io.github.reeltinee.app.ui.Portrait
 import io.github.reeltinee.app.ui.tap
+import io.github.reeltinee.app.playback.SubtitleTiming
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -95,9 +101,17 @@ import androidx.tv.material3.Text
 import io.github.reeltinee.app.Session
 import io.github.reeltinee.app.api.Channel
 import io.github.reeltinee.app.api.NowNext
+import io.github.reeltinee.app.api.Recording
+import io.github.reeltinee.app.api.parseTime
+import io.github.reeltinee.app.api.scheduledBy
+import io.github.reeltinee.app.playback.WatchingTimer
+import io.github.reeltinee.app.ui.ChoiceButton
+import io.github.reeltinee.app.ui.ChoiceDialog
 import io.github.reeltinee.app.playback.PlayerController
 import io.github.reeltinee.app.playback.WatchNext
 import io.github.reeltinee.app.playback.Watching
+import kotlinx.coroutines.withContext
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import io.github.reeltinee.app.playback.Source
 import io.github.reeltinee.app.ui.Format
@@ -109,6 +123,7 @@ import io.github.reeltinee.app.ui.Play
 import io.github.reeltinee.app.ui.RemoteImage
 import io.github.reeltinee.app.ui.load
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.withTimeoutOrNull
 import java.time.Instant
 
 @androidx.annotation.OptIn(androidx.media3.common.util.UnstableApi::class)
@@ -119,39 +134,64 @@ fun PlayerScreen(play: Play, session: Session) {
     val client = LocalServices.current.client
     val context = LocalContext.current
     val controller = remember { PlayerController(context, client, session.profile, session.scope, nav.onError) }
-    // Live by what was asked for, so zapping works while a channel is still starting.
-    val liveMode = play is Play.Live
+    var titlePlay by remember { mutableStateOf(play as? Play.Title) }
+    fun saveWatching(title: Play.Title?) {
+        if (title == null || controller.ticket == null) return
+        val w = Watching(title.ref, title.title, title.subtitle, title.image, title.episode, controller.positionMs, controller.durationMs)
+        session.scope.launch { WatchNext.update(context.applicationContext, client, w) }
+    }
     DisposableEffect(controller) {
         onDispose {
-            val title = play as? Play.Title
-            val at = controller.positionMs
-            val duration = controller.durationMs
-            val played = controller.ticket != null
+            saveWatching(titlePlay)
             controller.release()
-            if (title != null && played) {
-                val w = Watching(title.ref, title.title, title.subtitle, title.image, title.episode, at, duration)
-                session.scope.launch { WatchNext.update(context.applicationContext, client, w) }
-            }
         }
     }
 
-    // Live: the channel now playing, so up and down can zap through the guide's lineup.
     var channel by remember { mutableStateOf((play as? Play.Live)?.channel ?: (play as? Play.Catchup)?.channel) }
+    var tune by remember { mutableIntStateOf(0) }
     val lineup = (play as? Play.Live)?.lineup.orEmpty()
     var nowNext by remember { mutableStateOf<NowNext?>(null) }
-    LaunchedEffect(Unit) {
-        controller.play(
-            when (play) {
-                is Play.Live -> Source.Live(play.channel)
-                is Play.Catchup -> Source.Catchup(play.channel, play.programme)
-                is Play.Title -> Source.Title(play.ref, play.startMs)
-            },
-        )
+    var startOffer by remember { mutableStateOf<Recording?>(null) }
+    var fromStart by remember { mutableStateOf<Recording?>(null) }
+    var tuning by remember { mutableStateOf(play is Play.Live) }
+    fun startChannel(c: Channel, recording: Recording? = null) {
+        startOffer = null
+        fromStart = recording
+        tuning = false
+        controller.play(Source.Live(c, recording?.item))
+    }
+    LaunchedEffect(tune) {
+        val c = channel ?: return@LaunchedEffect
+        if (play !is Play.Live) return@LaunchedEffect
+        val cutoff = Instant.now().minusSeconds(START_OVER_MIN_AGE_SECONDS)
+        val recordings = withTimeoutOrNull(START_OVER_LOOKUP_MS) {
+            nav.load { client.dvrRecordings() }.getOrNull()
+        }
+        // The lookup may resume off the main thread (the timeout, the client's IO): ExoPlayer is main-only.
+        withContext(Dispatchers.Main.immediate) {
+            val recording = recordings.orEmpty().filter {
+                it.channel == c.ref && it.state == "recording" && it.item != null &&
+                    parseTime(it.start ?: it.programmeStart)?.isBefore(cutoff) == true
+            }.maxByOrNull { parseTime(it.start ?: it.programmeStart) ?: Instant.EPOCH }
+            if (recording == null) startChannel(c) else {
+                startOffer = recording
+                delay(START_OVER_RESPONSE_MS)
+                if (startOffer === recording) startChannel(c)
+            }
+        }
+    }
+    LaunchedEffect(titlePlay) {
+        val title = titlePlay
+        when {
+            title != null -> controller.play(Source.Title(title.ref, title.startMs))
+            play is Play.Catchup -> controller.play(Source.Catchup(play.channel, play.programme))
+        }
     }
     LaunchedEffect(channel?.ref) {
         val c = channel ?: return@LaunchedEffect
         if (play is Play.Live) nav.load { client.nowNext(c.ref) }.onSuccess { nowNext = it }
     }
+    val liveMode = play is Play.Live && (fromStart == null || controller.live)
 
     // The screen stays on while something plays (no screensaver mid-film), and the
     // player pauses when the viewer leaves the app with Home.
@@ -170,15 +210,22 @@ fun PlayerScreen(play: Play, session: Session) {
     // The detail line under the title: film year · genre · length; episode S·E · title.
     var detail by remember { mutableStateOf<String?>(null) }
     var heading by remember { mutableStateOf<String?>(null) }
-    LaunchedEffect(play) {
-        val t = play as? Play.Title ?: return@LaunchedEffect
+    // The title's source can search for subtitles (the panel's "Search for subtitles…"), and the search dialog.
+    var canSearchSubtitles by remember { mutableStateOf(false) }
+    var searchingSubtitles by remember { mutableStateOf(false) }
+    LaunchedEffect(titlePlay) {
+        detail = null
+        heading = null
+        canSearchSubtitles = false
+        val t = titlePlay ?: return@LaunchedEffect
         val d = nav.load { client.item(t.ref) }.getOrNull() ?: return@LaunchedEffect
+        canSearchSubtitles = d.subtitleSearch
         if (d.kind == "episode") {
             val season = d.parent?.let { p -> nav.load { client.item(p) }.getOrNull() }?.takeIf { it.kind == "season" }?.number
             heading = t.subtitle ?: d.title
-            detail = listOfNotNull(season?.let { "S${it.toInt()}" }, d.number?.let { "E${it.toInt()}" }, d.title).joinToString(" · ")
+            detail = listOfNotNull(t.attribution ?: scheduledBy(d.owner, d.mine), season?.let { "S${it.toInt()}" }, d.number?.let { "E${it.toInt()}" }, d.title).joinToString(" · ")
         } else {
-            detail = listOfNotNull(d.year?.toString(), d.genres?.firstOrNull(), (d.runtimeSeconds ?: (controller.durationMs / 1000)).takeIf { it > 0 }?.let { Format.minutes(it * 1000) })
+            detail = listOfNotNull(t.attribution ?: scheduledBy(d.owner, d.mine), d.year?.toString(), d.genres?.firstOrNull(), (d.runtimeSeconds ?: (controller.durationMs / 1000)).takeIf { it > 0 }?.let { Format.minutes(it * 1000) })
                 .joinToString(" · ").ifEmpty { null }
         }
     }
@@ -195,6 +242,8 @@ fun PlayerScreen(play: Play, session: Session) {
     val root = remember { FocusRequester() }
     val playButton = remember { FocusRequester() }
     var scrubberFocused by remember { mutableStateOf(false) }
+    // Where a finger holds the seek bar (0 to 1), for the preview thumbnail; null when it doesn't.
+    var scrubFraction by remember { mutableStateOf<Float?>(null) }
     // The player's own box holds focus only with the controls hidden. Focus can land on it with them
     // showing (App hands a new screen's focus to its first focusable, before the buttons exist), and
     // then OK pressed nothing on the TV box: it goes on to play/pause.
@@ -204,19 +253,78 @@ fun PlayerScreen(play: Play, session: Session) {
 
     // The clock the overlay draws from, and the overlay hiding itself while it plays.
     LaunchedEffect(Unit) { while (true) { clock = controller.positionMs; behind = controller.liveBehindMs; delay(250) } }
-    LaunchedEffect(overlay, poke, controller.playing, panel) {
-        if (overlay && controller.playing && panel == null) { delay(5000); overlay = false }
+    LaunchedEffect(overlay, poke, controller.playing, panel, searchingSubtitles) {
+        if (overlay && controller.playing && panel == null && !searchingSubtitles) { delay(5000); overlay = false }
     }
     // Focus goes back into the player whenever the window gets it back (an HDMI input switch,
     // a system dialog): without it the remote could act on nothing.
     val windowFocused = LocalWindowInfo.current.isWindowFocused
     LaunchedEffect(overlay, panel, windowFocused) {
-        if (panel == null && windowFocused) runCatching { if (overlay) playButton.requestFocus() else root.requestFocus() }
+        if (windowFocused) runCatching {
+            when {
+                panel != null -> Unit
+                overlay -> playButton.requestFocus()
+                else -> root.requestFocus()
+            }
+        }
     }
     LaunchedEffect(rootFocused, overlay, panel) {
         if (rootFocused && overlay && panel == null) { withFrameNanos { }; runCatching { playButton.requestFocus() } }
     }
-    LaunchedEffect(controller.ended) { if (controller.ended && play is Play.Title) nav.back() }
+    val timer = remember { WatchingTimer(SystemClock.elapsedRealtime()) }
+    var promptDeadline by remember { mutableStateOf<Long?>(null) }
+    var secondsLeft by remember { mutableIntStateOf((WatchingTimer.RESPONSE_MS / 1000).toInt()) }
+    fun recordInput() = timer.input(SystemClock.elapsedRealtime())
+
+    LaunchedEffect(controller.ticket != null, startOffer != null) {
+        if (controller.ticket == null || startOffer != null) return@LaunchedEffect
+        while (true) {
+            val now = SystemClock.elapsedRealtime()
+            if (promptDeadline == null && timer.shouldPrompt(now, liveMode)) {
+                secondsLeft = (WatchingTimer.RESPONSE_MS / 1000).toInt()
+                promptDeadline = now + WatchingTimer.RESPONSE_MS
+            }
+            promptDeadline?.let { deadline ->
+                val remaining = deadline - now
+                if (remaining <= 0) {
+                    nav.back()
+                    return@LaunchedEffect
+                }
+                secondsLeft = ((remaining + 999) / 1000).toInt()
+            }
+            delay(250)
+        }
+    }
+    LaunchedEffect(controller.ended, promptDeadline == null) {
+        // With the "still watching" prompt open, nothing starts behind it: Keep watching resumes this.
+        if (!controller.ended || promptDeadline != null) return@LaunchedEffect
+        val t = titlePlay
+        if (t == null) {
+            if (play is Play.Live && fromStart != null) channel?.let { startChannel(it) }
+            return@LaunchedEffect
+        }
+        val upcoming = if (t.episode) nav.load {
+            val episode = client.item(t.ref)
+            val season = episode.parent?.let { client.item(it) } ?: return@load null
+            val series = season.parent ?: return@load null
+            val episodes = client.episodes(series, season.ref)
+            val index = episodes.indexOfFirst { it.ref == t.ref }
+            if (index < 0) return@load null
+            episodes.getOrNull(index + 1) ?: run {
+                val seasons = client.seasons(series)
+                val seasonIndex = seasons.indexOfFirst { it.ref == season.ref }
+                if (seasonIndex < 0) return@load null
+                seasons.drop(seasonIndex + 1).firstNotNullOfOrNull { nextSeason ->
+                    client.episodes(series, nextSeason.ref).firstOrNull()
+                }
+            }
+        }.getOrNull() else null
+        if (upcoming == null) nav.back() else {
+            saveWatching(t)
+            timer.episodeAutoPlayed()
+            titlePlay = Play.Title(upcoming.ref, upcoming.title, t.subtitle, 0, upcoming.image, episode = true)
+        }
+    }
 
     fun show() { overlay = true; poke++ }
     fun zap(step: Int) {
@@ -224,15 +332,19 @@ fun PlayerScreen(play: Play, session: Session) {
         if (lineup.isEmpty()) return
         val i = lineup.indexOfFirst { it.ref == c.ref }
         val next = lineup[((if (i < 0) 0 else i) + step).mod(lineup.size)]
+        if (channel?.ref == next.ref) return
         channel = next
         nowNext = null
-        controller.play(Source.Live(next))
+        startOffer = null
+        fromStart = null
+        tuning = true
+        tune++
         show()
     }
     fun seek(delta: Long) { controller.seekBy(delta); show() }
 
-    BackHandler(enabled = overlay && panel == null) { overlay = false }
-    BackHandler(enabled = panel != null) { panel = null }
+    BackHandler(enabled = overlay && panel == null) { recordInput(); overlay = false }
+    BackHandler(enabled = panel != null) { recordInput(); panel = null }
 
     Box(
         Modifier.fillMaxSize().background(Color.Black)
@@ -243,6 +355,7 @@ fun PlayerScreen(play: Play, session: Session) {
                 val ok = e.key == Key.DirectionCenter || e.key == Key.Enter || e.key == Key.NumPadEnter
                 if (e.type == KeyEventType.KeyUp && ok && swallowOkUp) { swallowOkUp = false; return@onPreviewKeyEvent true }
                 if (e.type != KeyEventType.KeyDown) return@onPreviewKeyEvent false
+                recordInput()
                 when (e.key) {
                     Key.MediaPlayPause -> { controller.togglePause(); show(); true }
                     Key.MediaPlay -> { controller.player.play(); true }
@@ -286,6 +399,12 @@ fun PlayerScreen(play: Play, session: Session) {
                 }
             }
             .focusable()
+            .pointerInput(timer) {
+                awaitEachGesture {
+                    awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Initial)
+                    recordInput()
+                }
+            }
             // A finger: a tap shows the controls, or hides them (and closes the panel).
             .pointerInput(Unit) {
                 detectTapGestures(onTap = {
@@ -302,9 +421,17 @@ fun PlayerScreen(play: Play, session: Session) {
         else Modifier.fillMaxHeight().aspectRatio(controller.videoAspect, matchHeightConstraintsFirst = true)
         PlayerSurface(player = controller.player, modifier = Modifier.align(Alignment.Center).then(fit))
 
-        if (controller.loading || controller.ticket == null) {
+        // Text subtitles, drawn here from the cues Media3 reports (after the viewer's timing shift).
+        val cueText = controller.cues.mapNotNull { it.text?.toString()?.trim()?.takeIf { t -> t.isNotEmpty() } }.joinToString("\n")
+        if (cueText.isNotEmpty()) {
+            Box(Modifier.align(Alignment.BottomCenter).padding(start = gutter, end = gutter, bottom = if (overlay) 132.dp else 40.dp).clip(RoundedCornerShape(6.dp)).background(Color.Black.copy(alpha = 0.65f)).padding(horizontal = 12.dp, vertical = 4.dp)) {
+                Text(cueText, color = Color.White, textAlign = TextAlign.Center, style = MaterialTheme.typography.titleMedium)
+            }
+        }
+
+        if (tuning || controller.loading || controller.ticket == null) {
             Box(Modifier.align(Alignment.Center).clip(RoundedCornerShape(12.dp)).background(Color.Black.copy(alpha = 0.7f)).padding(horizontal = 24.dp, vertical = 14.dp)) {
-                Text(controller.message ?: if (controller.ticket == null) "Starting…" else "Loading…", style = MaterialTheme.typography.titleMedium, color = Color.White)
+                Text(controller.message?.takeUnless { tuning } ?: if (tuning || controller.ticket == null) "Starting…" else "Loading…", style = MaterialTheme.typography.titleMedium, color = Color.White)
             }
         } else controller.message?.let {
             Box(Modifier.align(Alignment.Center).clip(RoundedCornerShape(12.dp)).background(Color.Black.copy(alpha = 0.8f)).padding(horizontal = 24.dp, vertical = 14.dp)) {
@@ -326,6 +453,8 @@ fun PlayerScreen(play: Play, session: Session) {
                 // Top: the title and one detail line. No Reeltinee mark over the picture (owner, c38345).
                 val live = liveMode && play is Play.Live
                 val p = nowNext?.now
+                val t = titlePlay
+                val recording = fromStart
                 val (title, line) = when {
                     live -> (p?.title ?: channel?.title.orEmpty()) to listOfNotNull(
                         listOfNotNull(channel?.numberText, channel?.title).joinToString(" ").ifEmpty { null },
@@ -333,7 +462,8 @@ fun PlayerScreen(play: Play, session: Session) {
                         nowNext?.next?.let { "next ${it.title}" },
                     ).joinToString(" · ")
                     play is Play.Catchup -> play.programme.title to "${listOfNotNull(play.channel.numberText, play.channel.title).joinToString(" ")} · ${Format.span(play.programme.startAt, play.programme.stopAt)}"
-                    play is Play.Title -> (heading ?: play.title) to (detail ?: play.subtitle.orEmpty())
+                    recording != null -> recording.title to listOfNotNull(channel?.title, scheduledBy(recording.owner, recording.mine)).joinToString(" · ")
+                    t != null -> (heading ?: t.title) to (detail ?: t.attribution ?: t.subtitle.orEmpty())
                     else -> "" to ""
                 }
                 // On a phone the menus sit at the top right, so the transport fits across an upright screen.
@@ -349,6 +479,12 @@ fun PlayerScreen(play: Play, session: Session) {
                     if (line.isNotEmpty()) Text(line, style = MaterialTheme.typography.titleSmall, color = Color.White.copy(alpha = 0.75f), maxLines = 1, overflow = TextOverflow.Ellipsis)
                 }
                 Column(Modifier.align(Alignment.BottomStart).fillMaxWidth().padding(horizontal = gutter, vertical = if (phone) 24.dp else 32.dp)) {
+                    // The preview for where the bar is being scrubbed: a finger's drag, or the seeks a remote's Left and Right have pending.
+                    controller.ticket?.let { t ->
+                        val duration = controller.durationMs
+                        val at = if (live) null else scrubFraction?.let { (it * duration).toLong() } ?: controller.seekTarget
+                        if (at != null) TrickplayPreview(t, at, duration)
+                    }
                     // Times over the bar: elapsed and total; live, the program's slot and the delay with its pill.
                     Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                         if (live) {
@@ -370,6 +506,7 @@ fun PlayerScreen(play: Play, session: Session) {
                     } else if (controller.durationMs > 0) clock.toFloat() / controller.durationMs else 0f
                     Scrubber(
                         fraction, controller.seekTarget != null, Modifier.onFocusChanged { scrubberFocused = it.isFocused },
+                        onScrub = { scrubFraction = it },
                         // A finger seeks a film or episode by tapping or dragging along the bar.
                         onSeek = if (!live && controller.durationMs > 0) { f -> controller.seekTo((f * controller.durationMs).toLong()); poke++ } else null,
                     )
@@ -407,12 +544,44 @@ fun PlayerScreen(play: Play, session: Session) {
         }
 
         panel?.let { start ->
-            SettingsPanel(controller, start, Modifier.align(Alignment.CenterEnd), onDone = { panel = null })
+            SettingsPanel(controller, start, Modifier.align(Alignment.CenterEnd), canSearchSubtitles, onSearch = { panel = null; searchingSubtitles = true }, onDone = { panel = null })
+        }
+        val searchRef = titlePlay?.ref
+        if (searchingSubtitles && searchRef != null) {
+            SubtitleSearchDialog(
+                client = client, ref = searchRef,
+                onDismiss = { searchingSubtitles = false },
+                onRestart = { language -> searchingSubtitles = false; controller.restartWithSubtitles(language) },
+            )
+        }
+    }
+    val liveFocus = remember { FocusRequester() }
+    val keepFocus = remember { FocusRequester() }
+    startOffer?.let { recording ->
+        val c = channel ?: return@let
+        ChoiceDialog("Watch from the start?", onDismiss = { startChannel(c) }) {
+            Text(listOfNotNull(recording.title, scheduledBy(recording.owner, recording.mine)).joinToString(" · "), color = brand.text)
+            ChoiceButton("Watch from the start") { recordInput(); startChannel(c, recording) }
+            ChoiceButton("Watch live", liveFocus) { recordInput(); startChannel(c) }
+        }
+    }
+    if (promptDeadline != null && startOffer == null) {
+        val keepWatching = {
+            recordInput()
+            promptDeadline = null
+        }
+        ChoiceDialog("Are you still watching?", onDismiss = keepWatching) {
+            Text("Playback stops in $secondsLeft seconds.", color = brand.text)
+            ChoiceButton("Keep watching", keepFocus, keepWatching)
+            ChoiceButton("Stop", onClick = nav.back)
         }
     }
     LaunchedEffect(Unit) { runCatching { playButton.requestFocus() } }
 }
 
+private const val START_OVER_MIN_AGE_SECONDS = 120L
+private const val START_OVER_LOOKUP_MS = 2_000L
+private const val START_OVER_RESPONSE_MS = 10_000L
 /** Behind the live edge by more than this, the pill turns gray and Jump to live appears. */
 private const val BEHIND_MS = 5_000L
 
@@ -430,11 +599,13 @@ private fun LivePill(atEdge: Boolean) {
 
 /** Media3's time bar: a coral line that grows a knob when focused; Left and Right seek (handled above). */
 @Composable
-private fun Scrubber(fraction: Float, seeking: Boolean, modifier: Modifier = Modifier, onSeek: ((Float) -> Unit)? = null) {
+private fun Scrubber(fraction: Float, seeking: Boolean, modifier: Modifier = Modifier, onScrub: (Float?) -> Unit = {}, onSeek: ((Float) -> Unit)? = null) {
     val brand = LocalBrand.current
     var focused by remember { mutableStateOf(false) }
     // While a finger drags the knob: where it is, drawn until it lets go and the player seeks.
     var dragAt by remember { mutableStateOf<Float?>(null) }
+    LaunchedEffect(dragAt) { onScrub(dragAt) }
+    DisposableEffect(Unit) { onDispose { onScrub(null) } }
     val touch = if (onSeek == null) Modifier else Modifier
         .pointerInput(onSeek) { detectTapGestures { o -> onSeek((o.x / size.width).coerceIn(0f, 1f)) } }
         .pointerInput(onSeek) {
@@ -467,7 +638,7 @@ private fun Scrubber(fraction: Float, seeking: Boolean, modifier: Modifier = Mod
  * Media3 reports; then Quality, Save data and Play on.
  */
 @Composable
-private fun SettingsPanel(controller: PlayerController, start: PanelSection, modifier: Modifier, onDone: () -> Unit) {
+private fun SettingsPanel(controller: PlayerController, start: PanelSection, modifier: Modifier, canSearch: Boolean, onSearch: () -> Unit, onDone: () -> Unit) {
     val brand = LocalBrand.current
     val tracks = controller.tracks
     val audio = remember(tracks) { controller.options(C.TRACK_TYPE_AUDIO) }
@@ -475,7 +646,7 @@ private fun SettingsPanel(controller: PlayerController, start: PanelSection, mod
     val heights = remember(tracks) { controller.heights() }
     val phone = LocalPhone.current
     var version by remember { mutableIntStateOf(0) }
-    val rows = remember(tracks, version, controller.maxHeight, controller.saveData) {
+    val rows = remember(tracks, version, controller.maxHeight, controller.saveData, controller.subtitleOffsetMs, canSearch) {
         buildList {
             fun section(s: PanelSection, items: List<PanelRow>) { add(PanelRow(s, -1, s.title, null, false) {}); addAll(items) }
             val audioPref = !controller.overridden(C.TRACK_TYPE_AUDIO)
@@ -486,7 +657,8 @@ private fun SettingsPanel(controller: PlayerController, start: PanelSection, mod
             section(PanelSection.Subtitles, listOf(
                 PanelRow(PanelSection.Subtitles, 0, "Reeltinee Preferred", "Your languages from Settings → Playback", textPref) { controller.selectTrack(C.TRACK_TYPE_TEXT, null) },
                 PanelRow(PanelSection.Subtitles, 1, "Off", null, off) { controller.turnSubtitlesOff() },
-            ) + text.mapIndexed { i, o -> PanelRow(PanelSection.Subtitles, i + 2, o.label, null, !textPref && !off && o.selected) { controller.selectTrack(C.TRACK_TYPE_TEXT, o) } })
+            ) + text.mapIndexed { i, o -> PanelRow(PanelSection.Subtitles, i + 2, o.label, null, !textPref && !off && o.selected) { controller.selectTrack(C.TRACK_TYPE_TEXT, o) } } +
+                subtitleActions(controller, text.size + 2, off || text.isEmpty(), canSearch, onSearch))
             section(PanelSection.Quality, listOf(PanelRow(PanelSection.Quality, 0, "Automatic", "The best the connection allows", controller.maxHeight == null) { controller.changeQuality(null) }) +
                 heights.mapIndexed { i, h -> PanelRow(PanelSection.Quality, i + 1, "${h}p", null, controller.maxHeight == h) { controller.changeQuality(h) } })
             section(PanelSection.SaveData, listOf(
@@ -522,7 +694,7 @@ private fun SettingsPanel(controller: PlayerController, start: PanelSection, mod
                         modifier = Modifier.tap { r.pick(); version++ }.testTag("panel-${r.section.name.lowercase()}-${r.index}").then(if (i == startIndex) Modifier.focusRequester(first) else Modifier),
                         headlineContent = { Text(r.label, maxLines = 1, overflow = TextOverflow.Ellipsis) },
                         supportingContent = r.detail?.let { d -> { Text(d, maxLines = 1, overflow = TextOverflow.Ellipsis) } },
-                        leadingContent = { Text(if (r.on) "◉" else "○", color = if (r.on) brand.progress else Color.White.copy(alpha = 0.7f)) },
+                        leadingContent = if (r.action) null else { { Text(if (r.on) "◉" else "○", color = if (r.on) brand.progress else Color.White.copy(alpha = 0.7f)) } },
                         colors = ListItemDefaults.colors(
                             containerColor = Color.Transparent, contentColor = Color.White,
                             selectedContainerColor = Color.White.copy(alpha = 0.10f), selectedContentColor = Color.White,
@@ -536,7 +708,23 @@ private fun SettingsPanel(controller: PlayerController, start: PanelSection, mod
     }
 }
 
-private class PanelRow(val section: PanelSection, val index: Int, val label: String, val detail: String?, val on: Boolean, val pick: () -> Unit)
+private class PanelRow(val section: PanelSection, val index: Int, val label: String, val detail: String?, val on: Boolean, val action: Boolean = false, val pick: () -> Unit)
+
+/**
+ * The Subtitles section's buttons after its tracks: timing (a title's text subtitles, which this
+ * player draws; a live channel or burned-in picture has none) and the provider search.
+ */
+private fun subtitleActions(controller: PlayerController, first: Int, noText: Boolean, canSearch: Boolean, onSearch: () -> Unit): List<PanelRow> = buildList {
+    var i = first
+    if (!noText && controller.timedRef != null) {
+        val now = SubtitleTiming.label(controller.subtitleOffsetMs)
+        val step = SubtitleTiming.label(SubtitleTiming.STEP_MS)
+        add(PanelRow(PanelSection.Subtitles, i++, "Subtitles earlier", "Timing $now · $step a press", false, action = true) { controller.nudgeSubtitles(-1) })
+        add(PanelRow(PanelSection.Subtitles, i++, "Subtitles later", "Timing $now · $step a press", false, action = true) { controller.nudgeSubtitles(1) })
+        add(PanelRow(PanelSection.Subtitles, i++, "Reset timing", null, false, action = true) { controller.nudgeSubtitles(0) })
+    }
+    if (canSearch) add(PanelRow(PanelSection.Subtitles, i, "Search for subtitles…", null, false, action = true, pick = onSearch))
+}
 
 @Composable
 private fun TextRound(text: String, label: String, onClick: () -> Unit) {

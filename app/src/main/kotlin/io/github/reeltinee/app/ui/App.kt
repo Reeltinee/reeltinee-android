@@ -91,6 +91,7 @@ sealed interface Play {
         val startMs: Long,
         val image: String? = null,
         val episode: Boolean = false,
+        val attribution: String? = null,
     ) : Play
 }
 

@@ -14,9 +14,9 @@ import androidx.media3.common.PlaybackException
 import androidx.media3.common.Player
 import androidx.media3.common.Timeline
 import androidx.media3.common.TrackSelectionOverride
+import androidx.media3.common.text.Cue
 import androidx.media3.common.Tracks
 import androidx.media3.common.VideoSize
-import androidx.media3.exoplayer.DefaultRenderersFactory
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.datasource.DefaultDataSource
 import androidx.media3.datasource.okhttp.OkHttpDataSource
@@ -42,9 +42,10 @@ import kotlinx.coroutines.launch
 data class TrackOption(val group: Tracks.Group, val index: Int, val label: String, val selected: Boolean)
 
 sealed interface Source {
-    data class Live(val channel: Channel) : Source
+    data class Live(val channel: Channel, val recordingRef: String? = null) : Source
     data class Catchup(val channel: Channel, val programme: Programme) : Source
-    data class Title(val ref: String, val startMs: Long) : Source
+    /** [subtitleLanguage]: an ISO 639-2 code to ask the server for, as after a subtitle download. */
+    data class Title(val ref: String, val startMs: Long, val subtitleLanguage: String? = null) : Source
 }
 
 /**
@@ -64,9 +65,10 @@ class PlayerController(
     private val onError: (Throwable) -> Unit = {},
 ) {
     private var released = false
+    private val renderers = SubtitleOffsetRenderersFactory(context)
     val player: ExoPlayer = ExoPlayer.Builder(context)
         .setRenderersFactory(
-            DefaultRenderersFactory(context).setMediaCodecSelector(Codecs.selector).setEnableDecoderFallback(true),
+            renderers.setMediaCodecSelector(Codecs.selector).setEnableDecoderFallback(true),
         )
         .setMediaSourceFactory(DefaultMediaSourceFactory(DefaultDataSource.Factory(context, OkHttpDataSource.Factory(client.http))))
         // Takes audio focus like any TV app: another app's sound pauses this one.
@@ -83,6 +85,12 @@ class PlayerController(
     var playing by mutableStateOf(false)
         private set
     var ended by mutableStateOf(false)
+        private set
+    /** The text cues to show now (Media3 reports them; the screen draws them). */
+    var cues by mutableStateOf<List<Cue>>(emptyList())
+        private set
+    /** How far text subtitles are shifted for the title playing, in ms (positive: later). */
+    var subtitleOffsetMs by mutableLongStateOf(0)
         private set
     var videoAspect by mutableStateOf(16f / 9f)
         private set
@@ -120,6 +128,7 @@ class PlayerController(
             override fun onVideoSizeChanged(size: VideoSize) {
                 if (size.width > 0 && size.height > 0) videoAspect = size.width * size.pixelWidthHeightRatio / size.height
             }
+            override fun onCues(cueGroup: androidx.media3.common.text.CueGroup) { cues = cueGroup.cues }
             override fun onTracksChanged(t: Tracks) { tracks = t }
             override fun onPlayerError(error: PlaybackException) {
                 // Paused or rewound past what the server keeps of a live channel: back to the live edge.
@@ -135,6 +144,8 @@ class PlayerController(
         player.playWhenReady = true
     }
 
+    private val reportsPosition: Boolean get() = source is Source.Title || (source as? Source.Live)?.recordingRef != null
+
     val live: Boolean get() = ticket?.live == true
 
     val positionMs: Long get() = seekTarget ?: (offsetMs + player.currentPosition.coerceAtLeast(0))
@@ -148,27 +159,44 @@ class PlayerController(
     fun play(next: Source) {
         val previous = ticket
         val previousPosition = positionMs
-        val previousSource = source
+        val previousReportsPosition = reportsPosition && !live
         source = next
         startJob?.cancel()
         progressJob?.cancel()
+        seekJob?.cancel()
+        seekTarget = null
+        cues = emptyList()
+        applySubtitleOffset(SubtitleTiming.get((next as? Source.Title)?.ref))
+        ended = false
         ticket = null
         message = null
         loading = true
         player.stop()
         if (previous != null) {
-            scope.launch { client.stop(previous.id, if (previousSource is Source.Title) previousPosition else null) }
+            scope.launch { client.stop(previous.id, if (previousReportsPosition) previousPosition else null) }
         }
         startJob = scope.launch {
+            val startScope = this
             var tries = 0
             while (isActive) {
                 try {
                     // The ticket arrives even if the viewer has moved on meanwhile, so it can be ended.
                     val t = withContext(NonCancellable) {
                         when (next) {
-                            is Source.Live -> client.playChannel(next.channel.ref, profile)
+                            is Source.Live -> {
+                                try {
+                                    next.recordingRef?.let { client.playItem(it, profile, 0) }
+                                        ?: client.playChannel(next.channel.ref, profile)
+                                } catch (e: ClientError.Server) {
+                                    // 409: still recording; 404: cancelled while the offer was open. Either way, live.
+                                    val gone = e.status == 404 || (e.status == 409 && e.code == "recording_in_progress")
+                                    if (next.recordingRef == null || !gone) throw e
+                                    if (!startScope.isActive) throw kotlinx.coroutines.CancellationException()
+                                    client.playChannel(next.channel.ref, profile)
+                                }
+                            }
                             is Source.Catchup -> client.playChannel(next.channel.ref, profile, next.programme)
-                            is Source.Title -> client.playItem(next.ref, profile, next.startMs)
+                            is Source.Title -> client.playItem(next.ref, profile, next.startMs, subtitleLanguage = next.subtitleLanguage)
                         }
                     }
                     if (!isActive || released || source !== next) {
@@ -213,6 +241,18 @@ class PlayerController(
 
     private fun setMedia(t: Ticket, localMs: Long, play: Boolean = true) {
         val item = MediaItem.Builder().setUri(client.url(t.url))
+        // An HLS master lists downloaded subtitle files itself; a direct file has no manifest, so they go beside it.
+        if (t.method == "direct") {
+            val files = t.tracks?.subtitles.orEmpty().filter { it.external && it.delivery == "webvtt" && !it.url.isNullOrEmpty() }
+            if (files.isNotEmpty()) item.setSubtitleConfigurations(files.map {
+                MediaItem.SubtitleConfiguration.Builder(android.net.Uri.parse(client.url(it.url!!)))
+                    .setMimeType(MimeTypes.TEXT_VTT)
+                    .setLanguage(it.language)
+                    .setLabel(it.label.ifEmpty { null })
+                    .setId("ext${it.index}")
+                    .build()
+            })
+        }
         if (t.method != "direct") item.setMimeType(MimeTypes.APPLICATION_M3U8)
         // A live stream that ends (the server restarted it) starts again rather than leaving a black screen.
         player.repeatMode = if (t.live) Player.REPEAT_MODE_ONE else Player.REPEAT_MODE_OFF
@@ -276,6 +316,30 @@ class PlayerController(
         val p = player.trackSelectionParameters.buildUpon().setTrackTypeDisabled(type, false)
         if (option == null) p.clearOverridesOfType(type) else p.setOverrideForType(TrackSelectionOverride(option.group.mediaTrackGroup, option.index))
         player.trackSelectionParameters = p.build()
+    }
+
+    /** The item whose subtitle timing the panel changes: a film or episode, not live TV. */
+    val timedRef: String? get() = (source as? Source.Title)?.ref
+
+    /** Shifts text subtitles by [steps] tenths of a second (0 resets) for this title; main thread only. */
+    fun nudgeSubtitles(steps: Int) {
+        val ref = timedRef ?: return
+        val next = if (steps == 0) 0 else SubtitleTiming.nudge(subtitleOffsetMs, steps)
+        SubtitleTiming.set(ref, next)
+        applySubtitleOffset(next)
+        // The text renderer has read ahead of the old offset; seeking in place makes it read again.
+        if (ticket != null && !live && player.playbackState != Player.STATE_IDLE) player.seekTo(player.currentPosition)
+    }
+
+    private fun applySubtitleOffset(ms: Long) {
+        renderers.offsetMs = ms
+        subtitleOffsetMs = ms
+    }
+
+    /** Plays this title again from where it is, asking the server for [language]'s subtitles (after a download). */
+    fun restartWithSubtitles(language: String) {
+        val ref = timedRef ?: return
+        play(Source.Title(ref, positionMs, language))
     }
 
     fun turnSubtitlesOff() {
@@ -354,7 +418,7 @@ class PlayerController(
         seekJob?.cancel()
         val t = ticket
         val at = positionMs
-        val wasTitle = source is Source.Title
+        val wasTitle = reportsPosition && !live
         player.release()
         if (t != null) scope.launch { client.stop(t.id, if (wasTitle) at else null) }
     }

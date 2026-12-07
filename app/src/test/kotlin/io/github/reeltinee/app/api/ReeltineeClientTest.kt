@@ -21,6 +21,7 @@ class ReeltineeClientTest {
     private val server = MockWebServer()
     private val refreshes = AtomicInteger()
     private val requests = mutableListOf<RecordedRequest>()
+    @Volatile private var dvrMissing = false
 
     private fun json(code: Int, body: String) =
         MockResponse.Builder().code(code).addHeader("Content-Type", "application/json").body(body).build()
@@ -50,6 +51,16 @@ class ReeltineeClientTest {
                     path == "/api/v1/home" -> json(200, """{"rows":[{"id":"on_now","title":"On now","items":[{"ref":"ch1","kind":"channel","title":"One","number":4,"now":{"start":"2026-11-29T00:00:00Z","stop":"2026-11-29T01:00:00-06:00","title":"News"}}]}],"extra":true}""")
                     path == "/api/v1/search" -> json(200, """{"items":[{"ref":"m1","kind":"movie","title":"Blade Runner"},{"ref":"c1","kind":"channel","title":"Blade TV"}],"incomplete":true}""")
                     path == "/api/v1/playback" -> json(429, "").newBuilder().addHeader("Retry-After", "7").build()
+                    path == "/api/v1/dvr/recordings" && dvrMissing -> json(404, """{"error":{"code":"not_found","message":"No such route."}}""")
+                    path == "/api/v1/recordings" && request.method == "GET" -> json(200, """{"recordings":[{"id":"old1","title":"Old","state":"completed"}]}""")
+                    path == "/api/v1/recordings/rec1" || path == "/api/v1/recording-series/s1" -> MockResponse.Builder().code(204).build()
+                    path == "/api/v1/recording-series" -> json(200, """{"series":[{"id":"s1","title":"News","owner":{"display_name":"Morgan"},"mine":false,"can_delete":true}]}""")
+                    path == "/api/v1/items/m3/issue" -> MockResponse.Builder().code(200).build()
+                    path == "/api/v1/dvr/recordings" -> json(200, """{"recordings":[{"id":"rec1","channel":"ch1","title":"News","state":"recording","owner":{"display_name":"Morgan"},"mine":false,"shared":true,"can_delete":true}]}""")
+                    path == "/api/v1/items/m1" -> json(200, """{"ref":"m1","title":"Film","kind":"movie","report_issue":true}""")
+                    path == "/api/v1/items/m2" -> json(200, """{"ref":"m2","title":"Film","kind":"movie"}""")
+                    path == "/api/v1/items/m1/issue" -> MockResponse.Builder().code(201).build()
+                    path == "/api/v1/items/m2/issue" -> json(403, """{"error":{"code":"no_seerr_user","message":"No user."}}""")
                     path.startsWith("/api/v1/items/") -> json(404, """{"error":{"code":"not_found","message":"No such title."}}""")
                     else -> json(500, "oops")
                 }
@@ -77,6 +88,53 @@ class ReeltineeClientTest {
         assertEquals("4", ch.asChannel().numberText)
         assertEquals("News", ch.now?.title)
         assertEquals(7 * 3600L, ch.now!!.stopAt.epochSecond - ch.now!!.startAt.epochSecond)
+    }
+
+    @Test fun readsSharedRecordingsAndTheirPermissions() = runBlocking {
+        val recording = client().dvrRecordings().single()
+        assertEquals("ch1", recording.channel)
+        assertEquals("recording", recording.state)
+        assertEquals("Scheduled by Morgan", scheduledBy(recording.owner, recording.mine))
+        assertNull(scheduledBy(recording.owner, true))
+        assertTrue(recording.shared == true)
+        assertTrue(recording.canDelete == true)
+    }
+
+    @Test fun dvrRecordingsFallsBackToThePlainListOnAnOlderServer() = runBlocking {
+        dvrMissing = true
+        assertEquals(listOf("old1"), client().dvrRecordings().map { it.id })
+        val paths = synchronized(requests) { requests.map { it.url.encodedPath } }
+        assertTrue("/api/v1/dvr/recordings" in paths && "/api/v1/recordings" in paths)
+    }
+
+    @Test fun readsSeriesRulesAndDeletesRecordingsAndRules() = runBlocking {
+        val c = client()
+        val rule = c.recordingSeries().single()
+        assertEquals("Scheduled by Morgan", scheduledBy(rule.owner, rule.mine))
+        assertTrue(rule.canDelete == true)
+        c.deleteRecording("rec1")
+        c.deleteRecordingSeries("s1")
+        val deletes = synchronized(requests) { requests.filter { it.method == "DELETE" }.map { it.url.encodedPath } }
+        assertEquals(listOf("/api/v1/recordings/rec1", "/api/v1/recording-series/s1"), deletes)
+    }
+
+    @Test fun anIssueReportNeedsA201() = runBlocking {
+        val e = runCatching { client().reportIssue("m3", IssueReport("video", "")) }.exceptionOrNull()
+        assertTrue(e is ClientError.BadResponse)
+    }
+
+    @Test fun readsReportingCapabilityAndPostsAnIssue() = runBlocking {
+        val c = client()
+        assertTrue(c.item("m1").reportIssue)
+        assertFalse(c.item("m2").reportIssue)
+        c.reportIssue("m1", IssueReport("subtitles", "Missing captions"))
+        val request = synchronized(requests) { requests.single { it.url.encodedPath.endsWith("/issue") } }
+        assertEquals("POST", request.method)
+        assertEquals("""{"type":"subtitles","message":"Missing captions"}""", request.body?.utf8())
+
+        val error = runCatching { c.reportIssue("m2", IssueReport("audio", "")) }.exceptionOrNull() as ClientError.Server
+        assertEquals(403, error.status)
+        assertEquals("no_seerr_user", error.code)
     }
 
     @Test fun aRevokedRefreshTokenSignsOut() = runBlocking {
