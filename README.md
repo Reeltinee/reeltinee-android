@@ -10,7 +10,7 @@ phone, for touch).
 
 *Every day's a matinee.*
 
-> **Early build (0.6.1).** It has been tested on the Google TV and phone
+> **Early build (0.7.1).** It has been tested on the Google TV and phone
 > emulators and against a real Reeltinee server, but not yet on real TV hardware: a box's own
 > decoders, HDR, Dolby Vision, surround sound and performance are untested.
 > There is no store listing yet: install the signed APK from
@@ -32,6 +32,9 @@ phone, for touch).
 - **Player**: AndroidX Media3 (ExoPlayer) with HLS. With the controls hidden,
   left and right skip, and on live TV up and down (or the remote's channel
   buttons) change channel. Skip intro and recap where the server marks them.
+  If the server restarts mid-play, the picture holds with "Reconnecting…" and
+  playback carries on where it was (a channel at its live edge) once the server
+  is back, for up to five minutes; a play the server ended on purpose says why.
 - **Continue watching on the home screen**: what you stopped part-way through
   appears in Google TV's own Continue watching row, and opens where you left it.
 - **Sign-in without typing a password**: type your server's address once, then

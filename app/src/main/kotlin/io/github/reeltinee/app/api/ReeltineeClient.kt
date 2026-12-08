@@ -33,8 +33,9 @@ import java.util.concurrent.TimeUnit
 
 sealed class ClientError(message: String) : IOException(message) {
     class Server(val status: Int, val code: String, message: String) : ClientError(message)
-    class Busy(val retryAfterSeconds: Long) :
-        ClientError("Your server is busy starting another channel for you. Trying again…")
+    /** [status]: 429 (busy), or 503 (restarting, or the proxy in front has no server). */
+    class Busy(val retryAfterSeconds: Long, message: String = "Your server is busy starting another channel for you. Trying again…", val status: Int = 429) :
+        ClientError(message)
     class SignedOut : ClientError("You're signed out.")
     class BadResponse : ClientError("Your server sent an answer the app doesn't understand.")
 }
@@ -390,6 +391,10 @@ class ReeltineeClient(
             val text = res.body.string()
             if (res.code == 429) {
                 throw ClientError.Busy(res.header("Retry-After")?.toLongOrNull() ?: 5)
+            }
+            // 503: the server is restarting (`draining`) or the proxy in front of it has no server yet.
+            if (res.code == 503) {
+                throw ClientError.Busy(res.header("Retry-After")?.toLongOrNull() ?: 5, "Your server is restarting. Trying again…", 503)
             }
             if (res.code !in 200..299) {
                 if (res.code == 401 && auth) throw ClientError.SignedOut()

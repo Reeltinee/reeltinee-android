@@ -14,6 +14,8 @@ import androidx.tvprovider.media.tv.WatchNextProgram
 import io.github.reeltinee.app.MainActivity
 import io.github.reeltinee.app.api.ReeltineeClient
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import okhttp3.Request
 import java.io.File
@@ -56,6 +58,11 @@ object WatchNext {
     /** Signed out, or another server: what this TV watched goes from the home screen too. */
     @SuppressLint("RestrictedApi")
     suspend fun clear(context: Context) = withContext(Dispatchers.IO) {
+        lock.withLock { clearLocked(context) }
+    }
+
+    @SuppressLint("RestrictedApi")
+    private fun clearLocked(context: Context) {
         runCatching {
             context.contentResolver.query(TvContractCompat.WatchNextPrograms.CONTENT_URI, WatchNextProgram.PROJECTION, null, null, null)?.use { c ->
                 while (c.moveToNext()) {
@@ -67,7 +74,16 @@ object WatchNext {
     }
 
     @SuppressLint("RestrictedApi")
-    suspend fun update(context: Context, client: ReeltineeClient, w: Watching) = withContext(Dispatchers.IO) {
+    /**
+     * Adds or moves [w] on the row, or takes it off when it's finished. [wanted] is asked once no
+     * clear is running: a play saved as the session was lost mustn't come back after the clear.
+     */
+    suspend fun update(context: Context, client: ReeltineeClient, w: Watching, wanted: () -> Boolean = { true }) = withContext(Dispatchers.IO) {
+        lock.withLock { if (wanted()) updateLocked(context, client, w) }
+    }
+
+    @SuppressLint("RestrictedApi")
+    private fun updateLocked(context: Context, client: ReeltineeClient, w: Watching) {
         runCatching {
             val existing = find(context, w.ref)
             if (!worthKeeping(w.positionMs, w.durationMs)) {
@@ -104,6 +120,8 @@ object WatchNext {
         }.onFailure { Log.w(TAG, "Continue watching not updated", it) }
     }
 
+    /** One change to the row at a time: an update can't land between a clear's reads and deletes. */
+    private val lock = Mutex()
     private const val TAG = "ReeltineeWatchNext"
     private const val MAX_POSTER_BYTES = 10L shl 20
 

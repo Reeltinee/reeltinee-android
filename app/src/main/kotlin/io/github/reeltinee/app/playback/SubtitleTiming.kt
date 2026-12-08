@@ -70,6 +70,7 @@ object SubtitleSearchText {
     ).joinToString(" · ")
 
     fun failure(e: Throwable, download: Boolean): String = when {
+        e is ClientError.Busy && e.status == 503 -> "Your server is restarting. Try again in a moment."
         e is ClientError.Busy -> "Too many requests. Wait a moment and try again."
         e is ClientError.Server && e.code == "subtitle_search_unavailable" -> "This title's source can't search for subtitles."
         download -> "Couldn't download that subtitle. Try again later."

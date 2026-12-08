@@ -50,7 +50,10 @@ class ReeltineeClientTest {
                     path == "/api/v1/auth/pair/poll" -> json(200, """{"status":"approved","access_token":"pa","refresh_token":"pr","expires_in":900,"user":{"id":"u","username":"morgan"}}""")
                     path == "/api/v1/home" -> json(200, """{"rows":[{"id":"on_now","title":"On now","items":[{"ref":"ch1","kind":"channel","title":"One","number":4,"now":{"start":"2026-11-29T00:00:00Z","stop":"2026-11-29T01:00:00-06:00","title":"News"}}]}],"extra":true}""")
                     path == "/api/v1/search" -> json(200, """{"items":[{"ref":"m1","kind":"movie","title":"Blade Runner"},{"ref":"c1","kind":"channel","title":"Blade TV"}],"incomplete":true}""")
+                    path == "/api/v1/playback" && request.body?.utf8()?.contains("draining") == true ->
+                        json(503, """{"error":{"code":"draining","message":"the server is restarting; try again in a few seconds"}}""").newBuilder().addHeader("Retry-After", "10").build()
                     path == "/api/v1/playback" -> json(429, "").newBuilder().addHeader("Retry-After", "7").build()
+                    path == "/api/v1/playback/gone/progress" -> json(410, """{"error":{"code":"ticket_gone","message":"this playback session has ended; start it again"}}""")
                     path == "/api/v1/dvr/recordings" && dvrMissing -> json(404, """{"error":{"code":"not_found","message":"No such route."}}""")
                     path == "/api/v1/recordings" && request.method == "GET" -> json(200, """{"recordings":[{"id":"old1","title":"Old","state":"completed"}]}""")
                     path == "/api/v1/recordings/rec1" || path == "/api/v1/recording-series/s1" -> MockResponse.Builder().code(204).build()
@@ -161,6 +164,19 @@ class ReeltineeClientTest {
         val profile = DeviceProfile("t", listOf("hls"), emptyList(), emptyList())
         val e = runCatching { client().playChannel("ch1", profile) }.exceptionOrNull() as ClientError.Busy
         assertEquals(7, e.retryAfterSeconds)
+    }
+
+    @Test fun aDrainingServerIsBusyForItsRetryAfter() = runBlocking {
+        val profile = DeviceProfile("t", listOf("hls"), emptyList(), emptyList())
+        val e = runCatching { client().playChannel("draining", profile) }.exceptionOrNull() as ClientError.Busy
+        assertEquals(10, e.retryAfterSeconds)
+        assertEquals("Your server is restarting. Trying again…", e.message)
+    }
+
+    @Test fun aGoneTicketsProgressSaysTicketGone() = runBlocking {
+        val e = runCatching { client().progress("gone", 1_000, false) }.exceptionOrNull() as ClientError.Server
+        assertEquals(410, e.status)
+        assertEquals("ticket_gone", e.code)
     }
 
     @Test fun thePlayRequestCarriesTheProfileFlagsAndNoNulls() = runBlocking {

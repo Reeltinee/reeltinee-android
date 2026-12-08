@@ -64,10 +64,14 @@ class PlayerController(
     private val scope: CoroutineScope,
     /** A failure the app handles: a lost sign-in goes back to pairing. */
     private val onError: (Throwable) -> Unit = {},
+    /** Tests: a player with Media3's fake renderers and sources. */
+    newPlayer: ((Context) -> ExoPlayer)? = null,
+    /** Tests: shorter waits. */
+    private val timing: RecoveryTiming = RecoveryTiming(),
 ) {
     private var released = false
     private val renderers = SubtitleOffsetRenderersFactory(context)
-    val player: ExoPlayer = ExoPlayer.Builder(context)
+    val player: ExoPlayer = newPlayer?.invoke(context) ?: ExoPlayer.Builder(context)
         .setRenderersFactory(
             renderers.setMediaCodecSelector(Codecs.selector).setEnableDecoderFallback(true),
         )
@@ -102,11 +106,35 @@ class PlayerController(
         private set
     var videoAspect by mutableStateOf(16f / 9f)
         private set
+    /** The server lost the ticket (a restart): the last picture stays while a new one is asked for. */
+    var reconnecting by mutableStateOf(false)
+        private set
+    /** The play stopped and won't come back by itself: the screen offers Try again ([retry]). */
+    var failed by mutableStateOf(false)
+        private set
     private var offsetMs by mutableLongStateOf(0)
     private var source: Source? = null
     private var startJob: Job? = null
     private var progressJob: Job? = null
     private var seekJob: Job? = null
+    private var reconnectJob: Job? = null
+    private var watchJob: Job? = null
+    private val schedule = RetuneSchedule(timing)
+    /** This play has shown a picture (a dropped play, rather than one that never started). */
+    private var hadPicture = false
+    /** The ticket playing now has shown a picture. */
+    private var ticketPicture = false
+    /** Where the play was when it stopped, for a new ticket and for Try again. */
+    private var resumeAtMs = 0L
+    /** New tickets after an older server's bare 404, this play ([recover]). */
+    private var legacyRetickets = 0
+    /** The current ticket was already ended (a reconnect stopped it); not stopped again. */
+    private var ticketStopped = false
+    /** The app is in the background ([park]): no ticket, no decoders; [unpark] starts again where it was. */
+    var parked = false
+        private set
+    /** Where [unpark] starts: null for a channel's live edge. */
+    private var parkedAtMs: Long? = null
 
     /** The tracks Media3 reports, for the Audio and Subtitles panel. */
     var tracks by mutableStateOf(Tracks.EMPTY)
@@ -132,7 +160,14 @@ class PlayerController(
             override fun onPlaybackStateChanged(state: Int) {
                 loading = state == Player.STATE_BUFFERING
                 ended = state == Player.STATE_ENDED
+                // The new ticket plays: "Reconnecting…" (or an old failure) goes.
+                if (state == Player.STATE_READY && reconnectJob?.isActive != true && (reconnecting || failed)) {
+                    reconnecting = false
+                    failed = false
+                    message = null
+                }
             }
+            override fun onRenderedFirstFrame() { hadPicture = true; ticketPicture = true }
             override fun onVideoSizeChanged(size: VideoSize) {
                 if (size.width > 0 && size.height > 0) videoAspect = size.width * size.pixelWidthHeightRatio / size.height
             }
@@ -146,7 +181,9 @@ class PlayerController(
                     syncEdge()
                     return
                 }
-                message = "This didn't play. ${error.errorCodeName.removePrefix("ERROR_CODE_").lowercase().replace('_', ' ')}."
+                // The server lost the ticket or is restarting: a new ticket at the same place.
+                if (ticket != null && recover(Recovery.of(error))) return
+                fail("This didn't play. ${error.errorCodeName.removePrefix("ERROR_CODE_").lowercase().replace('_', ' ')}.")
             }
         })
         player.playWhenReady = true
@@ -156,7 +193,11 @@ class PlayerController(
 
     val live: Boolean get() = ticket?.live == true
 
-    val positionMs: Long get() = seekTarget ?: (offsetMs + player.currentPosition.coerceAtLeast(0))
+    /** While reconnecting or after a failure the stopped player's clock means nothing: where the play was. */
+    val positionMs: Long
+        get() = seekTarget ?: if (parked && ticket?.live != true) parkedAtMs ?: resumeAtMs
+        else if ((reconnecting || failed) && ticket?.live != true) resumeAtMs
+        else offsetMs + player.currentPosition.coerceAtLeast(0)
 
     val durationMs: Long
         get() = ticket?.durationMs?.takeIf { it > 0 }
@@ -164,14 +205,30 @@ class PlayerController(
 
     val segments: List<Segment> get() = ticket?.segments.orEmpty()
 
-    fun play(next: Source) {
-        val previous = ticket
+    /** [atMs]: where a film's or recording's new ticket starts (Try again), when the source doesn't say. */
+    fun play(next: Source, atMs: Long? = null, paused: Boolean = false) {
+        if (released) return
+        if (parked) {
+            // Asked for in the background (a tune's offer timing out): it starts when the app comes back.
+            source = next
+            parkedAtMs = (next as? Source.Title)?.startMs ?: atMs
+            return
+        }
+        val previous = ticket?.takeUnless { ticketStopped }
         val previousPosition = positionMs
         val previousReportsPosition = reportsPosition && !live
         source = next
         startJob?.cancel()
         progressJob?.cancel()
         seekJob?.cancel()
+        reconnectJob?.cancel()
+        watchJob?.cancel()
+        schedule.recovered()
+        hadPicture = false
+        legacyRetickets = 0
+        reconnecting = false
+        failed = false
+        resumeAtMs = (next as? Source.Title)?.startMs ?: atMs ?: 0
         seekTarget = null
         cues = emptyList()
         applySubtitleOffset(SubtitleTiming.get((next as? Source.Title)?.ref))
@@ -189,37 +246,19 @@ class PlayerController(
             while (isActive) {
                 try {
                     // The ticket arrives even if the viewer has moved on meanwhile, so it can be ended.
-                    val t = withContext(NonCancellable) {
-                        when (next) {
-                            is Source.Live -> {
-                                try {
-                                    next.recordingRef?.let { client.playItem(it, profile, 0) }
-                                        ?: client.playChannel(next.channel.ref, profile)
-                                } catch (e: ClientError.Server) {
-                                    // 409: still recording; 404: cancelled while the offer was open. Either way, live.
-                                    val gone = e.status == 404 || (e.status == 409 && e.code == "recording_in_progress")
-                                    if (next.recordingRef == null || !gone) throw e
-                                    if (!startScope.isActive) throw kotlinx.coroutines.CancellationException()
-                                    client.playChannel(next.channel.ref, profile)
-                                }
-                            }
-                            is Source.Catchup -> client.playChannel(next.channel.ref, profile, next.programme)
-                            is Source.Title -> client.playItem(next.ref, profile, next.startMs, subtitleLanguage = next.subtitleLanguage)
-                        }
-                    }
+                    val t = requestTicket(next, atMs) { startScope.isActive }
                     if (stale(next)) {
                         scope.launch { client.stop(t.id) }
                         return@launch
                     }
-                    load(t, if (next is Source.Title) next.startMs else 0)
+                    load(t, if (next is Source.Title) next.startMs else atMs ?: 0, play = !paused)
                     return@launch
                 } catch (e: ClientError.Busy) {
                     // A late answer for a source left behind says nothing about the one playing now.
                     if (stale(next)) return@launch
                     if (++tries > 6 || e.retryAfterSeconds > 30) {
                         // Out of tries: say so rather than "Trying again…" for good.
-                        message = "The server stayed busy. Try again in a minute."
-                        loading = false
+                        fail("The server stayed busy. Try again in a minute.")
                         return@launch
                     }
                     message = e.message
@@ -227,8 +266,7 @@ class PlayerController(
                 } catch (e: Exception) {
                     if (e is kotlinx.coroutines.CancellationException) throw e
                     if (stale(next)) return@launch
-                    message = e.message ?: "This didn't play."
-                    loading = false
+                    fail(e.message ?: "This didn't play.")
                     onError(e)
                     return@launch
                 }
@@ -239,17 +277,214 @@ class PlayerController(
     /** Whether a start for [next] has been overtaken: cancelled, released, or another source asked for. */
     private fun CoroutineScope.stale(next: Source): Boolean = !isActive || released || source !== next
 
-    private fun load(t: Ticket, atMs: Long) {
+    /**
+     * A ticket for [next]: from its start, or with [atMs] (a new ticket after the
+     * server lost the last one) from there; a live channel from its live edge.
+     * [active] says whether the caller still wants it, for the recording fallback.
+     */
+    private suspend fun requestTicket(next: Source, atMs: Long?, active: () -> Boolean): Ticket =
+        // The ticket arrives even if the viewer has moved on meanwhile, so it can be ended.
+        withContext(NonCancellable) {
+            when (next) {
+                is Source.Live -> {
+                    try {
+                        next.recordingRef?.let { client.playItem(it, profile, atMs ?: 0) }
+                            ?: client.playChannel(next.channel.ref, profile)
+                    } catch (e: ClientError.Server) {
+                        // 409: still recording; 404: cancelled while the offer was open. Either way, live.
+                        val gone = e.status == 404 || (e.status == 409 && e.code == "recording_in_progress")
+                        if (next.recordingRef == null || !gone) throw e
+                        if (!active()) throw kotlinx.coroutines.CancellationException()
+                        client.playChannel(next.channel.ref, profile)
+                    }
+                }
+                is Source.Catchup -> client.playChannel(next.channel.ref, profile, next.programme, startMs = atMs ?: 0)
+                is Source.Title -> client.playItem(next.ref, profile, atMs ?: next.startMs, subtitleLanguage = next.subtitleLanguage)
+            }
+        }
+
+    private fun load(t: Ticket, atMs: Long, play: Boolean = true) {
         ticket = t
+        ticketStopped = false
+        ticketPicture = false
         message = null
         offsetMs = t.startOffsetMs ?: 0
         val start = (t.startMs ?: atMs)
-        setMedia(t, (start - offsetMs).coerceAtLeast(0))
+        setMedia(t, (start - offsetMs).coerceAtLeast(0), play)
         if (!t.live) progressJob = scope.launch {
+            var doubtful = false
             while (isActive) {
-                delay(10_000)
-                runCatching { client.progress(t.id, positionMs, !playing) }
+                delay(timing.progressEveryMs)
+                try {
+                    client.progress(t.id, positionMs, !playing)
+                    doubtful = false
+                } catch (e: Exception) {
+                    if (e is kotlinx.coroutines.CancellationException) throw e
+                    when (val v = Recovery.of(e)) {
+                        // A 5xx or a lost connection twice running: the server is gone, not blinking.
+                        Recovery.Verdict.Maybe -> if (doubtful) { reconnect(); return@launch } else doubtful = true
+                        Recovery.Verdict.Other -> doubtful = false
+                        else -> { recover(v); return@launch }
+                    }
+                }
             }
+        }
+        watch(t)
+    }
+
+    /**
+     * Once a second while a ticket plays: a live picture frozen for
+     * [RecoveryTiming.liveStallMs] while it should be playing retunes (an upstream that
+     * stalled sends no error); a play that has run well for
+     * [RecoveryTiming.healthyAfterMs] counts as recovered.
+     */
+    private fun watch(t: Ticket) {
+        watchJob?.cancel()
+        watchJob = scope.launch {
+            var lastPos = -1L
+            var stillSince = now()
+            var playingSince: Long? = null
+            while (isActive) {
+                delay(timing.watchEveryMs)
+                // A retuned ticket is watched as soon as it's loaded: one that never starts retunes again.
+                if (ticket !== t || reconnectJob?.isActive == true) { stillSince = now(); playingSince = null; continue }
+                val pos = player.currentPosition
+                // Not while another app has the sound (transient audio focus loss holds the picture on purpose).
+                val wanted = player.playWhenReady && player.playbackState != Player.STATE_ENDED && player.playbackState != Player.STATE_IDLE &&
+                    player.playbackSuppressionReason == Player.PLAYBACK_SUPPRESSION_REASON_NONE
+                if (pos != lastPos || !wanted) { lastPos = pos; stillSince = now() }
+                if (player.isPlaying) {
+                    val since = playingSince ?: now().also { playingSince = it }
+                    if (schedule.troubled && now() - since >= timing.healthyAfterMs) schedule.recovered()
+                } else playingSince = null
+                // A channel still starting (a cold ffmpeg after a restart) gets longer before its first picture.
+                val limit = if (ticketPicture) timing.liveStallMs else timing.liveStartStallMs
+                if (t.live && wanted && now() - stillSince >= limit) {
+                    reconnect()
+                    return@launch
+                }
+            }
+        }
+    }
+
+    private fun now(): Long = android.os.SystemClock.elapsedRealtime()
+
+    /**
+     * The server lost the ticket: keep the last picture, say so, and ask for a
+     * new ticket where the play was (a channel at its live edge) on
+     * [RetuneSchedule]'s timing, until it plays or the schedule gives up.
+     */
+    private fun reconnect() {
+        if (released || reconnectJob?.isActive == true) return
+        val next = source ?: return
+        val old = ticket
+        val wasTitle = reportsPosition && !live
+        if (old != null && !old.live) resumeAtMs = positionMs
+        // A channel (or a from-the-start recording that fell back to live) retunes at its live edge.
+        val request: Source = if (next is Source.Live && (old?.live == true || next.recordingRef == null)) next.copy(recordingRef = null) else next
+        val at: Long? = if (request is Source.Live && request.recordingRef == null) null else resumeAtMs
+        // A paused (or backgrounded) play stays paused on its new ticket.
+        val resume = player.playWhenReady
+        progressJob?.cancel()
+        seekJob?.cancel()
+        watchJob?.cancel()
+        seekTarget = null
+        reconnecting = true
+        failed = false
+        message = "Reconnecting…"
+        // Stops loading from the dead ticket; the surface keeps its last frame.
+        player.stop()
+        if (old != null && !ticketStopped) {
+            val at0 = resumeAtMs
+            scope.launch { client.stop(old.id, if (wasTitle) at0 else null) }
+        }
+        ticketStopped = true
+        reconnectJob = scope.launch {
+            while (isActive) {
+                when (val plan = schedule.plan(now(), hadPicture)) {
+                    RetuneSchedule.Plan.GiveUp -> {
+                        fail("This stopped playing and didn't come back. Your server may be restarting.")
+                        return@launch
+                    }
+                    is RetuneSchedule.Plan.After -> delay(plan.ms)
+                }
+                schedule.record(now())
+                val t = try {
+                    requestTicket(request, at) { isActive }
+                } catch (e: Exception) {
+                    if (e is kotlinx.coroutines.CancellationException) throw e
+                    if (stale(next)) return@launch
+                    if (Recovery.retryableRequest(e)) {
+                        // A 429 or 503 says when to come back.
+                        if (e is ClientError.Busy) delay(e.retryAfterSeconds.coerceIn(1, 30) * 1000)
+                        continue
+                    }
+                    fail(e.message ?: "This didn't play.")
+                    onError(e)
+                    return@launch
+                }
+                if (!isActive || released || source !== next) {
+                    scope.launch { client.stop(t.id) }
+                    return@launch
+                }
+                load(t, at ?: 0, resume)
+                message = "Reconnecting…"
+                // "Reconnecting…" stays up until the new ticket plays (onPlaybackStateChanged).
+                return@launch
+            }
+        }
+    }
+
+    /**
+     * Acts on what a failure says about the ticket: a new ticket for one the
+     * server lost (an older server's 404 only [LEGACY_RETICKETS] times a play),
+     * the server's message for one it ended on purpose. False: not the ticket's
+     * doing, the caller shows its own error.
+     */
+    private fun recover(v: Recovery.Verdict): Boolean = when (v) {
+        Recovery.Verdict.Gone -> { reconnect(); true }
+        Recovery.Verdict.Legacy -> {
+            if (++legacyRetickets <= LEGACY_RETICKETS) reconnect()
+            else stop("This play stopped on the server.")
+            true
+        }
+        is Recovery.Verdict.Ended -> { stop(v.message); true }
+        Recovery.Verdict.Maybe, Recovery.Verdict.Other -> false
+    }
+
+    /** The play is over for good, though its player may still hold some: say [text] and stop it. */
+    private fun stop(text: String) {
+        fail(text)
+        reconnectJob?.cancel()
+        player.stop()
+    }
+
+    /**
+     * The play stopped and won't come back by itself: say [text], offer Try
+     * again, keep where it was, and end its background work (a later progress
+     * report mustn't reconnect over this).
+     */
+    private fun fail(text: String) {
+        if (!reconnecting && !failed && ticket?.live == false) resumeAtMs = positionMs
+        progressJob?.cancel()
+        watchJob?.cancel()
+        seekJob?.cancel()
+        seekTarget = null
+        reconnecting = false
+        message = text
+        loading = false
+        failed = true
+    }
+
+    /** Try again after a play stopped: a new ticket where it got to. */
+    fun retry() {
+        val next = source ?: return
+        val at = resumeAtMs
+        // A film, a past program or a recording carries on from there; a channel starts at its live edge.
+        when (next) {
+            is Source.Title -> play(next.copy(startMs = at))
+            is Source.Catchup -> play(next, at)
+            is Source.Live -> play(next, if (next.recordingRef != null && ticket?.live == false) at else null)
         }
     }
 
@@ -392,7 +627,7 @@ class PlayerController(
 
     fun seekTo(targetMs: Long) {
         val t = ticket ?: return
-        if (t.live) return
+        if (t.live || reconnecting || failed) return
         val dur = durationMs
         val target = targetMs.coerceIn(0, if (dur > 0) (dur - 1000).coerceAtLeast(0) else Long.MAX_VALUE)
         seekTarget = target
@@ -411,6 +646,9 @@ class PlayerController(
                     if (res.restarted) setMedia(t, local, play = player.playWhenReady) else player.seekTo(local)
                 } catch (e: Exception) {
                     if (e is kotlinx.coroutines.CancellationException) throw e
+                    // The ticket is gone, or the server with it: a new ticket at the target (seekTarget holds it).
+                    val v = Recovery.of(e)
+                    if (v != Recovery.Verdict.Other && recover(if (v == Recovery.Verdict.Maybe) Recovery.Verdict.Gone else v)) return@launch
                     seekTarget = null
                     (source as? Source.Title)?.let { play(it.copy(startMs = target)) }
                     return@launch
@@ -435,6 +673,58 @@ class PlayerController(
         const val LIVE_WINDOW_MS = 3 * 60_000L
         const val SAVE_DATA_HEIGHT = 720
         const val SAVE_DATA_BITRATE = 3_000_000
+        /** New tickets after an older server's bare 404 in one play (iOS allows 3; two devices replacing each other stop soon). */
+        const val LEGACY_RETICKETS = 2
+    }
+
+    /**
+     * The app went to the background (Home): end the ticket where the play got to and free the
+     * decoders, rather than holding a paused stream on the server for hours. [unpark] asks for a
+     * new ticket there: a film paused where it was, a channel at its live edge.
+     */
+    fun park() {
+        if (released || parked) return
+        val next = source ?: return
+        val t = ticket
+        val wasTitle = reportsPosition && !live
+        val at = positionMs
+        startJob?.cancel()
+        progressJob?.cancel()
+        seekJob?.cancel()
+        reconnectJob?.cancel()
+        watchJob?.cancel()
+        seekTarget = null
+        player.stop()
+        if (t != null && !ticketStopped) scope.launch { client.stop(t.id, if (wasTitle) at else null) }
+        ticketStopped = true
+        // A failed play stays failed: Try again is still the viewer's.
+        if (failed) return
+        parked = true
+        parkedAtMs = when {
+            next is Source.Title -> if (t == null || reconnecting) resumeAtMs else at
+            next is Source.Catchup -> if (t == null || reconnecting) resumeAtMs.takeIf { it > 0 } else at
+            // A recording from its start: where it got to (its start if no ticket came yet); fallen back to live, the edge.
+            next is Source.Live && next.recordingRef != null && t == null -> resumeAtMs
+            next is Source.Live && next.recordingRef != null && t?.live == false -> if (reconnecting) resumeAtMs else at
+            else -> null
+        }
+        if (t != null && !t.live) resumeAtMs = parkedAtMs ?: resumeAtMs
+        reconnecting = false
+        loading = true
+    }
+
+    /** The app is back in front after [park]: a new ticket where the play was. */
+    fun unpark() {
+        if (released || !parked) return
+        parked = false
+        val next = source ?: return
+        val at = parkedAtMs
+        when (next) {
+            // A film was paused when the viewer left; it waits for Play where it was.
+            is Source.Title -> play(next.copy(startMs = at ?: next.startMs), paused = true)
+            is Source.Catchup -> play(next, at, paused = true)
+            is Source.Live -> if (next.recordingRef != null && at != null) play(next, at, paused = true) else play(next.copy(recordingRef = null))
+        }
     }
 
     fun release() {
@@ -442,10 +732,12 @@ class PlayerController(
         startJob?.cancel()
         progressJob?.cancel()
         seekJob?.cancel()
+        reconnectJob?.cancel()
+        watchJob?.cancel()
         val t = ticket
         val at = positionMs
         val wasTitle = reportsPosition && !live
         player.release()
-        if (t != null) scope.launch { client.stop(t.id, if (wasTitle) at else null) }
+        if (t != null && !ticketStopped) scope.launch { client.stop(t.id, if (wasTitle) at else null) }
     }
 }

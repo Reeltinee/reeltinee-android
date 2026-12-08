@@ -122,7 +122,10 @@ class Session(private val context: Context, demo: Demo.Mode?) {
 
     /** A call answered "signed out": the refresh token was revoked or lapsed. */
     fun lostSession() {
-        if (phase == Phase.SignedIn) phase = Phase.SignedOut
+        if (phase != Phase.SignedIn) return
+        phase = Phase.SignedOut
+        // This account's titles go from the home screen too, as at Sign out (a shared TV).
+        scope.launch { WatchNext.clear(context) }
     }
 
     suspend fun signOut() {

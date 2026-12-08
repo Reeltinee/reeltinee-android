@@ -15,8 +15,8 @@ android {
         applicationId = "io.github.reeltinee.app"
         minSdk = 26
         targetSdk = 37
-        versionCode = 8
-        versionName = "0.6.1"
+        versionCode = 10
+        versionName = "0.7.1"
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }
 
@@ -99,4 +99,7 @@ dependencies {
     androidTestImplementation(libs.androidx.test.runner)
     androidTestImplementation(libs.androidx.test.ext)
     androidTestImplementation(libs.uiautomator)
+    // The player's recovery on the device: Media3's fake player and sources against a fake server.
+    androidTestImplementation(libs.media3.test.utils)
+    androidTestImplementation(libs.okhttp.mockwebserver)
 }

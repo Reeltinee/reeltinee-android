@@ -98,6 +98,7 @@ import androidx.tv.material3.IconButton
 import androidx.tv.material3.IconButtonDefaults
 import androidx.tv.material3.MaterialTheme
 import androidx.tv.material3.Text
+import io.github.reeltinee.app.Phase
 import io.github.reeltinee.app.Session
 import io.github.reeltinee.app.api.Channel
 import io.github.reeltinee.app.api.NowNext
@@ -138,7 +139,8 @@ fun PlayerScreen(play: Play, session: Session) {
     fun saveWatching(title: Play.Title?) {
         if (title == null || controller.ticket == null) return
         val w = Watching(title.ref, title.title, title.subtitle, title.image, title.episode, controller.positionMs, controller.durationMs)
-        session.scope.launch { WatchNext.update(context.applicationContext, client, w) }
+        // Not once the session is lost: its clear must have the last word.
+        session.scope.launch { WatchNext.update(context.applicationContext, client, w) { session.phase == Phase.SignedIn } }
     }
     DisposableEffect(controller) {
         onDispose {
@@ -205,7 +207,7 @@ fun PlayerScreen(play: Play, session: Session) {
     val liveMode = play is Play.Live && (fromStart == null || controller.live)
 
     // The screen stays on while something plays (no screensaver mid-film), and the
-    // player pauses when the viewer leaves the app with Home.
+    // play is parked when the viewer leaves the app with Home.
     val view = LocalView.current
     DisposableEffect(controller.playing) {
         view.keepScreenOn = controller.playing
@@ -213,7 +215,18 @@ fun PlayerScreen(play: Play, session: Session) {
     }
     val lifecycle = LocalLifecycleOwner.current.lifecycle
     DisposableEffect(lifecycle) {
-        val observer = LifecycleEventObserver { _, event -> if (event == Lifecycle.Event.ON_STOP) controller.player.pause() }
+        // Home ends the ticket and frees the decoders (the launcher's Continue watching gets where
+        // it got to); coming back asks for a new ticket there, a film paused, a channel live.
+        val observer = LifecycleEventObserver { _, event ->
+            when (event) {
+                Lifecycle.Event.ON_STOP -> {
+                    saveWatching(titlePlay)
+                    controller.park()
+                }
+                Lifecycle.Event.ON_START -> controller.unpark()
+                else -> {}
+            }
+        }
         lifecycle.addObserver(observer)
         onDispose { lifecycle.removeObserver(observer) }
     }
@@ -368,6 +381,11 @@ fun PlayerScreen(play: Play, session: Session) {
                 if (e.type == KeyEventType.KeyUp && ok && swallowOkUp) { swallowOkUp = false; return@onPreviewKeyEvent true }
                 if (e.type != KeyEventType.KeyDown) return@onPreviewKeyEvent false
                 recordInput()
+                // A play that stopped: OK is Try again, whether or not the controls are up.
+                if (ok && controller.failed && !tuning && panel == null) {
+                    controller.retry(); swallowOkUp = true
+                    return@onPreviewKeyEvent true
+                }
                 when (e.key) {
                     Key.MediaPlayPause -> { controller.togglePause(); show(); true }
                     Key.MediaPlay -> { controller.player.play(); true }
@@ -438,7 +456,18 @@ fun PlayerScreen(play: Play, session: Session) {
             }
         }
 
-        if (tuning || controller.loading || controller.ticket == null) {
+        if (controller.failed && !tuning) {
+            // The play stopped for good (or the server didn't come back): say so, and offer it again.
+            Column(
+                Modifier.align(Alignment.Center).clip(RoundedCornerShape(12.dp)).background(Color.Black.copy(alpha = 0.8f)).padding(horizontal = 24.dp, vertical = 14.dp),
+                horizontalAlignment = Alignment.CenterHorizontally,
+            ) {
+                Text(controller.message ?: "This didn't play.", style = MaterialTheme.typography.titleMedium, color = Color.White, textAlign = TextAlign.Center)
+                Box(Modifier.padding(top = 12.dp).clip(RoundedCornerShape(14.dp)).background(Color.White).tap { controller.retry() }.padding(horizontal = 22.dp, vertical = 10.dp).testTag("retry")) {
+                    Text(if (phone) "Try again" else "Try again  ·  OK", style = MaterialTheme.typography.labelLarge, color = Color.Black)
+                }
+            }
+        } else if (tuning || controller.loading || controller.ticket == null || controller.reconnecting) {
             Box(Modifier.align(Alignment.Center).clip(RoundedCornerShape(12.dp)).background(Color.Black.copy(alpha = 0.7f)).padding(horizontal = 24.dp, vertical = 14.dp)) {
                 Text(controller.message?.takeUnless { tuning } ?: if (tuning || controller.ticket == null) "Starting…" else "Loading…", style = MaterialTheme.typography.titleMedium, color = Color.White)
             }

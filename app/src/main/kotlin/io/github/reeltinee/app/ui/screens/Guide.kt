@@ -20,6 +20,7 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -27,6 +28,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -57,6 +59,7 @@ import androidx.tv.material3.Surface
 import androidx.tv.material3.Text
 import io.github.reeltinee.app.api.Category
 import io.github.reeltinee.app.api.Channel
+import io.github.reeltinee.app.api.GuidePage
 import io.github.reeltinee.app.api.GuideRow
 import io.github.reeltinee.app.api.Programme
 import io.github.reeltinee.app.ui.Centered
@@ -74,7 +77,14 @@ import io.github.reeltinee.app.ui.Play
 import io.github.reeltinee.app.ui.RemoteImage
 import io.github.reeltinee.app.ui.Route
 import io.github.reeltinee.app.ui.load
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.lifecycle.repeatOnLifecycle
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import java.time.Duration
 import java.time.Instant
 
@@ -122,10 +132,13 @@ fun GuideScreen() {
     // The time the guide draws from, a minute at a time (the now-line, what's live).
     var now by remember { mutableStateOf(Instant.now()) }
     LaunchedEffect(Unit) { while (true) { delay(60_000); now = Instant.now() } }
-    val minStart = remember { floorHalfHour(now).minus(Duration.ofHours(3)) }
+    // The earliest the guide reaches (the archive): moves on with each refresh.
+    var minStart by remember { mutableStateOf(floorHalfHour(now).minus(GuidePaging.BACK)) }
     var windowStart by remember { mutableStateOf(floorHalfHour(now)) }
     var focused by remember { mutableStateOf<Focused?>(null) }
     var pending by remember { mutableStateOf<Pair<String, String>?>(null) }
+    val listState = rememberLazyListState()
+    val lifecycle = LocalLifecycleOwner.current.lifecycle
 
     LaunchedEffect(client) {
         nav.load { client.channelCategories() }.onSuccess { categories = it }
@@ -133,20 +146,55 @@ fun GuideScreen() {
     LaunchedEffect(client, category) {
         rows = emptyList()
         message = "Loading the guide…"
-        val all = mutableListOf<GuideRow>()
-        // A channel can come on two pages when the lineup changes between requests; the list's keys must be unique.
-        val seen = HashSet<String>()
-        var cursor: String? = null
-        do {
-            val page = nav.load { client.guide(minStart, now.plus(Duration.ofHours(12)), category, cursor) }.getOrElse {
-                message = it.message ?: "Couldn't load the guide."
-                return@LaunchedEffect
+        // The times asked for: from the archive to half a day ahead of when they were asked.
+        var loadedAt = Instant.now()
+        fun fetcher(at: Instant): suspend (String?) -> GuidePage {
+            val from = floorHalfHour(at).minus(GuidePaging.BACK)
+            return { cursor -> client.guide(from, at.plus(GuidePaging.FORWARD), category, cursor, GuidePaging.PAGE) }
+        }
+        val first = nav.load { GuidePaging.load(emptyList(), null, 1, fetcher(loadedAt)) }.getOrElse {
+            message = it.message ?: "Couldn't load the guide."
+            return@LaunchedEffect
+        }
+        rows = first.rows
+        var next = first.next
+        message = if (first.rows.isEmpty()) "No channels here." else null
+        val lock = Mutex()
+        coroutineScope {
+            // The next page as the list nears its end, not every channel up front.
+            launch {
+                snapshotFlow { (listState.layoutInfo.visibleItemsInfo.lastOrNull()?.index ?: 0) to rows.size }.collect { (last, size) ->
+                    lock.withLock {
+                        val cursor = next
+                        if (!GuidePaging.wantsMore(last, size, cursor != null)) return@withLock
+                        nav.load { GuidePaging.load(rows, cursor, size + 1, fetcher(loadedAt)) }.onSuccess {
+                            rows = it.rows
+                            next = it.next
+                        }
+                    }
+                }
             }
-            page.channels.filterTo(all) { seen.add(it.channel.ref) }
-            rows = all.toList()
-            cursor = page.next
-        } while (cursor != null && all.size < 2000)
-        message = if (all.isEmpty()) "No channels here." else null
+            // While the guide is on screen: the loaded channels again once their times are old.
+            launch {
+                lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) {
+                    while (true) {
+                        delay(GuidePaging.refreshIn(loadedAt, Instant.now()).toMillis())
+                        val at = Instant.now()
+                        val fresh = lock.withLock {
+                            nav.load { GuidePaging.load(emptyList(), null, rows.size, fetcher(at)) }.onSuccess {
+                                rows = it.rows
+                                next = it.next
+                                loadedAt = at
+                                minStart = floorHalfHour(at).minus(GuidePaging.BACK)
+                                if (windowStart.isBefore(minStart)) windowStart = minStart
+                            }
+                        }
+                        // A failed refresh tries again in a minute.
+                        if (fresh.isFailure) delay(60_000)
+                    }
+                }
+            }
+        }
     }
     val lineup = remember(rows) { rows.map { it.channel } }
 
@@ -176,7 +224,7 @@ fun GuideScreen() {
                 TimeRuler(windowStart, perMinute, now, onPage = if (!LocalPhone.current) null else { forward ->
                     windowStart = if (forward) minOf(windowStart.plus(page), maxStart) else maxOf(windowStart.minus(page), minStart)
                 })
-                LazyColumn(Modifier.fillMaxSize().focusRestorer(), contentPadding = PaddingValues(bottom = 32.dp)) {
+                LazyColumn(Modifier.fillMaxSize().focusRestorer(), state = listState, contentPadding = PaddingValues(bottom = 32.dp)) {
                     itemsIndexed(rows, key = { _, r -> r.channel.ref }) { _, row ->
                         GuideRowView(
                             row = row, windowStart = windowStart, windowEnd = windowEnd, perMinute = perMinute,
