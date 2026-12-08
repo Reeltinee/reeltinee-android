@@ -61,8 +61,9 @@ data class Programme(
     val image: String? = null,
     val backdrop: String? = null,
 ) {
-    val startAt: Instant get() = parseTime(start) ?: Instant.EPOCH
-    val stopAt: Instant get() = parseTime(stop) ?: Instant.EPOCH
+    // Parsed once: guide rows read these many times a frame. Delegated, so not serialized.
+    val startAt: Instant by lazy(LazyThreadSafetyMode.PUBLICATION) { parseTime(start) ?: Instant.EPOCH }
+    val stopAt: Instant by lazy(LazyThreadSafetyMode.PUBLICATION) { parseTime(stop) ?: Instant.EPOCH }
 
     /** Over, and in the channel's archive: it plays from its start. */
     fun replayable(now: Instant): Boolean = catchup == true && !stopAt.isAfter(now)

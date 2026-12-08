@@ -275,10 +275,10 @@ fun HomeScreen() {
                 // The person's order; a hidden row is empty and draws nothing.
                 for (id in shown) {
                     when (id) {
-                        HomeRowOrder.CONTINUE_WATCHING -> row("cw", HomeRowOrder.label(id), cont) { i, c ->
+                        HomeRowOrder.CONTINUE_WATCHING -> row("cw", HomeRowOrder.label(id), cont, { it.key }) { i, c ->
                             ContinueCard(c, details, now, entry("cw", i), onFocus = { focused = c }) { open(nav, c, lineup) }
                         }
-                        HomeRowOrder.UNFINISHED_SERIES -> row("unfinished", HomeRowOrder.label(id), seriesRow) { i, card ->
+                        HomeRowOrder.UNFINISHED_SERIES -> row("unfinished", HomeRowOrder.label(id), seriesRow, { it.key }) { i, card ->
                             when (card) {
                                 is SeriesCard -> card.item.let { item ->
                                     WideCard(
@@ -296,11 +296,11 @@ fun HomeScreen() {
                                 }
                             }
                         }
-                        HomeRowOrder.YOUR_CHANNELS -> row("yours", HomeRowOrder.label(id), yours) { i, c ->
+                        HomeRowOrder.YOUR_CHANNELS -> row("yours", HomeRowOrder.label(id), yours, { it.key }) { i, c ->
                             ContinueCard(c, details, now, entry("yours", i), onFocus = { focused = c }) { open(nav, c, lineup) }
                         }
                         else -> posters[id]?.let { (key, items) ->
-                            row(key, HomeRowOrder.label(id), items) { i, item ->
+                            row(key, HomeRowOrder.label(id), items, { "p-${it.ref}" }) { i, item ->
                                 PosterCard(item, onClick = { nav.open(Route.Detail(item.ref)) }, onFocus = { focused = item }, modifier = entry(key, i))
                             }
                         }
@@ -312,19 +312,29 @@ fun HomeScreen() {
 }
 
 /** A card in the Unfinished series row: the next episode of a series, or a series to start. */
-private sealed interface SeriesRowCard
+private sealed interface SeriesRowCard { val key: String }
 
 /** An Unfinished series card's identity, apart from the same episode in Continue Watching. */
-private data class SeriesCard(val item: LibraryItem) : SeriesRowCard
+private data class SeriesCard(val item: LibraryItem) : SeriesRowCard { override val key get() = "s-${item.ref}" }
 
 /** A Start a series card: an unwatched series, "Start S1 E1 · ★ 8.5". */
-private data class StartCard(val item: LibraryItem) : SeriesRowCard
+private data class StartCard(val item: LibraryItem) : SeriesRowCard { override val key get() = "st-${item.ref}" }
 
 /** A resume card's line: the episode, when the server named its show, and the time left. */
 internal fun resumeLine(i: LibraryItem): String? {
     val left = i.durationMs?.let { d -> "${Format.minutes((d - (i.positionMs ?: 0)).coerceAtLeast(0))} left" }
     val episode = if (i.kind == "episode" && i.seriesTitle != null) episodeLine(i) else null
     return listOfNotNull(episode?.ifEmpty { null }, left).joinToString(" · ").ifEmpty { null }
+}
+
+/** [keys] with any repeat made unique ("k", "k~2"): a key used twice in a lazy row crashes it. */
+internal fun uniqueKeys(keys: List<String>): List<String> {
+    val seen = HashMap<String, Int>()
+    return keys.map { k ->
+        val n = (seen[k] ?: 0) + 1
+        seen[k] = n
+        if (n == 1) k else "$k~$n"
+    }
 }
 
 internal fun episodeLine(i: LibraryItem): String {
@@ -335,15 +345,17 @@ internal fun episodeLine(i: LibraryItem): String {
 /**
  * A row of cards. Left and Right never leave it (focus doesn't jump sideways into another
  * row or up to the tabs); Up and Down move between rows; coming back lands where it was.
+ * Each card is keyed by [itemKey], so focus and state follow a card when the row changes.
  */
-private fun <T> LazyListScope.row(key: String, title: String, items: List<T>, card: @Composable (Int, T) -> Unit) {
+private fun <T> LazyListScope.row(key: String, title: String, items: List<T>, itemKey: (T) -> String, card: @Composable (Int, T) -> Unit) {
     if (items.isEmpty()) return
     item(key = key) {
         Box(Modifier.focusProperties {
             onExit = { if (requestedFocusDirection == FocusDirection.Left || requestedFocusDirection == FocusDirection.Right) cancelFocusChange() }
         }.focusGroup()) {
             Shelf(title, Modifier.focusRestorer()) {
-                itemsIndexed(items) { i, it -> card(i, it) }
+                val keys = uniqueKeys(items.map(itemKey))
+                itemsIndexed(items, key = { i, _ -> keys[i] }) { i, it -> card(i, it) }
             }
         }
     }

@@ -20,6 +20,7 @@ import androidx.media3.common.VideoSize
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.datasource.DefaultDataSource
 import androidx.media3.datasource.okhttp.OkHttpDataSource
+import androidx.media3.exoplayer.DefaultLoadControl
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
 import io.github.reeltinee.app.api.Channel
@@ -71,6 +72,13 @@ class PlayerController(
             renderers.setMediaCodecSelector(Codecs.selector).setEnableDecoderFallback(true),
         )
         .setMediaSourceFactory(DefaultMediaSourceFactory(DefaultDataSource.Factory(context, OkHttpDataSource.Factory(client.http))))
+        // Media3's default target buffer (well over 100 MB for video) is too much on a 2 GB box; the durations stay its own.
+        .setLoadControl(
+            DefaultLoadControl.Builder()
+                .setTargetBufferBytes(targetBufferBytes(context))
+                .setPrioritizeTimeOverSizeThresholds(false)
+                .build(),
+        )
         // Takes audio focus like any TV app: another app's sound pauses this one.
         .setAudioAttributes(AudioAttributes.Builder().setUsage(C.USAGE_MEDIA).setContentType(C.AUDIO_CONTENT_TYPE_MOVIE).build(), true)
         .setHandleAudioBecomingNoisy(true)
@@ -199,13 +207,15 @@ class PlayerController(
                             is Source.Title -> client.playItem(next.ref, profile, next.startMs, subtitleLanguage = next.subtitleLanguage)
                         }
                     }
-                    if (!isActive || released || source !== next) {
+                    if (stale(next)) {
                         scope.launch { client.stop(t.id) }
                         return@launch
                     }
                     load(t, if (next is Source.Title) next.startMs else 0)
                     return@launch
                 } catch (e: ClientError.Busy) {
+                    // A late answer for a source left behind says nothing about the one playing now.
+                    if (stale(next)) return@launch
                     if (++tries > 6 || e.retryAfterSeconds > 30) {
                         // Out of tries: say so rather than "Trying again…" for good.
                         message = "The server stayed busy. Try again in a minute."
@@ -216,6 +226,7 @@ class PlayerController(
                     delay(e.retryAfterSeconds.coerceIn(1, 30) * 1000)
                 } catch (e: Exception) {
                     if (e is kotlinx.coroutines.CancellationException) throw e
+                    if (stale(next)) return@launch
                     message = e.message ?: "This didn't play."
                     loading = false
                     onError(e)
@@ -224,6 +235,9 @@ class PlayerController(
             }
         }
     }
+
+    /** Whether a start for [next] has been overtaken: cancelled, released, or another source asked for. */
+    private fun CoroutineScope.stale(next: Source): Boolean = !isActive || released || source !== next
 
     private fun load(t: Ticket, atMs: Long) {
         ticket = t
@@ -339,6 +353,8 @@ class PlayerController(
     /** Plays this title again from where it is, asking the server for [language]'s subtitles (after a download). */
     fun restartWithSubtitles(language: String) {
         val ref = timedRef ?: return
+        // "Off" disabled text tracks; the downloaded subtitles are what the viewer just asked for.
+        if (subtitlesOff) player.trackSelectionParameters = player.trackSelectionParameters.buildUpon().setTrackTypeDisabled(C.TRACK_TYPE_TEXT, false).build()
         play(Source.Title(ref, positionMs, language))
     }
 
@@ -405,6 +421,16 @@ class PlayerController(
     }
 
     companion object {
+        /** How many bytes the player buffers ahead: less on a low-memory device. */
+        fun targetBufferBytes(lowRam: Boolean, memoryClassMb: Int): Int =
+            if (lowRam || memoryClassMb <= 192) 32 * 1024 * 1024 else 64 * 1024 * 1024
+
+        private fun targetBufferBytes(context: Context): Int {
+            val am = context.getSystemService(Context.ACTIVITY_SERVICE) as? android.app.ActivityManager
+                ?: return targetBufferBytes(lowRam = true, memoryClassMb = 0)
+            return targetBufferBytes(am.isLowRamDevice, am.memoryClass)
+        }
+
         /** The server's live window when the stream doesn't say (REELTINEE_LIVE_WINDOW's default). */
         const val LIVE_WINDOW_MS = 3 * 60_000L
         const val SAVE_DATA_HEIGHT = 720

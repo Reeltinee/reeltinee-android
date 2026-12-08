@@ -210,6 +210,8 @@ fun ServerScreen(session: Session) {
     LaunchedEffect(Unit) { if (!phone) runCatching { button.requestFocus() } }
 }
 
+private const val PAIR_RETRY_MS = 5_000L
+
 @Composable
 fun PairScreen(session: Session) {
     val brand = LocalBrand.current
@@ -225,6 +227,8 @@ fun PairScreen(session: Session) {
         pair = null
         val start = try {
             client.pairStart(session.deviceName, if (phone) "android" else "androidtv")
+        } catch (e: kotlinx.coroutines.CancellationException) {
+            throw e
         } catch (e: Exception) {
             error = e.message ?: "Couldn't reach your server."
             return@LaunchedEffect
@@ -232,6 +236,7 @@ fun PairScreen(session: Session) {
         pair = start
         val until = System.currentTimeMillis() + start.expiresIn * 1000L
         var signedIn = false
+        var refused = false
         try {
             while (System.currentTimeMillis() < until) {
                 delay(start.interval.coerceAtLeast(1) * 1000L)
@@ -244,7 +249,7 @@ fun PairScreen(session: Session) {
                 } catch (e: ClientError.Busy) {
                     delay(e.retryAfterSeconds * 1000)
                 } catch (e: ClientError.Server) {
-                    if (e.status in 400..499) break
+                    if (e.status in 400..499) { refused = true; break }
                 } catch (e: kotlinx.coroutines.CancellationException) {
                     throw e
                 } catch (_: Exception) {
@@ -256,7 +261,9 @@ fun PairScreen(session: Session) {
             // lasts only while the TV shows it (owner).
             if (!signedIn) withContext(NonCancellable) { client.pairCancel(start.deviceSecret) }
         }
-        // The code lapsed: a fresh one, as a TV app does.
+        // The code lapsed: a fresh one, as a TV app does. After a refusal, a pause first, so a
+        // server that keeps refusing isn't asked for codes as fast as the network goes.
+        if (refused) delay(PAIR_RETRY_MS)
         attempt++
     }
 

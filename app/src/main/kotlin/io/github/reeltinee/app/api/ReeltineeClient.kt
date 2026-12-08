@@ -70,6 +70,8 @@ class ReeltineeClient(
     private val refreshLock = Mutex()
     /** Bumped by signOut: a refresh begun before it stores nothing. */
     @Volatile private var authEpoch = 0
+    /** Set by retire: the token store now belongs to another server's client. */
+    @Volatile private var retired = false
 
     /** Adds the bearer token to a request for the chosen server, never another host. */
     private val authInterceptor = Interceptor { chain ->
@@ -95,7 +97,21 @@ class ReeltineeClient(
     private val bodyHttp: OkHttpClient = http.newBuilder().followRedirects(false).build()
     private val slowBodyHttp: OkHttpClient = slowHttp.newBuilder().followRedirects(false).build()
 
-    val hasRefreshToken: Boolean get() = tokens.read() != null
+    val hasRefreshToken: Boolean get() = !retired && tokens.read() != null
+
+    /**
+     * Stops this client using the token store, which the next server's client shares: a late
+     * call (a playback's last stop) answers signed out rather than sending that server's
+     * refresh token here. For good; the store is left as it is.
+     */
+    fun retire() {
+        retired = true
+        authEpoch++
+        synchronized(this) {
+            accessToken = null
+            accessExpiry = Instant.EPOCH
+        }
+    }
 
     /**
      * A path or URL the server sent, resolved against the server address. Only http(s):
@@ -156,11 +172,13 @@ class ReeltineeClient(
         // Once begun it completes: leaving the screen that asked mustn't leave the tokens.
         val refresh = withContext(NonCancellable) { refreshLock.withLock {
             authEpoch++
-            val token = tokens.read()
             synchronized(this) {
                 accessToken = null
                 accessExpiry = Instant.EPOCH
             }
+            // Retired, the stored token is another server's: neither sent here nor cleared.
+            if (retired) return@withLock null
+            val token = tokens.read()
             tokens.write(null)
             token
         } }
@@ -306,6 +324,7 @@ class ReeltineeClient(
     // Plumbing
 
     private fun store(access: String, refresh: String, expiresIn: Int) {
+        if (retired) throw ClientError.SignedOut()
         synchronized(this) {
             accessToken = access
             // A minute's margin so a request never leaves with a token about to lapse.
@@ -328,13 +347,14 @@ class ReeltineeClient(
         // One refresh at a time: a rotated refresh token reused past the server's 30 s grace ends the session.
         refreshLock.withLock {
             currentToken()?.let { return it }
+            if (retired) throw ClientError.SignedOut()
             val epoch = authEpoch
             val token = tokens.read() ?: throw ClientError.SignedOut()
             val fresh: Tokens = try {
                 send("POST", "/api/v1/auth/refresh", fields("refresh_token" to token), auth = false)
             } catch (e: ClientError.Server) {
                 if (e.status == 401) {
-                    tokens.write(null)
+                    if (authEpoch == epoch) tokens.write(null)
                     throw ClientError.SignedOut()
                 }
                 throw e

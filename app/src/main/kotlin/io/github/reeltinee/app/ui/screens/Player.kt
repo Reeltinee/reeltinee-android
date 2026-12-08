@@ -49,6 +49,7 @@ import androidx.tv.material3.ListItem
 import androidx.tv.material3.ListItemDefaults
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
@@ -62,7 +63,6 @@ import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalConfiguration
 import io.github.reeltinee.app.ui.LocalPhone
-import io.github.reeltinee.app.ui.Portrait
 import io.github.reeltinee.app.ui.tap
 import io.github.reeltinee.app.playback.SubtitleTiming
 import androidx.compose.ui.text.style.TextAlign
@@ -163,6 +163,12 @@ fun PlayerScreen(play: Play, session: Session) {
     LaunchedEffect(tune) {
         val c = channel ?: return@LaunchedEffect
         if (play !is Play.Live) return@LaunchedEffect
+        // A zap (tune past 0) tunes at once: waiting on the whole recordings list per channel made
+        // flicking through slow, and the offer to start over is for the channel the viewer chose.
+        if (tune > 0) {
+            startChannel(c)
+            return@LaunchedEffect
+        }
         val cutoff = Instant.now().minusSeconds(START_OVER_MIN_AGE_SECONDS)
         val recordings = withTimeoutOrNull(START_OVER_LOOKUP_MS) {
             nav.load { client.dvrRecordings() }.getOrNull()
@@ -189,7 +195,12 @@ fun PlayerScreen(play: Play, session: Session) {
     }
     LaunchedEffect(channel?.ref) {
         val c = channel ?: return@LaunchedEffect
-        if (play is Play.Live) nav.load { client.nowNext(c.ref) }.onSuccess { nowNext = it }
+        if (play !is Play.Live) return@LaunchedEffect
+        // Again when the program ends, so a channel watched across the hour shows what's on now.
+        while (true) {
+            nav.load { client.nowNext(c.ref) }.onSuccess { nowNext = it }
+            delay(nowNextRefreshMs(nowNext?.now?.stopAt, Instant.now()))
+        }
     }
     val liveMode = play is Play.Live && (fromStart == null || controller.live)
 
@@ -231,7 +242,6 @@ fun PlayerScreen(play: Play, session: Session) {
     }
 
     val phone = LocalPhone.current
-    val portrait = Portrait
     val gutter = if (phone) 16.dp else 48.dp
     PhoneFullScreen(phone)
     var overlay by remember { mutableStateOf(true) }
@@ -242,6 +252,8 @@ fun PlayerScreen(play: Play, session: Session) {
     val root = remember { FocusRequester() }
     val playButton = remember { FocusRequester() }
     var scrubberFocused by remember { mutableStateOf(false) }
+    // The preview's decoded sheets, kept here between scrubs (the preview leaves after each seek).
+    val trickplaySheets = rememberTrickplaySheets(controller.ticket?.id)
     // Where a finger holds the seek bar (0 to 1), for the preview thumbnail; null when it doesn't.
     var scrubFraction by remember { mutableStateOf<Float?>(null) }
     // The player's own box holds focus only with the controls hidden. Focus can land on it with them
@@ -416,10 +428,7 @@ fun PlayerScreen(play: Play, session: Session) {
                 })
             },
     ) {
-        // Fit the picture: by height on a TV or a phone held sideways, by width on a phone upright.
-        val fit = if (portrait) Modifier.fillMaxWidth().aspectRatio(controller.videoAspect)
-        else Modifier.fillMaxHeight().aspectRatio(controller.videoAspect, matchHeightConstraintsFirst = true)
-        PlayerSurface(player = controller.player, modifier = Modifier.align(Alignment.Center).then(fit))
+        PlayerSurface(player = controller.player, modifier = Modifier.align(Alignment.Center).then(videoFit(controller.videoAspect)))
 
         // Text subtitles, drawn here from the cues Media3 reports (after the viewer's timing shift).
         val cueText = controller.cues.mapNotNull { it.text?.toString()?.trim()?.takeIf { t -> t.isNotEmpty() } }.joinToString("\n")
@@ -440,10 +449,12 @@ fun PlayerScreen(play: Play, session: Session) {
         }
 
         // Skip intro and friends: a button over the picture while the segment plays; OK presses it.
-        val segment = controller.segments.firstOrNull { clock in it.startMs until it.endMs - 1000 }
-        if (segment != null && !overlay) {
-            Box(Modifier.align(Alignment.BottomEnd).padding(gutter).clip(RoundedCornerShape(14.dp)).background(Color.White).tap { controller.seekTo(segment.endMs) }.padding(horizontal = 22.dp, vertical = 12.dp)) {
-                Text(if (phone) segment.skipLabel else "${segment.skipLabel}  ·  OK", style = MaterialTheme.typography.labelLarge, color = Color.Black)
+        // Derived, so the clock's 4 ticks a second recompose this screen only when the segment changes.
+        val segment by remember { derivedStateOf { controller.segments.firstOrNull { clock in it.startMs until it.endMs - 1000 } } }
+        val skip = segment
+        if (skip != null && !overlay) {
+            Box(Modifier.align(Alignment.BottomEnd).padding(gutter).clip(RoundedCornerShape(14.dp)).background(Color.White).tap { controller.seekTo(skip.endMs) }.padding(horizontal = 22.dp, vertical = 12.dp)) {
+                Text(if (phone) skip.skipLabel else "${skip.skipLabel}  ·  OK", style = MaterialTheme.typography.labelLarge, color = Color.Black)
             }
         }
 
@@ -483,7 +494,7 @@ fun PlayerScreen(play: Play, session: Session) {
                     controller.ticket?.let { t ->
                         val duration = controller.durationMs
                         val at = if (live) null else scrubFraction?.let { (it * duration).toLong() } ?: controller.seekTarget
-                        if (at != null) TrickplayPreview(t, at, duration)
+                        if (at != null) TrickplayPreview(t, at, duration, trickplaySheets)
                     }
                     // Times over the bar: elapsed and total; live, the program's slot and the delay with its pill.
                     Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
@@ -577,6 +588,19 @@ fun PlayerScreen(play: Play, session: Session) {
         }
     }
     LaunchedEffect(Unit) { runCatching { playButton.requestFocus() } }
+}
+
+/**
+ * Fits the picture inside the screen at its own shape: a wide film gets bars above and below, a
+ * 4:3 one at the sides. The Box's loose constraints decide; forcing the height first stretched
+ * anything wider than the screen to the screen's shape.
+ */
+internal fun videoFit(aspect: Float): Modifier = Modifier.aspectRatio(aspect)
+
+/** How long until now-and-next is asked again: just after [stop], kept between 30 s and 15 min. */
+internal fun nowNextRefreshMs(stop: Instant?, now: Instant): Long {
+    val until = stop?.let { java.time.Duration.between(now, it).toMillis() + 1_000 } ?: Long.MAX_VALUE
+    return until.coerceIn(30_000L, 15 * 60_000L)
 }
 
 private const val START_OVER_MIN_AGE_SECONDS = 120L

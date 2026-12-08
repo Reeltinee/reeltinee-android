@@ -92,6 +92,8 @@ fun DetailScreen(ref: String) {
         nav.load { client.similar(ref) }.onSuccess { similar = it }
     }
     LaunchedEffect(season?.ref) {
+        // The previous season's episodes go at once: they mustn't stay playable under this season's heading.
+        episodes = emptyList()
         val s = season ?: return@LaunchedEffect
         nav.load { client.episodes(ref, s.ref) }.onSuccess { episodes = it }
     }

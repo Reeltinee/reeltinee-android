@@ -134,13 +134,15 @@ fun GuideScreen() {
         rows = emptyList()
         message = "Loading the guide…"
         val all = mutableListOf<GuideRow>()
+        // A channel can come on two pages when the lineup changes between requests; the list's keys must be unique.
+        val seen = HashSet<String>()
         var cursor: String? = null
         do {
             val page = nav.load { client.guide(minStart, now.plus(Duration.ofHours(12)), category, cursor) }.getOrElse {
                 message = it.message ?: "Couldn't load the guide."
                 return@LaunchedEffect
             }
-            all += page.channels
+            page.channels.filterTo(all) { seen.add(it.channel.ref) }
             rows = all.toList()
             cursor = page.next
         } while (cursor != null && all.size < 2000)

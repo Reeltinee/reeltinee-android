@@ -59,8 +59,10 @@ object ServerCompat {
     }
 
     /**
-     * A typed address as the app uses it: https:// added when it has no scheme,
-     * no trailing slash; null when it isn't a web address.
+     * A typed address as the app uses it: https:// added when it has no scheme, only
+     * the origin (the server answers at its root; a path, query or trailing slash goes);
+     * null when it isn't a web address or carries a user name or password, which would
+     * otherwise be kept with the server and shown in the pairing QR code.
      */
     fun normalize(value: String): String? {
         var s = value.trim()
@@ -71,6 +73,7 @@ object ServerCompat {
         // OkHttp's own parser: what it can't use (a bad port, no host) is no address.
         val url = s.toHttpUrlOrNull() ?: return null
         if (url.host.isEmpty() || url.host == "/") return null
-        return s
+        if (url.username.isNotEmpty() || url.password.isNotEmpty() || s.substringAfter("://").substringBefore('/').contains('@')) return null
+        return url.newBuilder().encodedPath("/").query(null).fragment(null).build().toString().trimEnd('/')
     }
 }

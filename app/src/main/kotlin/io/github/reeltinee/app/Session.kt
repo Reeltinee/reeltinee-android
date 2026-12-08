@@ -13,6 +13,7 @@ import io.github.reeltinee.app.playback.WatchNext
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.launch
 import okhttp3.OkHttpClient
 
 enum class Phase { NoServer, SignedOut, SignedIn }
@@ -59,12 +60,18 @@ class Session(private val context: Context, demo: Demo.Mode?) {
             }
         } else {
             prefs.getString("server", null)?.let(::adopt) ?: tokens.write(null)
+            // The device profile reads every codec and the display: done here, off the main
+            // thread, it's ready when the first play asks (a read meanwhile waits for it).
+            scope.launch(Dispatchers.Default) { profile }
         }
     }
 
     private fun adopt(address: String) {
         server = address
+        val previous = client
         client = ReeltineeClient.forAddress(address, tokens, baseHttp, allowAssets = demoMode != null)
+        // The old client shares the token store; it mustn't send this server's token to its own.
+        previous.retire()
         phase = if (client.hasRefreshToken) Phase.SignedIn else Phase.SignedOut
     }
 

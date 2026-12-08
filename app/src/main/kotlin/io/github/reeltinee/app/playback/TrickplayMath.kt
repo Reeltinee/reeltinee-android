@@ -34,6 +34,16 @@ object TrickplayMath {
     fun left(center: Float, barWidth: Float, previewWidth: Float): Float =
         (center - previewWidth / 2).coerceIn(0f, (barWidth - previewWidth).coerceAtLeast(0f))
 
+    /** How much to shrink a sheet so one picture decodes about [shownPx] wide; never enlarged. */
+    fun decodeScale(shownPx: Float, t: Trickplay): Float =
+        if (t.width <= 0 || shownPx <= 0f) 1f else (shownPx / t.width).coerceAtMost(1f)
+
+    /** A full sheet's size in pixels at [scale], at least 1 each way. */
+    fun sheetSize(t: Trickplay, scale: Float): Pair<Int, Int> = Pair(
+        (t.tileWidth.coerceAtLeast(1) * t.width * scale).toInt().coerceAtLeast(1),
+        (t.tileHeight.coerceAtLeast(1) * t.height * scale).toInt().coerceAtLeast(1),
+    )
+
     /** The path of a sheet of a playback ticket. */
     fun sheetPath(ticketId: String, sheet: Int): String = "/api/v1/playback/${ReeltineeClient.q(ticketId)}/trickplay/$sheet.jpg"
 }
