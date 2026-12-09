@@ -202,6 +202,13 @@ class ReeltineeClient(
     suspend fun channelCategories(): List<Category> =
         send<CategoryList>("GET", "/api/v1/categories?kind=channel").categories
 
+    /**
+     * Every channel category, hidden ones too, in the person's order, each saying whether it is
+     * hidden (server 1.17.0): the guide categories editor's list.
+     */
+    suspend fun allChannelCategories(): List<Category> =
+        send<CategoryList>("GET", "/api/v1/categories?kind=channel&all=true").categories
+
     suspend fun nowNext(ref: String): NowNext = send("GET", "/api/v1/channels/${q(ref)}/now")
 
     suspend fun recordings(): List<Recording> =
@@ -216,6 +223,9 @@ class ReeltineeClient(
 
     suspend fun recordingSeries(): List<RecordingSeries> =
         send<RecordingSeriesList>("GET", "/api/v1/recording-series").series
+
+    /** One recording, with who scheduled it and what this member may do with it. */
+    suspend fun recording(id: String): Recording = send("GET", "/api/v1/recordings/${q(id)}")
 
     suspend fun deleteRecording(id: String) =
         sendUnit("DELETE", "/api/v1/recordings/${q(id)}")
@@ -255,6 +265,15 @@ class ReeltineeClient(
     suspend fun setAutoSkipIntros(value: String): Preferences {
         require(value in AutoSkip.CHOICES) { "not an auto-skip choice: $value" }
         return send("PATCH", "/api/v1/me/preferences", json.encodeToString(JsonObject.serializer(), JsonObject(mapOf("auto_skip_intros" to JsonPrimitive(value)))))
+    }
+
+    /**
+     * Saves the person's guide categories, the whole list in their order (server 1.17.0); null puts
+     * them back to the default. Other preferences stay as they are.
+     */
+    suspend fun setGuideCategories(categories: List<GuideCategoryPref>?): Preferences {
+        val value = if (categories == null) JsonNull else json.encodeToJsonElement(ListSerializer(GuideCategoryPref.serializer()), categories)
+        return send("PATCH", "/api/v1/me/preferences", json.encodeToString(JsonObject.serializer(), JsonObject(mapOf("guide_categories" to value))))
     }
 
     suspend fun landing(kind: String): LibraryLanding = send("GET", "/api/v1/library/landing?kind=$kind")
@@ -313,7 +332,7 @@ class ReeltineeClient(
                 PlayRequest(
                     item = ref, profile = profile, raw = false,
                     startMs = if (catchup != null && startMs > 0) startMs else null,
-                    catchup = catchup?.let { CatchupRequest(it.start, it.stop) },
+                    catchup = catchup?.let { CatchupRequest.of(it) },
                 ),
             ),
             slow = true,

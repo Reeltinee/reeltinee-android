@@ -99,6 +99,8 @@ object Demo {
 
     private class Server(private val context: Context, private val approveAfter: Int) : Interceptor {
         private var pairPolls = 0
+        /** The person's guide categories (id to hidden), in their order; empty until edited, as a real server keeps them. */
+        private var guideCategories: List<Pair<String, Boolean>> = emptyList()
 
         override fun intercept(chain: Interceptor.Chain): Response {
             val req = chain.request()
@@ -152,7 +154,31 @@ object Demo {
                     val rec = JSONObject(mapOf("id" to "r${System.nanoTime()}", "title" to "Recording", "channel" to ask.optString("channel"), "state" to "scheduled"))
                     return ok(JSONObject(mapOf("recording" to rec, "warnings" to JSONArray())))
                 }
-                "GET /api/v1/categories" -> return ok(JSONObject(mapOf("categories" to JSONArray(categories.map { JSONObject(mapOf("id" to it.first, "name" to it.second, "source" to JSONObject(mapOf("id" to "s", "name" to "Demo")))) }))))
+                "GET /api/v1/categories" -> {
+                    // The person's order (one the list leaves out goes last here), hidden ones only with all=true.
+                    val all = q("all") == "true"
+                    val hidden = guideCategories.toMap()
+                    val order = guideCategories.map { it.first }.filter { id -> categories.any { it.first == id } } +
+                        categories.map { it.first }.filter { id -> guideCategories.none { it.first == id } }
+                    val list = order.mapNotNull { id -> categories.firstOrNull { it.first == id } }.filter { all || hidden[it.first] != true }
+                    return ok(JSONObject(mapOf("categories" to JSONArray(list.map {
+                        JSONObject(mapOf("id" to it.first, "name" to it.second, "source" to JSONObject(mapOf("id" to "s", "name" to "Demo")))).apply {
+                            if (all) put("hidden", hidden[it.first] == true)
+                        }
+                    }))))
+                }
+                "GET /api/v1/me/preferences" -> return ok(preferences())
+                "PATCH /api/v1/me/preferences" -> {
+                    val ask = JSONObject(sent ?: "{}")
+                    if (ask.has("guide_categories")) {
+                        val list = ask.optJSONArray("guide_categories")
+                        guideCategories = if (list == null) emptyList() else (0 until list.length()).map { i ->
+                            val c = list.getJSONObject(i)
+                            c.getString("id") to c.optBoolean("hidden", false)
+                        }.distinctBy { it.first }
+                    }
+                    return ok(preferences())
+                }
                 "GET /api/v1/guide" -> {
                     val rows = q("category")?.let { c -> stations.filter { it.category == c } } ?: stations
                     return ok(JSONObject(mapOf("from" to stamp(halfHour()), "to" to stamp(halfHour() + 8 * 3600), "channels" to JSONArray(rows.map { JSONObject(mapOf("channel" to channel(it), "programmes" to JSONArray(programmes(it)), "recordable" to true)) }))))
@@ -228,6 +254,8 @@ object Demo {
             }
             return Triple(404, "application/json", """{"error":{"code":"not_found","message":"Not in the demo catalogue."}}""".toByteArray())
         }
+
+        private fun preferences() = JSONObject(mapOf("guide_categories" to JSONArray(guideCategories.map { JSONObject(mapOf("id" to it.first, "hidden" to it.second)) })))
 
         private fun filtered(list: List<Title>, genre: String?) = if (genre.isNullOrEmpty()) list else list.filter { it.genre == genre }
         private fun page(list: List<Title>) = JSONObject(mapOf("items" to JSONArray(list.map(::item))))

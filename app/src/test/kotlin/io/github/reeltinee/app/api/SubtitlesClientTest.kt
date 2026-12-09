@@ -98,6 +98,8 @@ class SubtitlesClientTest {
         assertEquals("/hls/t1/ext9.vtt", subs[1].url)
         val body = synchronized(requests) { requests.last { it.url.encodedPath == "/api/v1/playback" } }.body!!.utf8()
         assertTrue(body, body.contains(""""subtitle_language":"eng""""))
+        assertTrue(body, body.contains(""""client":"android-tv""""))
+        assertTrue(body, body.contains(""""app_version":"${io.github.reeltinee.app.BuildConfig.VERSION_NAME}""""))
         client().playItem("m1", profile, 0)
         val plain = synchronized(requests) { requests.last { it.url.encodedPath == "/api/v1/playback" } }.body!!.utf8()
         assertFalse(plain, plain.contains("subtitle_language"))

@@ -10,6 +10,7 @@ import androidx.compose.ui.test.hasTestTag
 import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.junit4.createEmptyComposeRule
 import androidx.compose.ui.test.onFirst
+import androidx.compose.ui.test.performScrollToNode
 import androidx.compose.ui.test.performTouchInput
 import androidx.test.core.app.ActivityScenario
 import androidx.test.ext.junit.runners.AndroidJUnit4
@@ -69,6 +70,11 @@ class PhoneFlowTest {
         tap("Live TV")
         waitFor("All channels")
         tap("Settings")
+        waitFor("Theme")
+        // The version line is near the list's end; scroll down to it. The list is found by its tag:
+        // a selector on one of its rows stops matching once that row scrolls away.
+        compose.onNode(hasTestTag("settings.list"))
+            .performScrollToNode(hasText("Reeltinee for Android ", substring = true))
         waitFor("Reeltinee for Android ")
     }
 

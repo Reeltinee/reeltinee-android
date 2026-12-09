@@ -18,6 +18,14 @@ import okhttp3.OkHttpClient
 
 enum class Phase { NoServer, SignedOut, SignedIn }
 
+/**
+ * Whether choosing [chosen] (already normalized) keeps the sign-in on [current]: it's the same
+ * server, however it was typed. Change server leaves the phase at NoServer, so the phase is no
+ * guide to whether the viewer is still signed in there.
+ */
+internal fun keepsSignIn(current: String, chosen: String): Boolean =
+    current.isNotEmpty() && ServerCompat.normalize(current) == chosen
+
 enum class ThemeChoice(val label: String) { MidCentury("Mid-Century Modern"), Sunset("Sunset Matinee") }
 
 /**
@@ -85,7 +93,11 @@ class Session(private val context: Context, demo: Demo.Mode?) {
     suspend fun setServer(value: String): Choice {
         val normalized = (if (demoMode != null && value.isNotBlank()) Demo.SERVER else ServerCompat.normalize(value))
             ?: return Choice.NotAnAddress
-        if (normalized == server && phase != Phase.NoServer) return Choice.Chosen
+        // The server already in use (Change server, then the same address): keep its sign-in.
+        if (keepsSignIn(server, normalized)) {
+            keepServer()
+            return Choice.Chosen
+        }
         val candidate = ReeltineeClient.forAddress(normalized, TokenStore.Memory(), baseHttp, allowAssets = demoMode != null)
         try {
             ServerCompat.message(candidate.compatibility())?.let { return Choice.Refused(it) }

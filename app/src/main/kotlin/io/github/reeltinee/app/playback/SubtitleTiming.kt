@@ -69,6 +69,18 @@ object SubtitleSearchText {
         r.downloads.takeIf { it > 0 }?.let { String.format(Locale.US, "%,d %s", it, if (it == 1) "download" else "downloads") },
     ).joinToString(" · ")
 
+    /**
+     * What to say after a failed search or download; null for "signed out", which goes to
+     * [onSignedOut] instead so the app signs out as it does after any other call.
+     */
+    fun failureOrSignOut(e: Throwable, download: Boolean, onSignedOut: (Throwable) -> Unit): String? {
+        if (e is ClientError.SignedOut) {
+            onSignedOut(e)
+            return null
+        }
+        return failure(e, download)
+    }
+
     fun failure(e: Throwable, download: Boolean): String = when {
         e is ClientError.Busy && e.status == 503 -> "Your server is restarting. Try again in a moment."
         e is ClientError.Busy -> "Too many requests. Wait a moment and try again."

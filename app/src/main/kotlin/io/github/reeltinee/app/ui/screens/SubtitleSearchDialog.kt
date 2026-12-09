@@ -44,7 +44,10 @@ internal fun SubtitleSearchDialog(
     ref: String,
     onDismiss: () -> Unit,
     onRestart: (language: String) -> Unit,
+    onError: (Throwable) -> Unit,
 ) {
+    // Signed out: the app goes to sign-in, and the dialog goes with the player.
+    val signedOut = { e: Throwable -> onDismiss(); onError(e) }
     val brand = LocalBrand.current
     val scope = rememberCoroutineScope()
     var languages by remember { mutableStateOf(SubtitleSearchText.languages(SubtitleSearchText.defaultLanguage(null))) }
@@ -72,7 +75,7 @@ internal fun SubtitleSearchDialog(
                 status = if (found.isEmpty()) SubtitleSearchText.NO_RESULTS else "${found.size} ${if (found.size == 1) "subtitle" else "subtitles"} found."
             } catch (e: Exception) {
                 if (e is CancellationException) throw e
-                if (mine == generation) status = SubtitleSearchText.failure(e, download = false)
+                if (mine == generation) SubtitleSearchText.failureOrSignOut(e, download = false, signedOut)?.let { status = it }
             } finally {
                 if (mine == generation) busy = false
             }
@@ -91,7 +94,7 @@ internal fun SubtitleSearchDialog(
                 status = "Downloaded ${r.name}. Your server keeps it with this title."
             } catch (e: Exception) {
                 if (e is CancellationException) throw e
-                status = SubtitleSearchText.failure(e, download = true)
+                SubtitleSearchText.failureOrSignOut(e, download = true, signedOut)?.let { status = it }
             } finally {
                 downloading = null
             }

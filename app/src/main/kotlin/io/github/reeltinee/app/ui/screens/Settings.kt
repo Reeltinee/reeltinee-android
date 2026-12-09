@@ -19,6 +19,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.unit.dp
 import androidx.tv.material3.Button
 import androidx.tv.material3.ButtonDefaults
@@ -37,6 +38,8 @@ import io.github.reeltinee.app.playback.AutoSkip
 import io.github.reeltinee.app.ui.Gutter
 import io.github.reeltinee.app.ui.LocalPhone
 import io.github.reeltinee.app.ui.LocalServices
+import io.github.reeltinee.app.ui.LocalNav
+import io.github.reeltinee.app.ui.Route
 import io.github.reeltinee.app.ui.tap
 import io.github.reeltinee.app.ui.LocalBrand
 import kotlinx.coroutines.CancellationException
@@ -100,8 +103,12 @@ fun SettingsScreen(session: Session) {
             }
         }
     }
+    val nav = LocalNav.current
+    val guideCategories = LocalGuideCategories.current
+    LaunchedEffect(guideCategories) { guideCategories.checkSupport() }
+    val openGuideCategories = { nav.open(Route.GuideCategories) }
     Row(Modifier.fillMaxSize().padding(horizontal = Gutter, vertical = 16.dp)) {
-        LazyColumn(if (phone) Modifier.fillMaxWidth() else Modifier.width(520.dp), verticalArrangement = Arrangement.spacedBy(8.dp), contentPadding = PaddingValues(bottom = 32.dp)) {
+        LazyColumn((if (phone) Modifier.fillMaxWidth() else Modifier.width(520.dp)).testTag("settings.list"), verticalArrangement = Arrangement.spacedBy(8.dp), contentPadding = PaddingValues(bottom = 32.dp)) {
             item { Header("Theme") }
             ThemeChoice.entries.forEach { t ->
                 item {
@@ -144,6 +151,17 @@ fun SettingsScreen(session: Session) {
                     )
                 }
                 rowsError?.let { item { Text(it, style = MaterialTheme.typography.bodyMedium, color = brand.accentText) } }
+            }
+            // Beside Home rows, the guide's categories (server 1.17.0): their own screen, as a source can send hundreds.
+            if (guideCategories.supported == true) {
+                item { Header("Guide categories") }
+                item {
+                    ListItem(
+                        selected = false, onClick = openGuideCategories, colors = colors, modifier = Modifier.tap(openGuideCategories),
+                        headlineContent = { Text("Guide categories") },
+                        supportingContent = { Text("Choose which categories the guide lists and in what order.") },
+                    )
+                }
             }
             item { Header("Server") }
             item {

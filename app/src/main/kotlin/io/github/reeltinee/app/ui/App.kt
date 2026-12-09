@@ -70,6 +70,9 @@ import io.github.reeltinee.app.api.Channel
 import io.github.reeltinee.app.api.ClientError
 import io.github.reeltinee.app.api.Programme
 import io.github.reeltinee.app.ui.screens.DetailScreen
+import io.github.reeltinee.app.ui.screens.GuideCategoriesScreen
+import io.github.reeltinee.app.ui.screens.GuideCategoryEditor
+import io.github.reeltinee.app.ui.screens.LocalGuideCategories
 import io.github.reeltinee.app.ui.screens.HomeScreen
 import io.github.reeltinee.app.ui.screens.LibraryTab
 import io.github.reeltinee.app.ui.screens.LiveScreen
@@ -98,6 +101,8 @@ sealed interface Play {
 sealed interface Route {
     data class Detail(val ref: String) : Route
     data class Player(val play: Play) : Route
+    /** The guide categories editor, from Settings or the guide. */
+    data object GuideCategories : Route
 }
 
 /** What a screen may do beyond itself. */
@@ -163,7 +168,20 @@ private fun SignedIn(session: Session) {
         session.pendingPlay?.let { routes.clear(); routes.add(Route.Player(it)); session.pendingPlay = null }
     }
 
-    androidx.compose.runtime.CompositionLocalProvider(LocalNav provides nav, LocalReturns provides returns.intValue) {
+    // The guide categories editor's state lives as long as the sign-in, so a save lands after the editor closes.
+    val client = LocalServices.current.client
+    val sessionScope = rememberCoroutineScope()
+    val guideCategories = remember(client) {
+        GuideCategoryEditor(
+            sessionScope,
+            loadPrefs = { client.preferences() },
+            loadAll = { client.allChannelCategories() },
+            save = { client.setGuideCategories(it) },
+            onError = { nav.onError(it) },
+        )
+    }
+
+    androidx.compose.runtime.CompositionLocalProvider(LocalNav provides nav, LocalReturns provides returns.intValue, LocalGuideCategories provides guideCategories) {
         val top = routes.lastOrNull()
         // Registered before the screens, so a screen's own Back (the player's overlay) comes first.
         // Google TV's Back: a screen on top closes; in a tab, focus goes back up to the tabs;
@@ -215,7 +233,7 @@ private fun SignedIn(session: Session) {
                 // Focus that lands on it goes on into the screen.
                 val focusManager = LocalFocusManager.current
                 // A phone's detail page keeps clear of the status and navigation bars; the player takes the whole screen.
-                val insets = if (phone && top is Route.Detail) Modifier.background(LocalBrand.current.background).systemBarsPadding() else Modifier
+                val insets = if (phone && (top is Route.Detail || top is Route.GuideCategories)) Modifier.background(LocalBrand.current.background).systemBarsPadding() else Modifier
                 Box(
                     Modifier.fillMaxSize().then(insets).focusProperties { onExit = { cancelFocusChange() } }.focusRequester(screenFocus)
                         .onFocusChanged { if (it.isFocused) runCatching { focusManager.moveFocus(FocusDirection.Enter) } }
@@ -224,6 +242,7 @@ private fun SignedIn(session: Session) {
                     when (top) {
                         is Route.Detail -> androidx.compose.runtime.key(top) { DetailScreen(top.ref) }
                         is Route.Player -> androidx.compose.runtime.key(top) { PlayerScreen(top.play, session) }
+                        Route.GuideCategories -> GuideCategoriesScreen()
                     }
                 }
             }

@@ -101,6 +101,7 @@ import androidx.tv.material3.Text
 import io.github.reeltinee.app.Phase
 import io.github.reeltinee.app.Session
 import io.github.reeltinee.app.api.Channel
+import io.github.reeltinee.app.api.Programme
 import io.github.reeltinee.app.api.NowNext
 import io.github.reeltinee.app.api.Recording
 import io.github.reeltinee.app.api.parseTime
@@ -131,7 +132,12 @@ import java.time.Instant
 
 @androidx.annotation.OptIn(androidx.media3.common.util.UnstableApi::class)
 @Composable
-fun PlayerScreen(play: Play, session: Session) {
+fun PlayerScreen(requested: Play, session: Session) {
+    // Start over turns the channel into its program on now from the start; Jump to live (or reaching
+    // what has aired) turns it back, on this same screen.
+    var current by remember { mutableStateOf(requested) }
+    val play = current
+    val firstLineup = remember { (requested as? Play.Live)?.lineup.orEmpty() }
     val brand = LocalBrand.current
     val nav = LocalNav.current
     val client = LocalServices.current.client
@@ -158,13 +164,24 @@ fun PlayerScreen(play: Play, session: Session) {
     var startOffer by remember { mutableStateOf<Recording?>(null) }
     var fromStart by remember { mutableStateOf<Recording?>(null) }
     var tuning by remember { mutableStateOf(play is Play.Live) }
+    /** The program on now, from its start (Start over). */
+    fun startOver(c: Channel, p: Programme) {
+        current = Play.Catchup(c, p)
+    }
+    /** A started-over program back to its channel, live, with no offer to start from a recording. */
+    fun backToLive() {
+        val c = (current as? Play.Catchup)?.channel ?: return
+        current = Play.Live(c, firstLineup)
+        tune++
+    }
+    controller.onLiveEdge = { backToLive() }
     fun startChannel(c: Channel, recording: Recording? = null) {
         startOffer = null
         fromStart = recording
         tuning = false
         controller.play(Source.Live(c, recording?.item))
     }
-    LaunchedEffect(tune) {
+    LaunchedEffect(tune, play) {
         val c = channel ?: return@LaunchedEffect
         if (play !is Play.Live) return@LaunchedEffect
         // A zap (tune past 0) tunes at once: waiting on the whole recordings list per channel made
@@ -190,14 +207,14 @@ fun PlayerScreen(play: Play, session: Session) {
             }
         }
     }
-    LaunchedEffect(titlePlay) {
+    LaunchedEffect(titlePlay, play) {
         val title = titlePlay
         when {
             title != null -> controller.play(Source.Title(title.ref, title.startMs))
             play is Play.Catchup -> controller.play(Source.Catchup(play.channel, play.programme))
         }
     }
-    LaunchedEffect(channel?.ref) {
+    LaunchedEffect(channel?.ref, play is Play.Live) {
         val c = channel ?: return@LaunchedEffect
         if (play !is Play.Live) return@LaunchedEffect
         // Again when the program ends, so a channel watched across the hour shows what's on now.
@@ -502,10 +519,13 @@ fun PlayerScreen(play: Play, session: Session) {
 
         // Text subtitles, drawn here from the cues Media3 reports (after the viewer's timing shift).
         val cueText = controller.cues.mapNotNull { it.text?.toString()?.trim()?.takeIf { t -> t.isNotEmpty() } }.joinToString("\n")
+        // They follow the device's Caption preferences (CaptionLook); the app's own look otherwise.
+        val (captionLook, captionTypeface) = rememberCaptionLook()
         if (cueText.isNotEmpty()) {
-            Box(Modifier.align(Alignment.BottomCenter).padding(start = gutter, end = gutter, bottom = if (overlay) 132.dp else 40.dp).clip(RoundedCornerShape(6.dp)).background(Color.Black.copy(alpha = 0.65f)).padding(horizontal = 12.dp, vertical = 4.dp)) {
-                Text(cueText, color = Color.White, textAlign = TextAlign.Center, style = MaterialTheme.typography.titleMedium)
-            }
+            CaptionText(
+                cueText, captionLook, captionTypeface, MaterialTheme.typography.titleMedium,
+                Modifier.align(Alignment.BottomCenter).padding(start = gutter, end = gutter, bottom = if (overlay) 132.dp else 40.dp),
+            )
         }
 
         if (controller.failed && !tuning) {
@@ -639,6 +659,21 @@ fun PlayerScreen(play: Play, session: Session) {
                                 colors = ButtonDefaults.colors(containerColor = Color.White.copy(alpha = 0.18f), contentColor = Color.White, focusedContainerColor = Color.White, focusedContentColor = Color.Black),
                             ) { Text("Jump to live", style = MaterialTheme.typography.labelLarge) }
                         }
+                        // The program on now from its start, where the archive holds it; and back from it.
+                        val overNow = nowNext?.now?.takeIf { live && it.canStartOver(Instant.now()) }
+                        val overChannel = channel
+                        if (overNow != null && overChannel != null) {
+                            Button(
+                                onClick = { startOver(overChannel, overNow) },
+                                colors = ButtonDefaults.colors(containerColor = Color.White.copy(alpha = 0.18f), contentColor = Color.White, focusedContainerColor = Color.White, focusedContentColor = Color.Black),
+                            ) { Text("Start over", style = MaterialTheme.typography.labelLarge) }
+                        }
+                        if (controller.startingOver) {
+                            Button(
+                                onClick = { controller.goLive() },
+                                colors = ButtonDefaults.colors(containerColor = Color.White.copy(alpha = 0.18f), contentColor = Color.White, focusedContainerColor = Color.White, focusedContentColor = Color.Black),
+                            ) { Text("Jump to live", style = MaterialTheme.typography.labelLarge) }
+                        }
                         if (!phone) {
                             Spacer(Modifier.weight(1f))
                             RoundButton(Icons.Outlined.ClosedCaption, "Subtitles") { panel = PanelSection.Subtitles }
@@ -659,6 +694,7 @@ fun PlayerScreen(play: Play, session: Session) {
                 client = client, ref = searchRef,
                 onDismiss = { searchingSubtitles = false },
                 onRestart = { language -> searchingSubtitles = false; controller.restartWithSubtitles(language) },
+                onError = nav.onError,
             )
         }
     }

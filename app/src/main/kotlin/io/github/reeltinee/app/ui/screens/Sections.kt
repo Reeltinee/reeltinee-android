@@ -1,5 +1,6 @@
 package io.github.reeltinee.app.ui.screens
 
+import androidx.compose.foundation.focusable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -96,6 +97,10 @@ fun LibraryTab() {
     }
 }
 
+/** The badge on a recording's card: REC only while it records, otherwise its state as the guide names it. */
+internal fun recordingBadge(state: String?): String? =
+    if (state == "recording") "REC" else state?.takeIf { it.isNotBlank() }?.replaceFirstChar { it.uppercase() }
+
 /** The DVR entries this member can see. */
 @Composable
 fun RecordingsScreen() {
@@ -169,7 +174,12 @@ fun RecordingsScreen() {
             val verb = if (cancel) "Cancel" else "Delete"
             val attribution = scheduledBy(r.owner, r.mine)
             val left = r.durationMs?.let { d -> "${Format.minutes((d - (r.positionMs ?: 0)).coerceAtLeast(0))} left" }
-            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            // An entry with nothing to press (no playback, no delete) still takes focus, so the remote can move past it.
+            val pressable = r.item != null || r.canDelete == true
+            Column(
+                if (pressable) Modifier else Modifier.focusable(),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
                 val item = r.item
                 if (item != null) {
                     WideCard(
@@ -178,7 +188,8 @@ fun RecordingsScreen() {
                         image = null,
                         attribution = attribution,
                         logo = r.channelImage,
-                        badge = "REC",
+                        badge = recordingBadge(r.state),
+                        badgeLive = r.state == "recording",
                         progress = r.durationMs?.let { d -> if (d > 0 && (r.positionMs ?: 0) > 0) (r.positionMs!!.toFloat() / d).coerceAtMost(1f) else null },
                         onClick = { nav.open(Route.Player(Play.Title(item, r.title, r.channelName, r.positionMs ?: 0, attribution = attribution))) },
                         onFocus = {},

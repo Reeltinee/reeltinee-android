@@ -49,9 +49,11 @@ class ReeltineeClientTest {
                     }
                     path == "/api/v1/auth/pair/poll" -> json(200, """{"status":"approved","access_token":"pa","refresh_token":"pr","expires_in":900,"user":{"id":"u","username":"morgan"}}""")
                     path == "/api/v1/me/preferences" && request.method == "PATCH" ->
-                        json(200, """{"subtitle_language":"","auto_skip_intros":"on","auto_skip_intros_default":true}""")
-                    path == "/api/v1/me/preferences" -> json(200, """{"subtitle_language":"eng","auto_skip_intros":"default","auto_skip_intros_default":true}""")
+                        json(200, """{"subtitle_language":"","auto_skip_intros":"on","auto_skip_intros_default":true,"guide_categories":[{"id":"s:kids","hidden":false}]}""")
+                    path == "/api/v1/me/preferences" -> json(200, """{"subtitle_language":"eng","auto_skip_intros":"default","auto_skip_intros_default":true,"home_rows":[],"guide_categories":[{"id":"s:kids","hidden":false}]}""")
                     path == "/api/v1/home" -> json(200, """{"rows":[{"id":"on_now","title":"On now","items":[{"ref":"ch1","kind":"channel","title":"One","number":4,"now":{"start":"2026-11-29T00:00:00Z","stop":"2026-11-29T01:00:00-06:00","title":"News"}}]}],"extra":true}""")
+                    path == "/api/v1/categories" && request.url.queryParameter("all") == "true" ->
+                        json(200, """{"categories":[{"id":"s:kids","name":"Kids","hidden":false},{"id":"s:news","name":"News","hidden":true}]}""")
                     path == "/api/v1/search" -> json(200, """{"items":[{"ref":"m1","kind":"movie","title":"Blade Runner"},{"ref":"c1","kind":"channel","title":"Blade TV"}],"incomplete":true}""")
                     path == "/api/v1/playback" && request.body?.utf8()?.contains("draining") == true ->
                         json(503, """{"error":{"code":"draining","message":"the server is restarting; try again in a few seconds"}}""").newBuilder().addHeader("Retry-After", "10").build()
@@ -89,6 +91,27 @@ class ReeltineeClientTest {
         assertEquals(1, refreshes.get())
         val home = synchronized(requests) { requests.filter { it.url.encodedPath == "/api/v1/home" } }
         assertTrue(home.all { it.headers["Authorization"] == "Bearer a1" })
+    }
+
+    @Test fun savesGuideCategoriesAsTheWholeListAndResetsWithNull() = runBlocking {
+        val c = client()
+        val prefs = c.setGuideCategories(listOf(GuideCategoryPref("s:kids"), GuideCategoryPref("s:news", true)))
+        assertEquals(listOf(GuideCategoryPref("s:kids")), prefs.guideCategories)
+        c.setGuideCategories(null)
+        val sent = synchronized(requests) { requests.filter { it.url.encodedPath == "/api/v1/me/preferences" } }
+        assertTrue(sent.all { it.method == "PATCH" })
+        assertEquals(
+            listOf("""{"guide_categories":[{"id":"s:kids","hidden":false},{"id":"s:news","hidden":true}]}""", """{"guide_categories":null}"""),
+            sent.map { it.body?.utf8() },
+        )
+    }
+
+    @Test fun theEditorAsksForEveryChannelCategoryWithHidden() = runBlocking {
+        val all = client().allChannelCategories()
+        assertEquals(listOf(false, true), all.map { it.hidden })
+        val asked = synchronized(requests) { requests.single { it.url.encodedPath == "/api/v1/categories" } }
+        assertEquals("channel", asked.url.queryParameter("kind"))
+        assertEquals("true", asked.url.queryParameter("all"))
     }
 
     @Test fun decodesSnakeCaseAndIgnoresUnknownFields() = runBlocking {

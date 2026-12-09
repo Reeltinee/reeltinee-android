@@ -32,7 +32,7 @@ import io.github.reeltinee.app.api.ClientError
 import io.github.reeltinee.app.sameServer
 import java.io.IOException
 
-private sealed interface ApprovalStep {
+internal sealed interface ApprovalStep {
     data object Lookup : ApprovalStep
     data class Confirm(val device: String) : ApprovalStep
     data class Approve(val device: String) : ApprovalStep
@@ -89,15 +89,8 @@ internal fun PairApprovalDialog(session: Session, link: PairLink) {
                 else -> Unit
             }
         } catch (e: IOException) {
-            val error = e as? ClientError.Server
-            step = when {
-                error?.status == 404 && error.code == "pairing_not_found" -> ApprovalStep.Error(
-                    "That TV isn't waiting with this code anymore. Open sign-in on the TV again and scan the new code.",
-                )
-                error?.status == 410 && error.code == "pairing_expired" ->
-                    ApprovalStep.Error(error.message.orEmpty())
-                else -> ApprovalStep.Error("Couldn't complete TV sign-in. Try again.", retry = current)
-            }
+            // Signed out: the dialog turns to approving in the browser (this app isn't signed in).
+            pairFailure(e, current) { session.lostSession() }?.let { step = it }
         }
     }
 
@@ -155,5 +148,25 @@ private fun PairAlertDialog(
                 }
             }
         }
+    }
+}
+
+/**
+ * The step after a failed lookup or approval of [retry]; null for "signed out", which goes to
+ * [onSignedOut] instead so the app signs out as it does after any other call.
+ */
+internal fun pairFailure(e: IOException, retry: ApprovalStep, onSignedOut: () -> Unit): ApprovalStep? {
+    if (e is ClientError.SignedOut) {
+        onSignedOut()
+        return null
+    }
+    val error = e as? ClientError.Server
+    return when {
+        error?.status == 404 && error.code == "pairing_not_found" -> ApprovalStep.Error(
+            "That TV isn't waiting with this code anymore. Open sign-in on the TV again and scan the new code.",
+        )
+        error?.status == 410 && error.code == "pairing_expired" ->
+            ApprovalStep.Error(error.message.orEmpty())
+        else -> ApprovalStep.Error("Couldn't complete TV sign-in. Try again.", retry = retry)
     }
 }

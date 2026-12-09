@@ -65,6 +65,7 @@ import io.github.reeltinee.app.api.Channel
 import io.github.reeltinee.app.api.ClientError
 import io.github.reeltinee.app.api.DvrInfo
 import io.github.reeltinee.app.api.ProgrammeRecording
+import io.github.reeltinee.app.api.name
 import io.github.reeltinee.app.api.GuidePage
 import io.github.reeltinee.app.api.GuideRow
 import io.github.reeltinee.app.api.Programme
@@ -81,6 +82,7 @@ import io.github.reeltinee.app.ui.tapOrHold
 import io.github.reeltinee.app.ui.LiveBadge
 import io.github.reeltinee.app.ui.LocalBrand
 import io.github.reeltinee.app.ui.LocalNav
+import io.github.reeltinee.app.ui.LocalReturns
 import io.github.reeltinee.app.ui.LocalServices
 import io.github.reeltinee.app.ui.Play
 import io.github.reeltinee.app.ui.RemoteImage
@@ -139,6 +141,27 @@ internal fun recordingLabel(state: String): String = when (state) {
     else -> "Recorded"
 }
 
+/** What the member may remove: the server's word, or an older server that sent none. */
+internal fun recordingCanBeRemoved(mark: ProgrammeRecording?): Boolean = mark?.canDelete != false
+
+/** Another member's recording asks before it is stopped or deleted. */
+internal fun recordingNeedsConfirmation(mark: ProgrammeRecording?): Boolean = mark?.mine == false
+
+/** A failed recording can be tried again while the airing can still be recorded. */
+internal fun recordingOffersAnotherTry(mark: ProgrammeRecording?, mayRecord: Boolean): Boolean =
+    mayRecord && mark?.state == "failed"
+
+/** The rule to cancel for an airing a series rule covers, when the member may cancel it. */
+internal fun seriesRuleToCancel(mark: ProgrammeRecording?): String? =
+    mark?.takeIf { it.state == "series" && recordingCanBeRemoved(it) }?.series?.takeIf { it.isNotBlank() }
+
+/** A series rule made or cancelled changes other airings too: reload the rows. */
+internal fun seriesRuleChanged(before: ProgrammeRecording?, after: ProgrammeRecording?): Boolean =
+    before?.state == "series" || after?.state == "series"
+
+/** Another member's recording, for the confirmation dialog. */
+private data class GuideRemoval(val owner: String?, val verb: String, val perform: () -> Unit)
+
 /**
  * The full-screen guide, the way a TV's own guide works with a remote: up and down
  * change channel, left and right move through the programs and page the time
@@ -166,12 +189,22 @@ fun GuideScreen() {
     var marks by remember { mutableStateOf<Map<String, ProgrammeRecording?>>(emptyMap()) }
     var choice by remember { mutableStateOf<RecordChoice?>(null) }
     var notice by remember { mutableStateOf<String?>(null) }
+    var confirm by remember { mutableStateOf<GuideRemoval?>(null) }
+    // A series rule changes airings beyond the one it was made from: load the rows again.
+    var reloads by remember { mutableStateOf(0) }
     val scope = rememberCoroutineScope()
     val listState = rememberLazyListState()
     val lifecycle = LocalLifecycleOwner.current.lifecycle
 
-    LaunchedEffect(client) {
-        nav.load { client.channelCategories() }.onSuccess { categories = it }
+    // The person's categories, in their order with the hidden ones left out (the server does both),
+    // again after each save in the editor; a category that's gone or now hidden falls back to All channels.
+    val editor = LocalGuideCategories.current
+    LaunchedEffect(editor) { editor.checkSupport() }
+    LaunchedEffect(client, editor.saved) {
+        nav.load { client.channelCategories() }.onSuccess {
+            categories = it
+            category = GuideCategoryOrder.fallback(category, it)
+        }
     }
     // What the DVR offers; asked again at each guide refresh until it answers.
     var dvrLoaded by remember { mutableStateOf(false) }
@@ -187,7 +220,21 @@ fun GuideScreen() {
     }
     fun mayRecord(row: GuideRow, p: Programme): Boolean =
         dvr.enabled && dvr.canRecord && row.recordable != false && p.stopAt.isAfter(Instant.now())
-    LaunchedEffect(client, category) {
+    val canEdit = editor.supported == true
+    val phone = LocalPhone.current
+    // Back from the editor opened here: focus on Edit categories again.
+    val editFocus = remember { FocusRequester() }
+    var editing by remember { mutableStateOf(false) }
+    val returns = LocalReturns.current
+    LaunchedEffect(returns) {
+        if (!editing) return@LaunchedEffect
+        editing = false
+        withFrameNanos { }
+        withFrameNanos { }
+        runCatching { editFocus.requestFocus() }
+    }
+    val openEditor = { editing = true; nav.open(Route.GuideCategories) }
+    LaunchedEffect(client, category, reloads) {
         rows = emptyList()
         message = "Loading the guide…"
         // The times asked for: from the archive to half a day ahead of when they were asked.
@@ -201,6 +248,8 @@ fun GuideScreen() {
             return@LaunchedEffect
         }
         rows = first.rows
+        // The rows are the server's again, after a series rule made or cancelled here too.
+        marks = emptyMap()
         var next = first.next
         message = if (first.rows.isEmpty()) "No channels here." else null
         val lock = Mutex()
@@ -244,17 +293,29 @@ fun GuideScreen() {
         }
     }
     val lineup = remember(rows) { rows.map { it.channel } }
+    // The focused program's mark, including one made from this guide before its next refresh.
+    val focusedMark = focused?.let { f ->
+        f.programme?.let { p ->
+            rows.firstOrNull { it.channel.ref == f.channel.ref }?.let { row -> markOf(row, p) }
+        }
+    }
 
     Column(Modifier.fillMaxSize()) {
-        InfoPanel(focused, now)
-        if (categories.isNotEmpty()) {
-            LazyRow(
-                contentPadding = PaddingValues(horizontal = Gutter),
-                horizontalArrangement = Arrangement.spacedBy(10.dp),
-                modifier = Modifier.padding(bottom = 6.dp).focusRestorer(),
-            ) {
-                item { CategoryChip("All channels", category == null) { category = null } }
-                items(categories, key = { it.id }) { c -> CategoryChip(c.name, category == c.id) { category = c.id } }
+        InfoPanel(focused, now, focusedMark)
+        if (categories.isNotEmpty() || canEdit) {
+            // Edit categories: on a TV right after All channels, never hundreds of presses away; on a
+            // phone at the end of the row, outside its scroll so it stays in view.
+            Row(Modifier.padding(bottom = 6.dp), verticalAlignment = Alignment.CenterVertically) {
+                LazyRow(
+                    contentPadding = PaddingValues(start = Gutter, end = if (phone && canEdit) 10.dp else Gutter),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    modifier = Modifier.weight(1f).focusRestorer(),
+                ) {
+                    item(key = "\u0000all") { CategoryChip("All channels", category == null) { category = null } }
+                    if (canEdit && !phone) item(key = "\u0000edit") { EditCategoriesChip(editFocus, openEditor) }
+                    items(categories, key = { it.id }) { c -> CategoryChip(c.name, category == c.id) { category = c.id } }
+                }
+                if (canEdit && phone) Box(Modifier.padding(end = Gutter)) { EditCategoriesChip(editFocus, openEditor) }
             }
         }
         if (message != null && rows.isEmpty()) {
@@ -303,15 +364,24 @@ fun GuideScreen() {
             c = c, now = now, dvr = dvr, mark = markOf(c.row, c.programme), mayRecord = mayRecord(c.row, c.programme),
             dismiss = { choice = null },
             watch = { choice = null; nav.open(Route.Player(Play.Live(c.row.channel, lineup))) },
+            remove = { needsConfirmation, owner, verb, work ->
+                choice = null
+                if (needsConfirmation) confirm = GuideRemoval(owner, verb, work) else work()
+            },
             act = { work ->
                 choice = null
                 val key = markKey(c.row.channel, c.programme)
+                val before = markOf(c.row, c.programme)
                 if (key !in busy) {
                     busy = busy + key
                     scope.launch {
                         try {
                             nav.load { work() }
-                                .onSuccess { (mark, warning) -> marks = marks + (key to mark); notice = warning }
+                                .onSuccess { (mark, warning) ->
+                                    marks = marks + (key to mark)
+                                    notice = warning
+                                    if (seriesRuleChanged(before, mark)) reloads++
+                                }
                                 .onFailure { e -> if (e !is ClientError.SignedOut) notice = e.message ?: "That didn't work. Try again later." }
                         } finally {
                             busy = busy - key
@@ -322,7 +392,18 @@ fun GuideScreen() {
             client = client,
         )
     }
-    notice?.let { text ->
+    confirm?.let { action ->
+        val safe = remember { FocusRequester() }
+        val owner = action.owner ?: "Another member"
+        ChoiceDialog("$owner scheduled this. ${action.verb} it for everyone?", { confirm = null }) {
+            ChoiceButton("Keep it", safe) { confirm = null }
+            ChoiceButton("${action.verb} for everyone") {
+                confirm = null
+                action.perform()
+            }
+        }
+    }
+    if (confirm == null) notice?.let { text ->
         val ok = remember { FocusRequester() }
         ChoiceDialog(text, { notice = null }) { ChoiceButton("OK", ok) { notice = null } }
     }
@@ -332,8 +413,9 @@ fun GuideScreen() {
  * The Record dialog for a guide program: Watch now for one on now; Record,
  * Record series and Record new episodes when it isn't recorded yet; and for
  * one that is, Cancel, Stop (keeping what was recorded, where the server
- * can) or Stop and delete. [act] runs the chosen call and gets back the
- * program's new mark and a warning to show, if any.
+ * can), Stop and delete or Cancel series. [act] runs the chosen call and gets
+ * back the program's new mark and a warning to show, if any; [remove] asks
+ * first when the recording is another member's.
  */
 @Composable
 private fun RecordDialog(
@@ -344,6 +426,7 @@ private fun RecordDialog(
     mayRecord: Boolean,
     dismiss: () -> Unit,
     watch: () -> Unit,
+    remove: (needsConfirmation: Boolean, owner: String?, verb: String, work: () -> Unit) -> Unit,
     act: (suspend () -> Pair<ProgrammeRecording?, String?>) -> Unit,
     client: io.github.reeltinee.app.api.ReeltineeClient,
 ) {
@@ -356,30 +439,75 @@ private fun RecordDialog(
         val line = listOfNotNull(Format.span(p.startAt, p.stopAt), c.row.channel.title, mark?.let { recordingLabel(it.state) })
         Text(line.joinToString("  ·  "), style = MaterialTheme.typography.bodyMedium, color = brand.textMuted)
         if (p.onAt(now) || p.onAt(Instant.now())) ChoiceButton("Watch now", focusOnce(), watch)
-        if (mark == null && mayRecord) {
-            fun record(series: String?) = act {
-                val res = client.scheduleRecording(c.row.channel.ref, p.start, series)
-                val r = res.recording
-                val m = if (r != null) ProgrammeRecording(r.id, r.state ?: "scheduled") else ProgrammeRecording(null, "series")
-                m to res.warnings.joinToString("\n") { it.message }.ifEmpty { null }
+        fun record(series: String?) = act {
+            val res = client.scheduleRecording(c.row.channel.ref, p.start, series)
+            val r = res.recording
+            // A series rule records every airing, so the guide's marks change beyond this one.
+            val state = when {
+                series != null -> "series"
+                r != null -> r.state ?: "scheduled"
+                else -> "series"
             }
+            val m = ProgrammeRecording(
+                id = r?.id,
+                state = state,
+                owner = r?.owner,
+                mine = r?.mine,
+                shared = r?.shared,
+                canDelete = r?.canDelete ?: true,
+            )
+            m to res.warnings.joinToString("\n") { it.message }.ifEmpty { null }
+        }
+        if (mark == null && mayRecord) {
             ChoiceButton("Record", focusOnce()) { record(null) }
             if (dvr.series) {
                 ChoiceButton("Record series") { record("all") }
                 ChoiceButton("Record new episodes") { record("new") }
             }
+        } else if (recordingOffersAnotherTry(mark, mayRecord)) {
+            ChoiceButton("Record again", focusOnce()) { record(null) }
         }
-        val id = mark?.id
-        if (id != null && mark.state == "scheduled") {
-            ChoiceButton("Cancel recording", focusOnce()) { act { client.deleteRecording(id); null to null } }
+        // The guide's mark says only the state: who scheduled it and what this
+        // member may do come from the recording itself.
+        var detail by remember(mark?.id) { mutableStateOf<io.github.reeltinee.app.api.Recording?>(null) }
+        LaunchedEffect(mark?.id) {
+            val markId = mark?.id
+            if (markId != null && mark?.canDelete == null) {
+                detail = try { client.recording(markId) } catch (e: kotlinx.coroutines.CancellationException) { throw e } catch (_: Exception) { null }
+            }
         }
-        if (id != null && mark.state == "recording") {
+        val current = mark?.let { m ->
+            detail?.let { d -> m.copy(owner = d.owner, mine = d.mine, shared = d.shared, canDelete = d.canDelete) } ?: m
+        }
+        val id = current?.id
+        val canRemove = recordingCanBeRemoved(current)
+        fun removeIt(verb: String, work: () -> Unit) =
+            remove(recordingNeedsConfirmation(current), current?.owner?.name, verb, work)
+        if (id != null && current != null && current.state == "scheduled" && canRemove) {
+            ChoiceButton("Cancel recording", focusOnce()) {
+                removeIt("Cancel") { act { client.deleteRecording(id); null to null } }
+            }
+        }
+        if (id != null && current != null && current.state == "recording" && canRemove) {
             if (dvr.stop) {
                 ChoiceButton("Stop recording", focusOnce()) {
-                    act { val r = client.stopRecording(id); ProgrammeRecording(r.id, r.state ?: "stopped") to null }
+                    removeIt("Stop") {
+                        act {
+                            val r = client.stopRecording(id)
+                            ProgrammeRecording(r.id, r.state ?: "stopped", current.series, current.owner, current.mine, current.shared, current.canDelete) to null
+                        }
+                    }
                 }
             }
-            ChoiceButton("Stop and delete", focusOnce()) { act { client.deleteRecording(id); null to null } }
+            ChoiceButton("Stop and delete", focusOnce()) {
+                removeIt("Stop and delete") { act { client.deleteRecording(id); null to null } }
+            }
+        }
+        val series = seriesRuleToCancel(current)
+        if (series != null) {
+            ChoiceButton("Cancel series", focusOnce()) {
+                removeIt("Cancel series") { act { client.deleteRecordingSeries(series); null to null } }
+            }
         }
         ChoiceButton("Close", focusOnce(), dismiss)
     }
@@ -401,8 +529,14 @@ internal fun CategoryChip(label: String, selected: Boolean, onClick: () -> Unit)
     ) { Text(label, style = MaterialTheme.typography.labelMedium) }
 }
 
+/** The guide's way into the guide categories editor. */
 @Composable
-private fun InfoPanel(f: Focused?, now: Instant) {
+private fun EditCategoriesChip(requester: FocusRequester, onClick: () -> Unit) {
+    Box(Modifier.focusRequester(requester)) { CategoryChip("Edit categories", selected = false, onClick = onClick) }
+}
+
+@Composable
+private fun InfoPanel(f: Focused?, now: Instant, recording: ProgrammeRecording?) {
     val brand = LocalBrand.current
     Box(Modifier.fillMaxWidth().height(120.dp)) {
         val p = f?.programme
@@ -433,7 +567,8 @@ private fun InfoPanel(f: Focused?, now: Instant) {
                     start.isAfter(now) -> "${Format.span(start, p.stopAt)}  ·  starts in ${Format.minutes(Duration.between(now, start).toMillis())}"
                     else -> Format.span(start, p.stopAt)
                 }
-                Text(label, style = MaterialTheme.typography.bodySmall, color = brand.textMuted)
+                val state = recording?.let { "  ·  ${recordingLabel(it.state)}" }.orEmpty()
+                Text(label + state, style = MaterialTheme.typography.bodySmall, color = brand.textMuted)
                 (p.description ?: p.subtitle)?.let { Text(it, style = MaterialTheme.typography.bodySmall, color = brand.text, maxLines = 2, overflow = TextOverflow.Ellipsis) }
             }
         }

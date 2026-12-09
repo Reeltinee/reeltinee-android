@@ -156,6 +156,59 @@ class PlayerController(
     var seekTarget by mutableStateOf<Long?>(null)
         private set
 
+    /** A started-over program reached what has aired (or the server says so): the screen plays the channel live. */
+    var onLiveEdge: () -> Unit = {}
+    /** A started-over ticket's aired_ms and when it came (elapsedRealtime). */
+    private var aired: Pair<Long, Long>? = null
+    private var wentLive = false
+
+    /** The catch-up playing is the program on now, started over. */
+    val startingOver: Boolean get() = source is Source.Catchup && ticket?.startOver == true
+
+    /** For a started-over program, the end of what has aired, in ms into it. */
+    val airedEdgeMs: Long?
+        get() {
+            val (ms, at) = aired ?: return null
+            if (!startingOver) return null
+            val edge = ms + (now() - at)
+            return ticket?.durationMs?.takeIf { it > 0 }?.let { minOf(edge, it) } ?: edge
+        }
+
+    /** Ends a started-over program for the channel, live. */
+    fun goLive() {
+        if (wentLive) return
+        wentLive = true
+        onLiveEdge()
+    }
+
+    /**
+     * Each watch tick of a started-over program: at what has aired, live; a run that ended short of it
+     * (it read the archive as it was then), the rest from where it got to.
+     */
+    private fun followEdge() {
+        val edge = airedEdgeMs ?: return
+        if (seekTarget != null || !ticketPicture || reconnecting || failed) return
+        val pos = positionMs
+        // Paused at the edge, it stays paused; playing on, it goes live. A program that has finished
+        // airing plays to its end instead.
+        if (pos >= edge - START_OVER_EDGE_MS && edge < durationMs) {
+            if (player.playWhenReady) goLive()
+            return
+        }
+        // A run that ran out read the archive as it was then: the rest from where it got to, or live if
+        // that is too close to what has aired.
+        if (player.playbackState == Player.STATE_ENDED && player.playWhenReady) {
+            // Ending short twice without getting further: the archive is behind the clock, and going on
+            // would only loop.
+            val stuck = continuedFrom?.let { pos - it < START_OVER_RUN_END_MS } ?: false
+            continuedFrom = pos
+            if (pos < edge - START_OVER_RUN_END_MS && !stuck) seekTo(pos + 1500) else goLive()
+        }
+    }
+
+    /** Where a started-over run that ran out short last went on from. */
+    private var continuedFrom: Long? = null
+
     init {
         player.addListener(object : Player.Listener {
             override fun onIsPlayingChanged(isPlaying: Boolean) { playing = isPlaying }
@@ -236,6 +289,8 @@ class PlayerController(
         applySubtitleOffset(SubtitleTiming.get((next as? Source.Title)?.ref))
         ended = false
         ticket = null
+        aired = null
+        wentLive = false
         message = null
         loading = true
         player.stop()
@@ -268,6 +323,11 @@ class PlayerController(
                 } catch (e: Exception) {
                     if (e is kotlinx.coroutines.CancellationException) throw e
                     if (stale(next)) return@launch
+                    if (next is Source.Catchup && e is ClientError.Server && e.status == 409 && e.code == "not_aired") {
+                        // Start over: nothing to go back to yet, or past what has aired.
+                        goLive()
+                        return@launch
+                    }
                     fail(e.message ?: "This didn't play.")
                     onError(e)
                     return@launch
@@ -311,6 +371,8 @@ class PlayerController(
         ticketPicture = false
         message = null
         offsetMs = t.startOffsetMs ?: 0
+        aired = if (t.startOver == true) (t.airedMs ?: 0) to now() else null
+        continuedFrom = null
         val start = (t.startMs ?: atMs)
         setMedia(t, (start - offsetMs).coerceAtLeast(0), play)
         if (!t.live) progressJob = scope.launch {
@@ -350,6 +412,7 @@ class PlayerController(
                 delay(timing.watchEveryMs)
                 // A retuned ticket is watched as soon as it's loaded: one that never starts retunes again.
                 if (ticket !== t || reconnectJob?.isActive == true) { stillSince = now(); playingSince = null; continue }
+                followEdge()
                 val pos = player.currentPosition
                 // Not while another app has the sound (transient audio focus loss holds the picture on purpose).
                 val wanted = player.playWhenReady && player.playbackState != Player.STATE_ENDED && player.playbackState != Player.STATE_IDLE &&
@@ -419,6 +482,11 @@ class PlayerController(
                 } catch (e: Exception) {
                     if (e is kotlinx.coroutines.CancellationException) throw e
                     if (stale(next)) return@launch
+                    if (next is Source.Catchup && e is ClientError.Server && e.status == 409 && e.code == "not_aired") {
+                        // Start over, resumed past what has aired (or the archive behind it): the channel.
+                        goLive()
+                        return@launch
+                    }
                     if (Recovery.retryableRequest(e)) {
                         // A 429 or 503 says when to come back.
                         if (e is ClientError.Busy) delay(e.retryAfterSeconds.coerceIn(1, 30) * 1000)
@@ -633,8 +701,17 @@ class PlayerController(
     fun seekTo(targetMs: Long) {
         val t = ticket ?: return
         if (t.live || reconnecting || failed) return
+        val edge = airedEdgeMs
+        // Past what a started-over program has aired is the channel itself.
+        if (edge != null && targetMs > edge) {
+            seekJob?.cancel()
+            seekTarget = null
+            return goLive()
+        }
         val dur = durationMs
-        val target = targetMs.coerceIn(0, if (dur > 0) (dur - 1000).coerceAtLeast(0) else Long.MAX_VALUE)
+        val cap = minOf(if (dur > 0) (dur - 1000).coerceAtLeast(0) else Long.MAX_VALUE,
+            edge?.let { (it - START_OVER_EDGE_MS).coerceAtLeast(0) } ?: Long.MAX_VALUE)
+        val target = targetMs.coerceIn(0, cap)
         seekTarget = target
         seekJob?.cancel()
         seekJob = scope.launch {
@@ -658,6 +735,11 @@ class PlayerController(
                     }
                 } catch (e: Exception) {
                     if (e is kotlinx.coroutines.CancellationException) throw e
+                    if (e is ClientError.Server && e.status == 409 && e.code == "not_aired") {
+                        seekTarget = null
+                        goLive()
+                        return@launch
+                    }
                     // The ticket is gone, or the server with it: a new ticket at the target (seekTarget holds it).
                     val v = Recovery.of(e)
                     if (v != Recovery.Verdict.Other && recover(if (v == Recovery.Verdict.Maybe) Recovery.Verdict.Gone else v)) return@launch
@@ -671,6 +753,11 @@ class PlayerController(
     }
 
     companion object {
+        /** Within this of what has aired, a started-over program goes live. */
+        const val START_OVER_EDGE_MS = 5_000L
+        /** A started-over run that ended further than this before what has aired asks for the rest. */
+        const val START_OVER_RUN_END_MS = 10_000L
+
         /** How many bytes the player buffers ahead: less on a low-memory device. */
         fun targetBufferBytes(lowRam: Boolean, memoryClassMb: Int): Int =
             if (lowRam || memoryClassMb <= 192) 32 * 1024 * 1024 else 64 * 1024 * 1024

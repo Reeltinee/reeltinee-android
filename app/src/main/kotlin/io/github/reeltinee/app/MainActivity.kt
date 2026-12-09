@@ -4,6 +4,7 @@ import android.content.Intent
 import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
+import io.github.reeltinee.app.api.PlayClient
 import io.github.reeltinee.app.playback.WatchNext
 import io.github.reeltinee.app.ui.Play
 import io.github.reeltinee.app.ui.ReeltineeApp
@@ -28,6 +29,7 @@ class MainActivity : ComponentActivity() {
         session = reuse ?: Session(applicationContext, demo).also { shared = it }
         // A phone or tablet gets the touch layout; debug builds can ask for it on a TV (tests, screenshots).
         phoneLayout = isPhone(this) || (BuildConfig.DEBUG && intent.getBooleanExtra("phone", false))
+        PlayClient.name = if (isPhone(this)) "android" else "android-tv"
         if (savedInstanceState == null) handle(intent)
         if (phoneLayout) enableEdgeToEdge(SystemBarStyle.dark(Color.TRANSPARENT), SystemBarStyle.dark(Color.TRANSPARENT))
         setContent {

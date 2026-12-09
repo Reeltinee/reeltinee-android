@@ -1,12 +1,17 @@
 package io.github.reeltinee.app.api
 
 import kotlinx.serialization.Serializable
+import java.time.Duration
 import java.time.Instant
 import java.time.OffsetDateTime
 
 // The JSON Reeltinee's server speaks (the server repository's server/docs/client-api.md).
 // Only the fields the app uses; the server adds fields freely. Times stay strings as
 // the server wrote them, so they go back exactly (catch-up, recordings) and parse on use.
+
+
+/** How long a program has to have aired before Start over is offered (the server's archive lag and a minute). */
+val START_OVER_MIN_AIRED: Duration = Duration.ofSeconds(150)
 
 @Serializable
 data class ApiErrorBody(val error: Detail) {
@@ -58,6 +63,8 @@ data class Programme(
     val subtitle: String? = null,
     val description: String? = null,
     val catchup: Boolean? = null,
+    /** On now, and the channel's archive holds it from its start: Start over (server 1.16.0). */
+    val startOver: Boolean? = null,
     val image: String? = null,
     val backdrop: String? = null,
     /** The recording of this airing the member sees, if any (state "series": a rule will record it). */
@@ -70,6 +77,10 @@ data class Programme(
     /** Over, and in the channel's archive: it plays from its start. */
     fun replayable(now: Instant): Boolean = catchup == true && !stopAt.isAfter(now)
     fun onAt(now: Instant): Boolean = !startAt.isAfter(now) && stopAt.isAfter(now)
+
+    /** On now, in the archive, and aired long enough (START_OVER_MIN_AIRED) to start over. */
+    fun canStartOver(now: Instant): Boolean =
+        startOver == true && onAt(now) && !now.isBefore(startAt.plus(START_OVER_MIN_AIRED))
 }
 
 @Serializable
@@ -96,8 +107,16 @@ data class GuidePage(
 @Serializable
 data class GuideRow(val channel: Channel, val programmes: List<Programme>, val recordable: Boolean? = null)
 
+/**
+ * A category from GET /api/v1/categories. [hidden] comes only with `all=true` (server 1.17.0, the
+ * guide categories editor): whether the person hid it from their guide. [source] names where it
+ * comes from, to tell two categories of the same name apart.
+ */
 @Serializable
-data class Category(val id: String, val name: String)
+data class Category(val id: String, val name: String, val hidden: Boolean? = null, val source: CategorySource? = null)
+
+@Serializable
+data class CategorySource(val name: String? = null)
 
 @Serializable
 data class CategoryList(val categories: List<Category>)
@@ -201,10 +220,16 @@ data class HomeRows(val rows: List<HomeRow>)
 @Serializable
 data class HomeRowPref(val id: String, val hidden: Boolean = false)
 
+/** One of the person's guide categories: its category id and whether they hid it (server 1.17.0). */
+@Serializable
+data class GuideCategoryPref(val id: String, val hidden: Boolean = false)
+
 /**
  * GET /api/v1/me/preferences, only what the app uses. [homeRows] is null from a server before 1.11.0.
  * [autoSkipIntros] is "default", "on" or "off", null from a server before 1.16.0 (no auto-skip there);
- * [autoSkipIntrosDefault] is the server's own setting, which "default" follows.
+ * [autoSkipIntrosDefault] is the server's own setting, which "default" follows. [guideCategories] is
+ * null from a server before 1.17.0 (a newer one sends a list, empty until the person edits it), which
+ * is how the app knows whether to offer the guide categories editor.
  */
 @Serializable
 data class Preferences(
@@ -212,6 +237,7 @@ data class Preferences(
     val subtitleLanguage: String = "",
     val autoSkipIntros: String? = null,
     val autoSkipIntrosDefault: Boolean? = null,
+    val guideCategories: List<GuideCategoryPref>? = null,
 )
 
 @Serializable
@@ -241,13 +267,30 @@ data class DeviceProfile(
     data class AudioSupport(val codec: String, val maxChannels: Int? = null)
 }
 
+/** [startOver]: the program is still on, played from its start as it airs; left out once it has ended. */
 @Serializable
-data class CatchupRequest(val start: String, val stop: String)
+data class CatchupRequest(val start: String, val stop: String, val startOver: Boolean? = null) {
+    companion object {
+        fun of(p: Programme, now: Instant = Instant.now()) =
+            CatchupRequest(p.start, p.stop, startOver = if (p.startOver == true && p.stopAt.isAfter(now)) true else null)
+    }
+}
+
+/**
+ * Which app asks for a ticket and its version: the server logs both and counts plays by app,
+ * never with the person. MainActivity sets [name] from the form factor at start.
+ */
+object PlayClient {
+    @Volatile var name: String = "android-tv"
+    val version: String = io.github.reeltinee.app.BuildConfig.VERSION_NAME
+}
 
 @Serializable
 data class PlayRequest(
     val item: String,
     val profile: DeviceProfile,
+    val client: String = PlayClient.name,
+    val appVersion: String = PlayClient.version,
     val raw: Boolean? = null,
     val startMs: Long? = null,
     val startDurationMs: Long? = null,
@@ -295,6 +338,12 @@ data class Ticket(
     val tracks: TicketTracks? = null,
     /** The seek bar's preview thumbnails, when the server has them for this item. */
     val trickplay: Trickplay? = null,
+    /**
+     * A catch-up ticket for the program on now (Start over): [durationMs] is the whole program,
+     * [airedMs] how much of it had aired at the answer, counted on with the device's clock.
+     */
+    val startOver: Boolean? = null,
+    val airedMs: Long? = null,
 )
 
 /**
@@ -386,9 +435,17 @@ data class Recording(
     val durationMs: Long? = null,
 )
 
-/** A guide program's recording: its id (none for state "series"), state and series rule. */
+/** A guide program's recording: its id (none for state "series"), state, series rule and what may be done with it. */
 @Serializable
-data class ProgrammeRecording(val id: String? = null, val state: String, val series: String? = null)
+data class ProgrammeRecording(
+    val id: String? = null,
+    val state: String,
+    val series: String? = null,
+    val owner: DvrOwner? = null,
+    val mine: Boolean? = null,
+    val shared: Boolean? = null,
+    val canDelete: Boolean? = null,
+)
 
 /** GET /api/v1/dvr: what this member may do with the DVR. */
 @Serializable
