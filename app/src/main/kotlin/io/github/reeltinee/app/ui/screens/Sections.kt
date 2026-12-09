@@ -105,6 +105,10 @@ fun RecordingsScreen() {
     val returns = LocalReturns.current
     var list by remember { mutableStateOf<List<Recording>?>(null) }
     var message by remember { mutableStateOf<String?>(null) }
+    var canStop by remember { mutableStateOf(false) }
+    LaunchedEffect(client, returns) {
+        if (!canStop) nav.load { client.dvr() }.onSuccess { canStop = it.stop }
+    }
     LaunchedEffect(client, returns) {
         nav.load { client.dvrRecordings() }
             .onSuccess { list = it; message = null }
@@ -135,9 +139,33 @@ fun RecordingsScreen() {
         }
         if (recording.mine == false) confirm = action else action.perform()
     }
+    // Stop keeps what was recorded, so it asks only when the recording is someone else's.
+    fun stopKeep(recording: Recording) {
+        if (removing) return
+        val action = DvrRemoval(recording.owner?.name, "Stop") {
+            if (!removing) {
+                removing = true
+                scope.launch {
+                    try {
+                        nav.load { client.stopRecording(recording.id) }
+                            .onSuccess { got ->
+                                list = list.orEmpty().map { if (it.id == got.id) got else it }
+                                // The list again, as the server has it: who scheduled it and what may be done with it.
+                                nav.load { client.dvrRecordings() }.onSuccess { list = it }
+                            }
+                            .onFailure { message = "Couldn't stop this recording. Try again later." }
+                    } finally {
+                        removing = false
+                    }
+                }
+            }
+        }
+        if (recording.mine == false) confirm = action else action.perform()
+    }
     DvrGrid {
         items(items, key = { it.id }) { r ->
-            val cancel = r.state == "scheduled" || r.state == "recording"
+            val stops = canStop && r.state == "recording"
+            val cancel = r.state == "scheduled" || (r.state == "recording" && !stops)
             val verb = if (cancel) "Cancel" else "Delete"
             val attribution = scheduledBy(r.owner, r.mine)
             val left = r.durationMs?.let { d -> "${Format.minutes((d - (r.positionMs ?: 0)).coerceAtLeast(0))} left" }
@@ -161,6 +189,7 @@ fun RecordingsScreen() {
                     r.channelName?.let { Text(it, color = LocalBrand.current.textMuted) }
                     attribution?.let { Text(it, color = LocalBrand.current.textMuted) }
                 }
+                if (r.canDelete == true && stops) ChoiceButton("Stop") { stopKeep(r) }
                 if (r.canDelete == true) ChoiceButton(verb) { remove(r, verb) }
             }
         }

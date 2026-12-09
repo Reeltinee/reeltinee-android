@@ -48,6 +48,9 @@ class ReeltineeClientTest {
                         else -> MockResponse.Builder().code(204).build()
                     }
                     path == "/api/v1/auth/pair/poll" -> json(200, """{"status":"approved","access_token":"pa","refresh_token":"pr","expires_in":900,"user":{"id":"u","username":"morgan"}}""")
+                    path == "/api/v1/me/preferences" && request.method == "PATCH" ->
+                        json(200, """{"subtitle_language":"","auto_skip_intros":"on","auto_skip_intros_default":true}""")
+                    path == "/api/v1/me/preferences" -> json(200, """{"subtitle_language":"eng","auto_skip_intros":"default","auto_skip_intros_default":true}""")
                     path == "/api/v1/home" -> json(200, """{"rows":[{"id":"on_now","title":"On now","items":[{"ref":"ch1","kind":"channel","title":"One","number":4,"now":{"start":"2026-11-29T00:00:00Z","stop":"2026-11-29T01:00:00-06:00","title":"News"}}]}],"extra":true}""")
                     path == "/api/v1/search" -> json(200, """{"items":[{"ref":"m1","kind":"movie","title":"Blade Runner"},{"ref":"c1","kind":"channel","title":"Blade TV"}],"incomplete":true}""")
                     path == "/api/v1/playback" && request.body?.utf8()?.contains("draining") == true ->
@@ -57,6 +60,10 @@ class ReeltineeClientTest {
                     path == "/api/v1/dvr/recordings" && dvrMissing -> json(404, """{"error":{"code":"not_found","message":"No such route."}}""")
                     path == "/api/v1/recordings" && request.method == "GET" -> json(200, """{"recordings":[{"id":"old1","title":"Old","state":"completed"}]}""")
                     path == "/api/v1/recordings/rec1" || path == "/api/v1/recording-series/s1" -> MockResponse.Builder().code(204).build()
+                    path == "/api/v1/dvr" -> json(200, """{"enabled":true,"can_record":true,"series":true,"visibility":"shared","stop":true}""")
+                    path == "/api/v1/recordings" && request.method == "POST" ->
+                        json(201, """{"recording":{"id":"rec2","title":"Evening","state":"scheduled"},"warnings":[{"code":"overlap","message":"Overlaps Game."}]}""")
+                    path == "/api/v1/recordings/rec1/stop" -> json(200, """{"id":"rec1","title":"News","state":"stopped","item":"cmVj"}""")
                     path == "/api/v1/recording-series" -> json(200, """{"series":[{"id":"s1","title":"News","owner":{"display_name":"Morgan"},"mine":false,"can_delete":true}]}""")
                     path == "/api/v1/items/m3/issue" -> MockResponse.Builder().code(200).build()
                     path == "/api/v1/dvr/recordings" -> json(200, """{"recordings":[{"id":"rec1","channel":"ch1","title":"News","state":"recording","owner":{"display_name":"Morgan"},"mine":false,"shared":true,"can_delete":true}]}""")
@@ -93,6 +100,26 @@ class ReeltineeClientTest {
         assertEquals(7 * 3600L, ch.now!!.stopAt.epochSecond - ch.now!!.startAt.epochSecond)
     }
 
+    @Test fun readsAndSavesTheAutoSkipPreference() = runBlocking {
+        val c = client()
+        val p = c.preferences()
+        assertEquals("default", p.autoSkipIntros)
+        assertEquals(true, p.autoSkipIntrosDefault)
+        assertEquals("on", c.setAutoSkipIntros("on").autoSkipIntros)
+        val patch = synchronized(requests) { requests.last { it.url.encodedPath == "/api/v1/me/preferences" && it.method == "PATCH" } }
+        assertEquals("""{"auto_skip_intros":"on"}""", patch.body?.utf8())
+    }
+
+    @OptIn(kotlinx.serialization.ExperimentalSerializationApi::class)
+    @Test fun anOlderServerHasNoAutoSkip() {
+        val json = kotlinx.serialization.json.Json { ignoreUnknownKeys = true; namingStrategy = kotlinx.serialization.json.JsonNamingStrategy.SnakeCase }
+        val p = json.decodeFromString(Preferences.serializer(), """{"subtitle_language":"eng"}""")
+        assertNull(p.autoSkipIntros)
+        val t = json.decodeFromString(Ticket.serializer(), """{"id":"t","method":"hls","url":"/u","live":false,"segments":[{"type":"intro","start_ms":1,"end_ms":9000}],"auto_skip":["intro"]}""")
+        assertEquals(listOf("intro"), t.autoSkip)
+        assertNull(json.decodeFromString(Ticket.serializer(), """{"id":"t","method":"hls","url":"/u","live":false}""").autoSkip)
+    }
+
     @Test fun readsSharedRecordingsAndTheirPermissions() = runBlocking {
         val recording = client().dvrRecordings().single()
         assertEquals("ch1", recording.channel)
@@ -119,6 +146,23 @@ class ReeltineeClientTest {
         c.deleteRecordingSeries("s1")
         val deletes = synchronized(requests) { requests.filter { it.method == "DELETE" }.map { it.url.encodedPath } }
         assertEquals(listOf("/api/v1/recordings/rec1", "/api/v1/recording-series/s1"), deletes)
+    }
+
+    @Test fun recordsFromTheGuideAndStopsKeepingWhatWasRecorded() = runBlocking {
+        val c = client()
+        val dvr = c.dvr()
+        assertTrue(dvr.enabled && dvr.canRecord && dvr.series && dvr.stop)
+        val res = c.scheduleRecording("ch1", "2026-12-08T20:00:00Z", "new")
+        assertEquals("rec2", res.recording?.id)
+        assertEquals(listOf("Overlaps Game."), res.warnings.map { it.message })
+        val post = synchronized(requests) { requests.single { it.method == "POST" && it.url.encodedPath == "/api/v1/recordings" } }
+        assertEquals("""{"channel":"ch1","start":"2026-12-08T20:00:00Z","series":"new"}""", post.body?.utf8())
+        c.scheduleRecording("ch1", "2026-12-08T21:00:00Z")
+        val one = synchronized(requests) { requests.filter { it.method == "POST" && it.url.encodedPath == "/api/v1/recordings" }.last() }
+        assertEquals("""{"channel":"ch1","start":"2026-12-08T21:00:00Z"}""", one.body?.utf8())
+        val stopped = c.stopRecording("rec1")
+        assertEquals("stopped", stopped.state)
+        assertEquals("cmVj", stopped.item)
     }
 
     @Test fun anIssueReportNeedsA201() = runBlocking {

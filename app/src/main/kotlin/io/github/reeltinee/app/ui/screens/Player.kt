@@ -106,6 +106,8 @@ import io.github.reeltinee.app.api.Recording
 import io.github.reeltinee.app.api.parseTime
 import io.github.reeltinee.app.api.scheduledBy
 import io.github.reeltinee.app.playback.WatchingTimer
+import io.github.reeltinee.app.playback.AutoSkip
+import io.github.reeltinee.app.api.Segment
 import io.github.reeltinee.app.ui.ChoiceButton
 import io.github.reeltinee.app.ui.ChoiceDialog
 import io.github.reeltinee.app.playback.PlayerController
@@ -276,8 +278,58 @@ fun PlayerScreen(play: Play, session: Session) {
     // OK handled here on its way down: its release mustn't press the button focus has moved to.
     var swallowOkUp by remember { mutableStateOf(false) }
 
+    // Auto-skip (ticket auto_skip): the notice's segment while it offers Undo, and what the clock saw.
+    var undoSkip by remember { mutableStateOf<Segment?>(null) }
+    val autoSkip = remember { AutoSkipWatch() }
+    LaunchedEffect(titlePlay) { autoSkip.done.clear(); autoSkip.ticket = null; autoSkip.pending = null; undoSkip = null }
+    LaunchedEffect(undoSkip) { if (undoSkip != null) { delay(AutoSkip.UNDO_MS); undoSkip = null } }
+    // Playing into an intro skips it, with the notice; seeking into one doesn't (AutoSkip.entered).
+    fun autoSkipTick() {
+        val t = controller.ticket
+        if (t == null || tuning || controller.reconnecting || controller.failed) return
+        val at = controller.positionMs
+        // A skip made: the notice once its seek (the server's, on a converted play) has landed, or
+        // none if it landed elsewhere (a new ticket, a failure).
+        // Settled elsewhere (clamped): no notice, and the Skip button offers the intro instead; it
+        // still counts as auto-skipped once.
+        autoSkip.pending?.let { s ->
+            if (controller.seekTarget != null || controller.loading) { autoSkip.hits = 0; autoSkip.misses = 0; return }
+            if (AutoSkip.landed(s.endMs, at, seeking = false, loading = false)) { autoSkip.hits++; autoSkip.misses = 0 } else { autoSkip.misses++; autoSkip.hits = 0 }
+            if (autoSkip.hits >= AutoSkip.LANDED_CHECKS) undoSkip = s
+            if (autoSkip.hits >= AutoSkip.LANDED_CHECKS || autoSkip.misses >= AutoSkip.LANDED_CHECKS) autoSkip.pending = null
+            return
+        }
+        // Nothing until the ticket's first frame shows: a converted play's early position means little.
+        if (controller.loading || !controller.showedPicture) return
+        val same = autoSkip.ticket == t.id
+        // Paused or seeking: only follow the position (a seek lands where it lands, unskipped). A
+        // ticket's first position is taken once it plays, so a play starting at the intro skips it.
+        if (!controller.playing || controller.seekTarget != null) {
+            if (same) autoSkip.prevMs = at
+            return
+        }
+        val s = AutoSkip.entered(t, if (same) autoSkip.prevMs else null, at, autoSkip.done)
+        autoSkip.ticket = t.id
+        autoSkip.prevMs = at
+        if (s == null) return
+        autoSkip.done += s.startMs
+        autoSkip.prevMs = s.endMs
+        // The controller's seek: on a converted play it asks the server (and reloads on a restart),
+        // never a local jump clamped to what the player has loaded.
+        controller.seekTo(s.endMs)
+        autoSkip.pending = s
+        autoSkip.hits = 0
+        autoSkip.misses = 0
+    }
+    // Back to the start of what auto-skip skipped: it plays from there, not skipped again.
+    fun undo() {
+        val s = undoSkip ?: return
+        undoSkip = null
+        controller.seekTo(s.startMs)
+    }
+
     // The clock the overlay draws from, and the overlay hiding itself while it plays.
-    LaunchedEffect(Unit) { while (true) { clock = controller.positionMs; behind = controller.liveBehindMs; delay(250) } }
+    LaunchedEffect(Unit) { while (true) { clock = controller.positionMs; behind = controller.liveBehindMs; autoSkipTick(); delay(250) } }
     LaunchedEffect(overlay, poke, controller.playing, panel, searchingSubtitles) {
         if (overlay && controller.playing && panel == null && !searchingSubtitles) { delay(5000); overlay = false }
     }
@@ -402,7 +454,7 @@ fun PlayerScreen(play: Play, session: Session) {
                             Key.DirectionLeft -> { seek(-10_000); true }
                             Key.DirectionRight -> { seek(30_000); true }
                             Key.DirectionCenter, Key.Enter, Key.NumPadEnter -> {
-                                if (overlay) { controller.togglePause(); show() } else {
+                                if (overlay) { controller.togglePause(); show() } else if (undoSkip != null) undo() else {
                                     val skip = controller.segments.firstOrNull { clock in it.startMs until it.endMs - 1000 }
                                     if (skip != null) controller.seekTo(skip.endMs) else show()
                                 }
@@ -481,7 +533,22 @@ fun PlayerScreen(play: Play, session: Session) {
         // Derived, so the clock's 4 ticks a second recompose this screen only when the segment changes.
         val segment by remember { derivedStateOf { controller.segments.firstOrNull { clock in it.startMs until it.endMs - 1000 } } }
         val skip = segment
-        if (skip != null && !overlay) {
+        val skipped = undoSkip
+        if (skipped != null) {
+            // "Skipped intro" with Undo, in the Skip button's place (above the controls when they show).
+            Row(
+                Modifier.align(Alignment.BottomEnd).padding(start = gutter, end = gutter, top = gutter, bottom = if (overlay) gutter + 120.dp else gutter)
+                    .clip(RoundedCornerShape(14.dp)).background(Color.Black.copy(alpha = 0.8f)).padding(start = 18.dp, end = 6.dp, top = 6.dp, bottom = 6.dp)
+                    .testTag("auto-skip-notice"),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(12.dp),
+            ) {
+                Text(skipped.skippedLabel, style = MaterialTheme.typography.labelLarge, color = Color.White)
+                Box(Modifier.clip(RoundedCornerShape(10.dp)).background(Color.White).tap { recordInput(); undo() }.padding(horizontal = 16.dp, vertical = 8.dp).testTag("auto-skip-undo")) {
+                    Text(if (phone || overlay) "Undo" else "Undo  ·  OK", style = MaterialTheme.typography.labelLarge, color = Color.Black)
+                }
+            }
+        } else if (skip != null && !overlay) {
             Box(Modifier.align(Alignment.BottomEnd).padding(gutter).clip(RoundedCornerShape(14.dp)).background(Color.White).tap { controller.seekTo(skip.endMs) }.padding(horizontal = 22.dp, vertical = 12.dp)) {
                 Text(if (phone) skip.skipLabel else "${skip.skipLabel}  ·  OK", style = MaterialTheme.typography.labelLarge, color = Color.Black)
             }
@@ -822,4 +889,16 @@ private fun PhoneFullScreen(phone: Boolean) {
         bars?.hide(androidx.core.view.WindowInsetsCompat.Type.systemBars())
         onDispose { bars?.show(androidx.core.view.WindowInsetsCompat.Type.systemBars()) }
     }
+}
+
+/** What auto-skip saw: the ticket and position of the clock's last tick, and the segments (by start) skipped this play. */
+private class AutoSkipWatch {
+    var ticket: String? = null
+    var prevMs: Long = 0
+    /** The segment just skipped, whose notice waits for the seek to land. */
+    var pending: Segment? = null
+    /** Checks in a row that found the skip landed, or settled elsewhere. */
+    var hits = 0
+    var misses = 0
+    val done = mutableSetOf<Long>()
 }

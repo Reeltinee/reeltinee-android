@@ -1,5 +1,7 @@
 package io.github.reeltinee.app.api
 
+import io.github.reeltinee.app.playback.AutoSkip
+
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.runBlocking
@@ -218,6 +220,22 @@ class ReeltineeClient(
     suspend fun deleteRecording(id: String) =
         sendUnit("DELETE", "/api/v1/recordings/${q(id)}")
 
+    /** What this member may do with the DVR; off on a server without one. */
+    suspend fun dvr(): DvrInfo = try {
+        send("GET", "/api/v1/dvr")
+    } catch (e: ClientError.Server) {
+        if (e.status != 404) throw e
+        DvrInfo()
+    }
+
+    /** Records a guide program ([start] as the guide gave it), or its series with [series] "all" or "new". */
+    suspend fun scheduleRecording(channel: String, start: String, series: String? = null): ScheduleResult =
+        send("POST", "/api/v1/recordings", enc(ScheduleRequest(channel, start, series)))
+
+    /** Ends a recording under way and keeps what was recorded (when [DvrInfo.stop]). */
+    suspend fun stopRecording(id: String): Recording =
+        send("POST", "/api/v1/recordings/${q(id)}/stop")
+
     suspend fun deleteRecordingSeries(id: String) =
         sendUnit("DELETE", "/api/v1/recording-series/${q(id)}")
 
@@ -231,6 +249,12 @@ class ReeltineeClient(
     suspend fun setHomeRows(rows: List<HomeRowPref>?): Preferences {
         val value = if (rows == null) JsonNull else json.encodeToJsonElement(ListSerializer(HomeRowPref.serializer()), rows)
         return send("PATCH", "/api/v1/me/preferences", json.encodeToString(JsonObject.serializer(), JsonObject(mapOf("home_rows" to value))))
+    }
+
+    /** Saves whether intros skip by themselves: "default" (the server's setting), "on" or "off" (server 1.16.0). */
+    suspend fun setAutoSkipIntros(value: String): Preferences {
+        require(value in AutoSkip.CHOICES) { "not an auto-skip choice: $value" }
+        return send("PATCH", "/api/v1/me/preferences", json.encodeToString(JsonObject.serializer(), JsonObject(mapOf("auto_skip_intros" to JsonPrimitive(value)))))
     }
 
     suspend fun landing(kind: String): LibraryLanding = send("GET", "/api/v1/library/landing?kind=$kind")

@@ -1,6 +1,8 @@
 package io.github.reeltinee.app.ui.screens
 
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -26,6 +28,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
@@ -59,16 +62,22 @@ import androidx.tv.material3.Surface
 import androidx.tv.material3.Text
 import io.github.reeltinee.app.api.Category
 import io.github.reeltinee.app.api.Channel
+import io.github.reeltinee.app.api.ClientError
+import io.github.reeltinee.app.api.DvrInfo
+import io.github.reeltinee.app.api.ProgrammeRecording
 import io.github.reeltinee.app.api.GuidePage
 import io.github.reeltinee.app.api.GuideRow
 import io.github.reeltinee.app.api.Programme
 import io.github.reeltinee.app.ui.Centered
+import io.github.reeltinee.app.ui.ChoiceButton
+import io.github.reeltinee.app.ui.ChoiceDialog
 import io.github.reeltinee.app.ui.Format
 import io.github.reeltinee.app.ui.Gutter
 import io.github.reeltinee.app.ui.LocalPhone
 import io.github.reeltinee.app.ui.Portrait
 import io.github.reeltinee.app.ui.sideRoom
 import io.github.reeltinee.app.ui.tap
+import io.github.reeltinee.app.ui.tapOrHold
 import io.github.reeltinee.app.ui.LiveBadge
 import io.github.reeltinee.app.ui.LocalBrand
 import io.github.reeltinee.app.ui.LocalNav
@@ -115,6 +124,21 @@ fun shiftWindow(from: Instant, target: Instant, forward: Boolean, min: Instant):
 
 private data class Focused(val channel: Channel, val programme: Programme?)
 
+/** A program the Record dialog is open for. */
+private data class RecordChoice(val row: GuideRow, val programme: Programme)
+
+/** Where a program's recording mark is kept while the guide is open: its channel and start. */
+private fun markKey(channel: Channel, p: Programme) = channel.ref + "|" + p.start
+
+/** How the guide's dialog names a recording's state. */
+internal fun recordingLabel(state: String): String = when (state) {
+    "scheduled" -> "Recording scheduled"
+    "recording" -> "Recording now"
+    "series" -> "A series rule will record it"
+    "failed" -> "Recording failed"
+    else -> "Recorded"
+}
+
 /**
  * The full-screen guide, the way a TV's own guide works with a remote: up and down
  * change channel, left and right move through the programs and page the time
@@ -137,12 +161,32 @@ fun GuideScreen() {
     var windowStart by remember { mutableStateOf(floorHalfHour(now)) }
     var focused by remember { mutableStateOf<Focused?>(null) }
     var pending by remember { mutableStateOf<Pair<String, String>?>(null) }
+    var dvr by remember { mutableStateOf(DvrInfo()) }
+    // Recording marks changed here since the guide was loaded (null: removed), by markKey.
+    var marks by remember { mutableStateOf<Map<String, ProgrammeRecording?>>(emptyMap()) }
+    var choice by remember { mutableStateOf<RecordChoice?>(null) }
+    var notice by remember { mutableStateOf<String?>(null) }
+    val scope = rememberCoroutineScope()
     val listState = rememberLazyListState()
     val lifecycle = LocalLifecycleOwner.current.lifecycle
 
     LaunchedEffect(client) {
         nav.load { client.channelCategories() }.onSuccess { categories = it }
     }
+    // What the DVR offers; asked again at each guide refresh until it answers.
+    var dvrLoaded by remember { mutableStateOf(false) }
+    suspend fun loadDvr() {
+        nav.load { client.dvr() }.onSuccess { dvr = it; dvrLoaded = true }
+    }
+    // Requests under way, by markKey: one at a time for each program.
+    var busy by remember { mutableStateOf<Set<String>>(emptySet()) }
+    LaunchedEffect(client) { loadDvr() }
+    fun markOf(row: GuideRow, p: Programme): ProgrammeRecording? {
+        val k = markKey(row.channel, p)
+        return if (marks.containsKey(k)) marks[k] else p.recording
+    }
+    fun mayRecord(row: GuideRow, p: Programme): Boolean =
+        dvr.enabled && dvr.canRecord && row.recordable != false && p.stopAt.isAfter(Instant.now())
     LaunchedEffect(client, category) {
         rows = emptyList()
         message = "Loading the guide…"
@@ -184,11 +228,14 @@ fun GuideScreen() {
                             nav.load { GuidePaging.load(emptyList(), null, rows.size, fetcher(at)) }.onSuccess {
                                 rows = it.rows
                                 next = it.next
+                                // The guide's marks are the server's again.
+                                marks = emptyMap()
                                 loadedAt = at
                                 minStart = floorHalfHour(at).minus(GuidePaging.BACK)
                                 if (windowStart.isBefore(minStart)) windowStart = minStart
                             }
                         }
+                        if (!dvrLoaded) loadDvr()
                         // A failed refresh tries again in a minute.
                         if (fresh.isFailure) delay(60_000)
                     }
@@ -231,6 +278,8 @@ fun GuideScreen() {
                             now = now, minStart = minStart, pending = pending,
                             onPendingDone = { pending = null },
                             onFocus = { p -> focused = Focused(row.channel, p) },
+                            markOf = { p -> markOf(row, p) },
+                            onLongPress = { p -> if (mayRecord(row, p) || markOf(row, p) != null) choice = RecordChoice(row, p) },
                             onShift = { start, focus -> windowStart = start; pending = row.channel.ref to focus },
                             onPlay = { p ->
                                 val clock = Instant.now()
@@ -238,6 +287,8 @@ fun GuideScreen() {
                                     // What the grid shows as live plays live, even a minute after it ended.
                                     p == null || p.onAt(now) || p.onAt(clock) -> nav.open(Route.Player(Play.Live(row.channel, lineup)))
                                     p.replayable(clock) -> nav.open(Route.Player(Play.Catchup(row.channel, p)))
+                                    // A program still to come: record it (or see its recording).
+                                    p.startAt.isAfter(clock) && (mayRecord(row, p) || markOf(row, p) != null) -> choice = RecordChoice(row, p)
                                 }
                             },
                         )
@@ -245,6 +296,92 @@ fun GuideScreen() {
                 }
             }
         }
+    }
+
+    choice?.let { c ->
+        RecordDialog(
+            c = c, now = now, dvr = dvr, mark = markOf(c.row, c.programme), mayRecord = mayRecord(c.row, c.programme),
+            dismiss = { choice = null },
+            watch = { choice = null; nav.open(Route.Player(Play.Live(c.row.channel, lineup))) },
+            act = { work ->
+                choice = null
+                val key = markKey(c.row.channel, c.programme)
+                if (key !in busy) {
+                    busy = busy + key
+                    scope.launch {
+                        try {
+                            nav.load { work() }
+                                .onSuccess { (mark, warning) -> marks = marks + (key to mark); notice = warning }
+                                .onFailure { e -> if (e !is ClientError.SignedOut) notice = e.message ?: "That didn't work. Try again later." }
+                        } finally {
+                            busy = busy - key
+                        }
+                    }
+                }
+            },
+            client = client,
+        )
+    }
+    notice?.let { text ->
+        val ok = remember { FocusRequester() }
+        ChoiceDialog(text, { notice = null }) { ChoiceButton("OK", ok) { notice = null } }
+    }
+}
+
+/**
+ * The Record dialog for a guide program: Watch now for one on now; Record,
+ * Record series and Record new episodes when it isn't recorded yet; and for
+ * one that is, Cancel, Stop (keeping what was recorded, where the server
+ * can) or Stop and delete. [act] runs the chosen call and gets back the
+ * program's new mark and a warning to show, if any.
+ */
+@Composable
+private fun RecordDialog(
+    c: RecordChoice,
+    now: Instant,
+    dvr: DvrInfo,
+    mark: ProgrammeRecording?,
+    mayRecord: Boolean,
+    dismiss: () -> Unit,
+    watch: () -> Unit,
+    act: (suspend () -> Pair<ProgrammeRecording?, String?>) -> Unit,
+    client: io.github.reeltinee.app.api.ReeltineeClient,
+) {
+    val p = c.programme
+    val brand = LocalBrand.current
+    val first = remember { FocusRequester() }
+    var focusGiven = false
+    fun focusOnce(): FocusRequester? = if (focusGiven) null else { focusGiven = true; first }
+    ChoiceDialog(p.title, dismiss) {
+        val line = listOfNotNull(Format.span(p.startAt, p.stopAt), c.row.channel.title, mark?.let { recordingLabel(it.state) })
+        Text(line.joinToString("  ·  "), style = MaterialTheme.typography.bodyMedium, color = brand.textMuted)
+        if (p.onAt(now) || p.onAt(Instant.now())) ChoiceButton("Watch now", focusOnce(), watch)
+        if (mark == null && mayRecord) {
+            fun record(series: String?) = act {
+                val res = client.scheduleRecording(c.row.channel.ref, p.start, series)
+                val r = res.recording
+                val m = if (r != null) ProgrammeRecording(r.id, r.state ?: "scheduled") else ProgrammeRecording(null, "series")
+                m to res.warnings.joinToString("\n") { it.message }.ifEmpty { null }
+            }
+            ChoiceButton("Record", focusOnce()) { record(null) }
+            if (dvr.series) {
+                ChoiceButton("Record series") { record("all") }
+                ChoiceButton("Record new episodes") { record("new") }
+            }
+        }
+        val id = mark?.id
+        if (id != null && mark.state == "scheduled") {
+            ChoiceButton("Cancel recording", focusOnce()) { act { client.deleteRecording(id); null to null } }
+        }
+        if (id != null && mark.state == "recording") {
+            if (dvr.stop) {
+                ChoiceButton("Stop recording", focusOnce()) {
+                    act { val r = client.stopRecording(id); ProgrammeRecording(r.id, r.state ?: "stopped") to null }
+                }
+            }
+            ChoiceButton("Stop and delete", focusOnce()) { act { client.deleteRecording(id); null to null } }
+        }
+        ChoiceButton("Close", focusOnce(), dismiss)
     }
 }
 
@@ -339,6 +476,8 @@ private fun GuideRowView(
     pending: Pair<String, String>?,
     onPendingDone: () -> Unit,
     onFocus: (Programme?) -> Unit,
+    markOf: (Programme) -> ProgrammeRecording?,
+    onLongPress: (Programme) -> Unit,
     onShift: (Instant, String) -> Unit,
     onPlay: (Programme?) -> Unit,
 ) {
@@ -385,8 +524,10 @@ private fun GuideRowView(
                     x = x, width = w, state = state,
                     progress = if (state == CellState.Live) fraction(from, to, now) else null,
                     requester = requester,
+                    mark = markOf(p)?.state,
                     onFocus = { onFocus(p) },
                     onClick = { onPlay(p) },
+                    onLongClick = { onLongPress(p) },
                     onKey = { key ->
                         when (key) {
                             Key.DirectionRight -> {
@@ -439,6 +580,9 @@ private fun Cell(
     onFocus: () -> Unit,
     onClick: () -> Unit,
     onKey: (Key) -> Boolean,
+    /** The program's recording state, for its red dot (a ring for a series rule's). */
+    mark: String? = null,
+    onLongClick: (() -> Unit)? = null,
 ) {
     val brand = LocalBrand.current
     val shape = RoundedCornerShape(8.dp)
@@ -449,9 +593,10 @@ private fun Cell(
     }
     Surface(
         onClick = onClick,
+        onLongClick = onLongClick,
         modifier = Modifier.offset(x = x).width((width - 4.dp).coerceAtLeast(8.dp)).fillMaxHeight()
             .focusRequester(requester)
-            .tap { onFocus(); onClick() }
+            .tapOrHold(onLongClick?.let { l -> { onFocus(); l() } }) { onFocus(); onClick() }
             .onFocusChanged { if (it.isFocused) onFocus() }
             .onPreviewKeyEvent { e -> e.type == KeyEventType.KeyDown && onKey(e.key) },
         shape = ClickableSurfaceDefaults.shape(shape),
@@ -466,7 +611,13 @@ private fun Cell(
                 Box(Modifier.fillMaxHeight().fillMaxWidth(progress).background(brand.live.copy(alpha = 0.16f)))
             }
             Column(Modifier.padding(horizontal = 10.dp, vertical = 6.dp), verticalArrangement = Arrangement.Center) {
-                Text(title, style = MaterialTheme.typography.titleSmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    if (mark != null && mark != "failed") {
+                        val dot = Modifier.padding(end = 6.dp).size(9.dp).semantics { contentDescription = recordingLabel(mark) }
+                        Box(if (mark == "series") dot.border(2.dp, brand.live, CircleShape) else dot.clip(CircleShape).background(brand.live))
+                    }
+                    Text(title, style = MaterialTheme.typography.titleSmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                }
                 if (subtitle != null && width > 90.dp) {
                     Text(
                         if (state == CellState.Replay) "$subtitle  ·  from the start" else subtitle,

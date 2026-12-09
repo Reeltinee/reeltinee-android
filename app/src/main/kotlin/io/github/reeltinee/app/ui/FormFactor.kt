@@ -61,3 +61,12 @@ fun Modifier.tap(onClick: () -> Unit): Modifier = composed {
     val latest by rememberUpdatedState(onClick)
     pointerInput(Unit) { detectTapGestures(onTap = { latest() }) }
 }
+
+/** [tap], and a long press on a touch screen runs [onLongPress] when there is one. */
+fun Modifier.tapOrHold(onLongPress: (() -> Unit)?, onClick: () -> Unit): Modifier = composed {
+    val latest by rememberUpdatedState(onClick)
+    val long by rememberUpdatedState(onLongPress)
+    pointerInput(onLongPress != null) {
+        detectTapGestures(onTap = { latest() }, onLongPress = if (onLongPress == null) null else { _ -> long?.invoke() })
+    }
+}

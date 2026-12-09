@@ -137,4 +137,24 @@ class HomeModelTest {
         assertFalse(HomeModel.isLandscape(500, 500)) // a square channel icon
         assertFalse(HomeModel.isLandscape(0, 0)) // nothing decoded
     }
+
+    /** Owner, 2026-12-08: every because_you_watched row, in the server's order, channels and empty rows dropped. */
+    @Test fun becauseRowsKeepTheServersOrderTitlesAndOrderOfItems() {
+        val h = HomeRows(listOf(
+            HomeRow("favorites", "Favorites", listOf(film("f"))),
+            HomeRow("because_you_watched", "Because you watched Alpha", listOf(film("a"), ch("c"), film("b"))),
+            HomeRow("because_you_watched_2", "", listOf(film("d"))),
+            HomeRow("because_you_watched_3", "Because you watched Gamma", listOf(ch("c2"))),
+            HomeRow("because_you_watchedX", "Not ours", listOf(film("x"))),
+        ))
+        val rows = HomeModel.becauseRows(h)
+        assertEquals(listOf("because_you_watched", "because_you_watched_2"), rows.map { it.id })
+        assertEquals(listOf("Because you watched Alpha", "Because you watched"), rows.map { it.title })
+        assertEquals(listOf("a", "b"), rows[0].items.map { it.ref })
+    }
+
+    @Test fun becauseRowsAreEmptyWhenTheServerSendsNone() {
+        assertTrue(HomeModel.becauseRows(null).isEmpty())
+        assertTrue(HomeModel.becauseRows(home("favorites" to listOf(film("f")))).isEmpty())
+    }
 }

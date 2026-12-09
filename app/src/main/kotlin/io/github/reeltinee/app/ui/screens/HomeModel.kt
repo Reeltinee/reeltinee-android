@@ -13,8 +13,9 @@ import java.time.Instant
  * owner's pick, 2026-12-01): Continue Watching (titles to resume,
  * next episodes, then channels live now), Unfinished series then Start a
  * series, Your channels, Favorites, Top rated you haven't seen, New films and
- * New episodes. Never "Because you watched" (owner, 2026-11-29); nothing else
- * from the server's home goes on Home.
+ * New episodes, then "Because you watched" rows (shown since the owner's
+ * 2026-12-08 pick: last by default, hideable and movable in Settings);
+ * nothing else from the server's home goes on Home.
  */
 object HomeModel {
     /** At most this many LIVE cards in Continue Watching. */
@@ -129,6 +130,24 @@ object HomeModel {
     /** New episodes: new_series; from an older server, recently_added's series. */
     fun newEpisodes(home: HomeRows?): List<LibraryItem> =
         titlesOrNull(home, "new_series") ?: titles(home, "recently_added").filter { it.kind == "series" }
+
+    /** One "Because you watched <Title>" shelf: the server row's id and title, and its titles. */
+    data class BecauseRow(val id: String, val title: String, val items: List<LibraryItem>)
+
+    /**
+     * Because you watched: every row whose id is because_you_watched or because_you_watched_N, in
+     * the server's order, titled as the server titled it ("Because you watched" when empty). The
+     * server already left out what was played; only channels are dropped, and a row with no
+     * titles is skipped.
+     */
+    fun becauseRows(home: HomeRows?): List<BecauseRow> =
+        home?.rows.orEmpty()
+            .filter { it.id == HomeRowOrder.BECAUSE_YOU_WATCHED || it.id.startsWith(HomeRowOrder.BECAUSE_YOU_WATCHED + "_") }
+            .mapNotNull { r ->
+                val items = r.items.filter { !it.isChannel }
+                if (items.isEmpty()) null
+                else BecauseRow(r.id, r.title.ifBlank { HomeRowOrder.label(HomeRowOrder.BECAUSE_YOU_WATCHED) }, items)
+            }
 
     /** How far through p is at now, 0 to 1. */
     fun fraction(p: Programme, now: Instant): Float {

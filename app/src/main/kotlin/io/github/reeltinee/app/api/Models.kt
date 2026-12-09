@@ -60,6 +60,8 @@ data class Programme(
     val catchup: Boolean? = null,
     val image: String? = null,
     val backdrop: String? = null,
+    /** The recording of this airing the member sees, if any (state "series": a rule will record it). */
+    val recording: ProgrammeRecording? = null,
 ) {
     // Parsed once: guide rows read these many times a frame. Delegated, so not serialized.
     val startAt: Instant by lazy(LazyThreadSafetyMode.PUBLICATION) { parseTime(start) ?: Instant.EPOCH }
@@ -199,9 +201,18 @@ data class HomeRows(val rows: List<HomeRow>)
 @Serializable
 data class HomeRowPref(val id: String, val hidden: Boolean = false)
 
-/** GET /api/v1/me/preferences, only what the app uses. [homeRows] is null from a server before 1.11.0. */
+/**
+ * GET /api/v1/me/preferences, only what the app uses. [homeRows] is null from a server before 1.11.0.
+ * [autoSkipIntros] is "default", "on" or "off", null from a server before 1.16.0 (no auto-skip there);
+ * [autoSkipIntrosDefault] is the server's own setting, which "default" follows.
+ */
 @Serializable
-data class Preferences(val homeRows: List<HomeRowPref>? = null, val subtitleLanguage: String = "")
+data class Preferences(
+    val homeRows: List<HomeRowPref>? = null,
+    val subtitleLanguage: String = "",
+    val autoSkipIntros: String? = null,
+    val autoSkipIntrosDefault: Boolean? = null,
+)
 
 @Serializable
 data class LandingGenre(val name: String, val count: Int? = null, val image: String? = null)
@@ -254,6 +265,15 @@ data class Segment(val type: String, val startMs: Long, val endMs: Long) {
             "preview" -> "Skip preview"
             else -> "Skip"
         }
+
+    /** What the notice says after the player skipped this by itself. */
+    val skippedLabel: String
+        get() = when (type) {
+            "intro" -> "Skipped intro"
+            "recap" -> "Skipped recap"
+            "preview" -> "Skipped preview"
+            else -> "Skipped"
+        }
 }
 
 @Serializable
@@ -266,6 +286,12 @@ data class Ticket(
     val durationMs: Long? = null,
     val startMs: Long? = null,
     val segments: List<Segment>? = null,
+    /**
+     * The kinds of [segments] the player skips by itself for this viewer ("intro" with their
+     * auto-skip setting on; never on a series' first episode), when playback enters one, not when
+     * the viewer seeks into it (server 1.16.0; see AutoSkip).
+     */
+    val autoSkip: List<String>? = null,
     val tracks: TicketTracks? = null,
     /** The seek bar's preview thumbnails, when the server has them for this item. */
     val trickplay: Trickplay? = null,
@@ -359,6 +385,30 @@ data class Recording(
     val positionMs: Long? = null,
     val durationMs: Long? = null,
 )
+
+/** A guide program's recording: its id (none for state "series"), state and series rule. */
+@Serializable
+data class ProgrammeRecording(val id: String? = null, val state: String, val series: String? = null)
+
+/** GET /api/v1/dvr: what this member may do with the DVR. */
+@Serializable
+data class DvrInfo(
+    val enabled: Boolean = false,
+    val canRecord: Boolean = false,
+    val series: Boolean = false,
+    /** POST /recordings/{id}/stop is there: stop a recording under way and keep it. */
+    val stop: Boolean = false,
+)
+
+/** POST /api/v1/recordings: one airing, or with [series] ("all" or "new") every airing of it on the channel. */
+@Serializable
+data class ScheduleRequest(val channel: String, val start: String, val series: String? = null)
+
+@Serializable
+data class DvrWarning(val code: String, val message: String)
+
+@Serializable
+data class ScheduleResult(val recording: Recording? = null, val warnings: List<DvrWarning> = emptyList())
 
 @Serializable
 data class RecordingList(val recordings: List<Recording> = emptyList())

@@ -33,6 +33,7 @@ import io.github.reeltinee.app.Session
 import io.github.reeltinee.app.ThemeChoice
 import io.github.reeltinee.app.api.HomeRowPref
 import io.github.reeltinee.app.api.ServerCompat
+import io.github.reeltinee.app.playback.AutoSkip
 import io.github.reeltinee.app.ui.Gutter
 import io.github.reeltinee.app.ui.LocalPhone
 import io.github.reeltinee.app.ui.LocalServices
@@ -55,8 +56,32 @@ fun SettingsScreen(session: Session) {
     // The person's Home rows, in order; null from a server before 1.11.0 (the section stays out).
     var rows by remember { mutableStateOf<List<HomeRowPref>?>(null) }
     var rowsError by remember { mutableStateOf<String?>(null) }
+    // Skip intros automatically: "default", "on" or "off"; null from a server before 1.16.0 (the section stays out).
+    var autoSkip by remember { mutableStateOf<String?>(null) }
+    var autoSkipDefault by remember { mutableStateOf<Boolean?>(null) }
+    var autoSkipError by remember { mutableStateOf<String?>(null) }
     LaunchedEffect(client) {
-        rows = try { client.preferences().homeRows?.let { HomeRowOrder.resolve(it) } } catch (e: CancellationException) { throw e } catch (_: Exception) { null }
+        val prefs = try { client.preferences() } catch (e: CancellationException) { throw e } catch (_: Exception) { null }
+        rows = prefs?.homeRows?.let { HomeRowOrder.resolve(it) }
+        autoSkip = prefs?.autoSkipIntros?.takeIf { it in AutoSkip.CHOICES }
+        autoSkipDefault = prefs?.autoSkipIntrosDefault
+    }
+    // Saves the auto-skip choice and shows it at once; a failed save puts the old one back.
+    fun saveAutoSkip(next: String) {
+        val before = autoSkip ?: return
+        if (next == before) return
+        autoSkip = next
+        autoSkipError = null
+        scope.launch {
+            try {
+                client.setAutoSkipIntros(next).autoSkipIntrosDefault?.let { autoSkipDefault = it }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                autoSkip = before
+                autoSkipError = "Couldn't save. Try again."
+            }
+        }
     }
     // Saves [next] (null: back to the default) and shows it at once; a failed save puts the old list back.
     fun saveRows(next: List<HomeRowPref>?) {
@@ -86,6 +111,20 @@ fun SettingsScreen(session: Session) {
                         trailingContent = { RadioButton(selected = session.theme == t, onClick = null) },
                     )
                 }
+            }
+            autoSkip?.let { current ->
+                item { Header("Skip intros automatically") }
+                item { Text("When an episode's intro starts, skip to its end, with Undo to go back. Off, a Skip intro button shows instead.", style = MaterialTheme.typography.bodySmall, color = brand.textMuted) }
+                AutoSkip.CHOICES.forEach { choice ->
+                    item(key = "auto-skip-$choice") {
+                        ListItem(
+                            selected = current == choice, onClick = { saveAutoSkip(choice) }, colors = colors, modifier = Modifier.tap { saveAutoSkip(choice) },
+                            headlineContent = { Text(AutoSkip.choiceLabel(choice, autoSkipDefault)) },
+                            trailingContent = { RadioButton(selected = current == choice, onClick = null) },
+                        )
+                    }
+                }
+                autoSkipError?.let { item { Text(it, style = MaterialTheme.typography.bodyMedium, color = brand.accentText) } }
             }
             rows?.let { current ->
                 item { Header("Home rows") }

@@ -115,6 +115,10 @@ object Demo {
         private fun answer(method: String, path: String, q: (String) -> String?, sent: String?): Triple<Int, String, ByteArray> {
             if (path.startsWith("/fixture-art/")) return Triple(200, "image/png", art(path))
             val parts = path.split('/').filter { it.isNotEmpty() }
+            if (method == "DELETE" && path.startsWith("/api/v1/recordings/")) return Triple(204, "application/json", ByteArray(0))
+            if (method == "POST" && path.startsWith("/api/v1/recordings/") && path.endsWith("/stop")) {
+                return ok(JSONObject(mapOf("id" to parts[3], "title" to "Recording", "state" to "stopped")))
+            }
             when ("$method $path") {
                 "GET /api/v1/server" -> return ok(JSONObject(mapOf("name" to "Reeltinee", "version" to "v1.0.0", "api_version" to "1", "sign_in" to JSONArray(listOf("pairing")))))
                 "POST /api/v1/auth/pair/start" -> {
@@ -141,6 +145,13 @@ object Demo {
                     JSONObject(mapOf("id" to "r1", "item" to films[4].ref, "title" to "Tidewater Live", "subtitle" to "Saturday night", "channel_name" to stations[0].title, "channel_image" to "/fixture-art/logo/${stations[0].ref}", "state" to "finished", "duration_ms" to 3_600_000, "position_ms" to 900_000)),
                     JSONObject(mapOf("id" to "r2", "item" to films[6].ref, "title" to "The Coastline Hour", "channel_name" to stations[1].title, "channel_image" to "/fixture-art/logo/${stations[1].ref}", "state" to "finished", "duration_ms" to 3_600_000)),
                 )))))
+                // The DVR: everyone records, series allowed, and Stop keeps what was recorded.
+                "GET /api/v1/dvr" -> return ok(JSONObject(mapOf("enabled" to true, "can_record" to true, "series" to true, "visibility" to "shared", "stop" to true)))
+                "POST /api/v1/recordings" -> {
+                    val ask = JSONObject(sent ?: "{}")
+                    val rec = JSONObject(mapOf("id" to "r${System.nanoTime()}", "title" to "Recording", "channel" to ask.optString("channel"), "state" to "scheduled"))
+                    return ok(JSONObject(mapOf("recording" to rec, "warnings" to JSONArray())))
+                }
                 "GET /api/v1/categories" -> return ok(JSONObject(mapOf("categories" to JSONArray(categories.map { JSONObject(mapOf("id" to it.first, "name" to it.second, "source" to JSONObject(mapOf("id" to "s", "name" to "Demo")))) }))))
                 "GET /api/v1/guide" -> {
                     val rows = q("category")?.let { c -> stations.filter { it.category == c } } ?: stations
@@ -171,6 +182,11 @@ object Demo {
                             put("start_offset_ms", (start - 10_000).coerceAtLeast(0))
                             put("start_ms", start)
                             put("duration_ms", (t?.minutes ?: 45) * 60_000L)
+                            // An episode whose intro auto-skips (server 1.16.0): 7 s to 12 s of the 30 s clip.
+                            if (ref == "demo-intro") {
+                                put("segments", JSONArray(listOf(JSONObject(mapOf("type" to "intro", "start_ms" to 7_000, "end_ms" to 12_000)))))
+                                put("auto_skip", JSONArray(listOf("intro")))
+                            }
                         }
                     })
                 }

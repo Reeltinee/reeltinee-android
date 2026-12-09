@@ -124,6 +124,8 @@ class PlayerController(
     private var hadPicture = false
     /** The ticket playing now has shown a picture. */
     private var ticketPicture = false
+    /** The ticket playing now has shown its first frame (auto-skip waits for it). */
+    val showedPicture: Boolean get() = ticketPicture
     /** Where the play was when it stopped, for a new ticket and for Try again. */
     private var resumeAtMs = 0L
     /** New tickets after an older server's bare 404, this play ([recover]). */
@@ -368,6 +370,9 @@ class PlayerController(
     }
 
     private fun now(): Long = android.os.SystemClock.elapsedRealtime()
+
+    /** How far the loaded playlist reaches, in player time; null when the player doesn't know yet. */
+    private fun playlistEndMs(): Long? = player.duration.takeIf { it != C.TIME_UNSET && it > 0 }
 
     /**
      * The server lost the ticket: keep the last picture, say so, and ask for a
@@ -643,7 +648,14 @@ class PlayerController(
                     offsetMs = res.offsetMs
                     val local = (target - res.offsetMs).coerceAtLeast(0)
                     // A paused player stays paused after the seek.
-                    if (res.restarted) setMedia(t, local, play = player.playWhenReady) else player.seekTo(local)
+                    if (res.restarted) setMedia(t, local, play = player.playWhenReady) else {
+                        // The same run: the target may be past what the player's playlist holds yet
+                        // (a jump there would clamp to its end). Keep playing, so the playlist keeps
+                        // reloading, still seeking, until its end passes the target (SeekReach).
+                        val giveUp = now() + SeekReach.WAIT_MS
+                        while (!SeekReach.reached(playlistEndMs(), local) && now() < giveUp) delay(250)
+                        player.seekTo(local)
+                    }
                 } catch (e: Exception) {
                     if (e is kotlinx.coroutines.CancellationException) throw e
                     // The ticket is gone, or the server with it: a new ticket at the target (seekTarget holds it).

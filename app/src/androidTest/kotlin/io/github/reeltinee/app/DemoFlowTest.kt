@@ -100,9 +100,9 @@ class DemoFlowTest {
     }
 
     /**
-     * Home's rows in the owner's order (2026-12-01), labels in American English, Start a series after the unfinished ones, and none of the rows Home leaves out.
+     * Home's rows in the owner's order (2026-12-01; Because you watched last, 2026-12-08), labels in American English, Start a series after the unfinished ones, and none of the rows Home leaves out.
      */
-    @Test fun homeHasTheOwnersSevenRows() {
+    @Test fun homeHasTheOwnersEightRows() {
         launch()
         waitFor("Continue Watching")
         waitFor("Unfinished series")
@@ -110,11 +110,11 @@ class DemoFlowTest {
         // Down moves a row at a time: from the tabs to Continue Watching, Unfinished series, then
         // Your channels and the rows after it, in order.
         press("down", "down")
-        for (row in listOf("Your channels", "Favorites", "Top rated you haven't seen", "New films", "New episodes")) {
+        for (row in listOf("Your channels", "Favorites", "Top rated you haven't seen", "New films", "New episodes", "Because you watched The Long Light")) {
             press("down")
             waitFor(row)
         }
-        for (gone in listOf("Pick up", "On now", "Because you watched", "Up next", "Recently added", "Favourite")) {
+        for (gone in listOf("Pick up", "On now", "Up next", "Recently added", "Favourite")) {
             check(compose.onAllNodes(hasText(gone, substring = true)).fetchSemanticsNodes().isEmpty()) { "$gone is on Home" }
         }
     }
@@ -132,6 +132,26 @@ class DemoFlowTest {
         press("back", "down")
         // Down changes channel while the controls are hidden.
         waitFor("Cinema Classics")
+    }
+
+    @Test fun theGuideRecordsAProgramStillToCome() {
+        launch()
+        waitFor("Continue Watching")
+        press("right", "center")
+        waitFor("All channels")
+        press("down", "down", "down", "down")
+        waitFor("min left")
+        // The next program on that channel; OK opens the Record dialog, on Record.
+        press("right")
+        waitFor("starts in")
+        press("center")
+        waitFor("Record new episodes")
+        press("center")
+        // Recorded: the dialog now offers to cancel it.
+        press("center")
+        waitFor("Cancel recording")
+        waitFor("Recording scheduled")
+        press("back")
     }
 
     @Test fun aFilmOpensAndPlaysFromItsDetail() {
@@ -293,6 +313,25 @@ class DemoFlowTest {
         waitFor("25:0")
     }
 
+    /** Auto-skip: playing into the intro skips it with "Skipped intro"; OK is Undo, and the intro then plays. */
+    @Test fun anIntroAutoSkipsAndOkUndoesIt() {
+        launch {
+            action = Intent.ACTION_VIEW
+            data = android.net.Uri.parse("reeltinee://play?ref=demo-intro&t=0&title=Intro")
+        }
+        // The intro starts 7 s in; the notice shows once the skip has landed.
+        waitFor("Skipped intro", 30_000)
+        // With the controls up (a seek's buffering keeps them a while), OK is theirs: Back hides them.
+        if (runCatching { compose.waitUntilAtLeastOneExists(hasText("Undo  ·  OK"), 1_500) }.isFailure) press("back")
+        waitFor("Undo  ·  OK", 3_000)
+        press("center")
+        // Back at the intro's start: not skipped again, so the Skip intro button offers it instead.
+        waitFor("Skip intro", 10_000)
+        Thread.sleep(2_000)
+        check(compose.onAllNodes(hasText("Skipped intro", substring = true)).fetchSemanticsNodes().isEmpty()) { "the intro skipped again after Undo" }
+        check(compose.onAllNodes(hasText("Skip intro", substring = true)).fetchSemanticsNodes().isNotEmpty()) { "Undo didn't go back into the intro" }
+    }
+
     /** The text of the focused card or control, merged as TalkBack reads it. */
     private fun focusedText(): String {
         compose.waitUntilAtLeastOneExists(isFocused(), 5_000)
@@ -321,8 +360,11 @@ class DemoFlowTest {
         check(compose.onAllNodes(hasText("Settings"), useUnmergedTree = true).fetchSemanticsNodes().isEmpty()) { "Settings is a label, not a gear" }
     }
 
-    /** New episodes is Home's last row (owner's order, 2026-12-01): Down from it goes nowhere. */
-    @Test fun newEpisodesIsTheLastHomeRow() {
+    /**
+     * Because you watched follows New episodes and is Home's last row (owner, 2026-12-08): Down from
+     * New episodes reaches its first poster, and Down from there goes nowhere.
+     */
+    @Test fun becauseYouWatchedIsTheLastHomeRow() {
         launch()
         waitFor("Continue Watching")
         // The live cards (and so Your channels) are in once the now-and-nexts have come.
@@ -333,10 +375,14 @@ class DemoFlowTest {
         val poster = focusedText()
         // New episodes' posters (the demo's first is Marigold Lane), not a card of a row above.
         check(poster.contains("Marigold Lane")) { "Down seven times focused '$poster', not New episodes' first poster" }
+        press("down")
+        waitFor("Because you watched The Long Light")
+        val because = focusedText()
+        // The demo's Because you watched row starts with Saltmarsh.
+        check(because.contains("Saltmarsh")) { "Down from New episodes focused '$because', not Because you watched's first poster" }
         press("down", "down", "down")
         val after = focusedText()
-        check(after == poster) { "Down from New episodes moved focus to '$after': a row follows it" }
-        check(compose.onAllNodes(hasText("New episodes")).fetchSemanticsNodes().isNotEmpty()) { "New episodes scrolled away" }
+        check(after == because) { "Down from Because you watched moved focus to '$after': a row follows it" }
     }
 
     /** No Reeltinee wordmark or mark over the picture, controls up or hidden (owner decision). */

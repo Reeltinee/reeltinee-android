@@ -11,6 +11,7 @@ import org.junit.Test
 class HomeRowOrderTest {
     private val defaultIds = listOf(
         "continue_watching", "unfinished_series", "your_channels", "favorites", "top_rated", "new_films", "new_episodes",
+        "because_you_watched",
     )
 
     private fun ids(rows: List<HomeRowPref>) = rows.map { it.id }
@@ -47,7 +48,7 @@ class HomeRowOrderTest {
         // Rows missing from a short list are placed as the server places them, each shown.
         val short = HomeRowOrder.resolve(listOf(HomeRowPref("new_films"), HomeRowPref("favorites", true)))
         assertEquals(
-            listOf("new_films", "new_episodes", "continue_watching", "unfinished_series", "your_channels", "favorites", "top_rated"),
+            listOf("new_films", "new_episodes", "because_you_watched", "continue_watching", "unfinished_series", "your_channels", "favorites", "top_rated"),
             ids(short),
         )
         assertEquals(listOf("favorites"), short.filter { it.hidden }.map { it.id })
@@ -64,7 +65,7 @@ class HomeRowOrderTest {
     @Test fun moveUpAndDownStopAtTheEnds() {
         val rows = HomeRowOrder.resolve(null)
         assertEquals(rows, HomeRowOrder.move(rows, "continue_watching", -1))
-        assertEquals(rows, HomeRowOrder.move(rows, "new_episodes", 1))
+        assertEquals(rows, HomeRowOrder.move(rows, "because_you_watched", 1))
         assertEquals(rows, HomeRowOrder.move(rows, "nope", 1))
         val down = HomeRowOrder.move(rows, "continue_watching", 1)
         assertEquals(listOf("unfinished_series", "continue_watching", "your_channels"), ids(down).take(3))
@@ -78,5 +79,19 @@ class HomeRowOrderTest {
         assertEquals(ids(rows), ids(hidden))
         assertEquals(listOf("top_rated"), hidden.filter { it.hidden }.map { it.id })
         assertEquals(rows, HomeRowOrder.setHidden(hidden, "top_rated", false))
+    }
+
+    @Test fun becauseYouWatchedIsLastByDefaultAndAnOlderServerStillShowsIt() {
+        assertEquals("because_you_watched", HomeRowOrder.DEFAULT.last())
+        assertEquals("Because you watched", HomeRowOrder.label("because_you_watched"))
+        // A saved list from a server that predates the row: it lands last, shown.
+        val saved = defaultIds.filter { it != "because_you_watched" }.map { HomeRowPref(it) }
+        val out = HomeRowOrder.resolve(saved)
+        assertEquals("because_you_watched", out.last().id)
+        assertEquals(false, out.last().hidden)
+        // Hidden and moved, as any row.
+        val hidden = HomeRowOrder.setHidden(out, "because_you_watched", true)
+        assertEquals(false, "because_you_watched" in HomeRowOrder.visible(hidden))
+        assertEquals("because_you_watched", HomeRowOrder.move(out, "because_you_watched", -1)[out.size - 2].id)
     }
 }

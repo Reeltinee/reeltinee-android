@@ -156,12 +156,13 @@ fun HomeScreen() {
     val topRated = remember(h, shown) { if (on(HomeRowOrder.TOP_RATED)) HomeModel.topRatedUnseen(h) else emptyList() }
     val newFilms = remember(h, shown) { if (on(HomeRowOrder.NEW_FILMS)) HomeModel.newFilms(h) else emptyList() }
     val newEpisodes = remember(h, shown) { if (on(HomeRowOrder.NEW_EPISODES)) HomeModel.newEpisodes(h) else emptyList() }
+    val because = remember(h, shown) { if (on(HomeRowOrder.BECAUSE_YOU_WATCHED)) HomeModel.becauseRows(h) else emptyList() }
     if (shown.isEmpty()) {
         Centered("You've hidden every row on Home. Show them again in Settings.")
         return
     }
     if (cont.isEmpty() && seriesRow.isEmpty() && yours.isEmpty() && favorites.isEmpty() && topRated.isEmpty() &&
-        newFilms.isEmpty() && newEpisodes.isEmpty()
+        newFilms.isEmpty() && newEpisodes.isEmpty() && because.isEmpty()
     ) {
         Centered("Nothing here yet. Your server's films, shows and channels will show up here.")
         return
@@ -263,11 +264,14 @@ fun HomeScreen() {
                     HomeRowOrder.FAVORITES to ("favorites" to favorites), HomeRowOrder.TOP_RATED to ("top_rated" to topRated),
                     HomeRowOrder.NEW_FILMS to ("new_films" to newFilms), HomeRowOrder.NEW_EPISODES to ("new_episodes" to newEpisodes),
                 )
+                // Because you watched may be several shelves; each keeps its own key.
+                val becauseKey = { r: HomeModel.BecauseRow -> "because-${r.id}" }
                 val firstRow = shown.firstNotNullOfOrNull { id ->
                     when (id) {
                         HomeRowOrder.CONTINUE_WATCHING -> "cw".takeIf { cont.isNotEmpty() }
                         HomeRowOrder.UNFINISHED_SERIES -> "unfinished".takeIf { seriesRow.isNotEmpty() }
                         HomeRowOrder.YOUR_CHANNELS -> "yours".takeIf { yours.isNotEmpty() }
+                        HomeRowOrder.BECAUSE_YOU_WATCHED -> because.firstOrNull()?.let(becauseKey)
                         else -> posters[id]?.takeIf { it.second.isNotEmpty() }?.first
                     }
                 }
@@ -298,6 +302,14 @@ fun HomeScreen() {
                         }
                         HomeRowOrder.YOUR_CHANNELS -> row("yours", HomeRowOrder.label(id), yours, { it.key }) { i, c ->
                             ContinueCard(c, details, now, entry("yours", i), onFocus = { focused = c }) { open(nav, c, lineup) }
+                        }
+                        HomeRowOrder.BECAUSE_YOU_WATCHED -> {
+                            for (b in because) {
+                                val key = becauseKey(b)
+                                row(key, b.title, b.items, { "p-${it.ref}" }) { i, item ->
+                                    PosterCard(item, onClick = { nav.open(Route.Detail(item.ref)) }, onFocus = { focused = item }, modifier = entry(key, i))
+                                }
+                            }
                         }
                         else -> posters[id]?.let { (key, items) ->
                             row(key, HomeRowOrder.label(id), items, { "p-${it.ref}" }) { i, item ->

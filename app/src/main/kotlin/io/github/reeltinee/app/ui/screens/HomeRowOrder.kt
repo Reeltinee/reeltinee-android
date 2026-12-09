@@ -16,10 +16,12 @@ object HomeRowOrder {
     const val TOP_RATED = "top_rated"
     const val NEW_FILMS = "new_films"
     const val NEW_EPISODES = "new_episodes"
+    const val BECAUSE_YOU_WATCHED = "because_you_watched"
 
     /** Every row Home has, in the order it shows them when the person chose nothing. */
     val DEFAULT: List<String> = listOf(
         CONTINUE_WATCHING, UNFINISHED_SERIES, YOUR_CHANNELS, FAVORITES, TOP_RATED, NEW_FILMS, NEW_EPISODES,
+        BECAUSE_YOU_WATCHED,
     )
 
     /** A row's name, as Home's heading and Settings show it. */
@@ -30,6 +32,7 @@ object HomeRowOrder {
         FAVORITES -> "Favorites"
         TOP_RATED -> "Top rated you haven't seen"
         NEW_FILMS -> "New films"
+        BECAUSE_YOU_WATCHED -> "Because you watched"
         else -> "New episodes"
     }
 
