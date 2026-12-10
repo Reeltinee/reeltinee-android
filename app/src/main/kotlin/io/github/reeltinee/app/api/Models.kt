@@ -169,6 +169,12 @@ data class LibraryItem(
     val mine: Boolean? = null,
     /** Set only on a Ready for you item: which notice it is and why it's there. */
     val ready: ReadyNote? = null,
+    /**
+     * A title the server's library streams rather than holds (a STRM file, such as the
+     * Discover catalog's films and shows): the poster says STREAM, and it takes a few
+     * seconds longer to start.
+     */
+    val streams: Boolean? = null,
 ) {
     val watched: Float?
         get() {
@@ -198,6 +204,8 @@ data class ItemDetail(
     val directors: List<String>? = null,
     val cast: List<String>? = null,
     val runtimeSeconds: Long? = null,
+    /** As [LibraryItem.streams]: the detail says it may take a few seconds to start. */
+    val streams: Boolean? = null,
     val resumeSeconds: Long? = null,
     val played: Boolean? = null,
     val favorite: Boolean? = null,
@@ -280,7 +288,15 @@ data class Preferences(
 data class LandingGenre(val name: String, val count: Int? = null, val image: String? = null)
 
 @Serializable
-data class LibraryLanding(val genres: List<LandingGenre>? = null, val favoritesCount: Int? = null)
+data class LibraryLanding(
+    val genres: List<LandingGenre>? = null,
+    val favoritesCount: Int? = null,
+    /**
+     * The Library's Stream now shelves (server 1.9.0): Top rated to stream, one per
+     * Discover source, then by genre; absent when the viewer sees nothing streamed.
+     */
+    val streamNow: List<HomeRow>? = null,
+)
 
 @Serializable
 data class NextEpisode(val item: LibraryItem? = null)

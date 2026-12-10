@@ -43,6 +43,7 @@ import androidx.tv.material3.MaterialTheme
 import androidx.tv.material3.Text
 import io.github.reeltinee.app.api.Channel
 import io.github.reeltinee.app.api.LibraryItem
+import io.github.reeltinee.app.api.LibraryLanding
 import io.github.reeltinee.app.ui.Backdrop
 import io.github.reeltinee.app.ui.Centered
 import io.github.reeltinee.app.ui.Format
@@ -203,7 +204,18 @@ fun fraction(a: Instant, b: Instant, now: Instant): Float {
     return ((now.toEpochMilli() - a.toEpochMilli()) / total).coerceIn(0f, 1f)
 }
 
-/** Films or series as Google TV shows a catalog: recently added, top rated, then a shelf per genre. */
+/**
+ * The landing's Stream now shelves (Top rated to stream, one per Discover source, then
+ * by genre) as Library rows, empty ones left out. Each title's poster says STREAM.
+ */
+fun streamRows(landing: LibraryLanding?): List<BrowseRow> =
+    landing?.streamNow.orEmpty().filter { it.items.isNotEmpty() }
+        .map { BrowseRow("stream-${it.id}", it.title, it.items, RowStyle.Posters) }
+
+/**
+ * Films or series as Google TV shows a catalog: recently added, top rated, what streams
+ * (the web's and iOS's Stream now shelves), then a shelf per genre.
+ */
 @Composable
 fun LibraryScreen(path: String, key: String) {
     val nav = LocalNav.current
@@ -217,7 +229,10 @@ fun LibraryScreen(path: String, key: String) {
             .onFailure { empty = it.message ?: "Couldn't reach your server." }
         nav.load { client.titles(path, "rating") }.onSuccess { if (it.items.isNotEmpty()) out += BrowseRow("rating", "Top rated", it.items, RowStyle.Posters) }
         rows = out.toList()
-        val genres = nav.load { client.landing(kind) }.getOrNull()?.genres.orEmpty().sortedByDescending { it.count ?: 0 }.take(8)
+        val landing = nav.load { client.landing(kind) }.getOrNull()
+        out += streamRows(landing)
+        rows = out.toList()
+        val genres = landing?.genres.orEmpty().sortedByDescending { it.count ?: 0 }.take(8)
         for (g in genres) {
             nav.load { client.titles(path, "rating", genre = g.name) }.onSuccess {
                 if (it.items.isNotEmpty()) { out += BrowseRow("g-${g.name}", g.name, it.items, RowStyle.Posters); rows = out.toList() }

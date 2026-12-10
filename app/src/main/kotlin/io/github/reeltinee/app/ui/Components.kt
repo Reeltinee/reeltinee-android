@@ -134,6 +134,7 @@ fun PosterCard(
                 modifier = Modifier.align(Alignment.Center).padding(12.dp), maxLines = 3,
             )
             RemoteImage(item.image, Modifier.fillMaxSize())
+            if (item.streams == true) LiveBadge("STREAM", Modifier.align(Alignment.TopStart).padding(6.dp), live = false)
             scheduledBy(item.owner, item.mine)?.let {
                 Text(
                     it, color = brand.text, style = MaterialTheme.typography.bodySmall,

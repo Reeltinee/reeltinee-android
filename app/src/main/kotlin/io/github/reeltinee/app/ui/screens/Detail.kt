@@ -121,6 +121,9 @@ fun DetailScreen(ref: String) {
                         Text(it, style = MaterialTheme.typography.bodyMedium, color = brand.textMuted)
                     }
                     Text(meta, style = MaterialTheme.typography.titleSmall, color = brand.textMuted)
+                    if (d.streams == true) {
+                        Text(STREAMS_LINE, style = MaterialTheme.typography.bodyMedium, color = brand.textMuted)
+                    }
                     Spacer(Modifier.height(14.dp))
                     d.overview?.let { Text(it, style = MaterialTheme.typography.bodyLarge, color = brand.text, maxLines = 4, overflow = TextOverflow.Ellipsis) }
                     val people = listOfNotNull(
@@ -257,3 +260,5 @@ private fun SeasonChip(label: String, selected: Boolean, onClick: () -> Unit) {
     ) { Text(label, style = MaterialTheme.typography.labelLarge) }
 }
 
+/** What a streamed title's detail says under its facts, as the web and iOS apps say it. */
+const val STREAMS_LINE = "Streams, may take a few seconds to start"
