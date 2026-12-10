@@ -69,6 +69,7 @@ import io.github.reeltinee.app.Phase
 import io.github.reeltinee.app.Session
 import io.github.reeltinee.app.api.Channel
 import io.github.reeltinee.app.api.ClientError
+import androidx.compose.ui.input.pointer.pointerInput
 import io.github.reeltinee.app.api.Programme
 import io.github.reeltinee.app.ui.screens.DetailScreen
 import io.github.reeltinee.app.ui.screens.GuideCategoriesScreen
@@ -283,8 +284,11 @@ private fun SignedIn(session: Session) {
                 val focusManager = LocalFocusManager.current
                 // A phone's detail page keeps clear of the status and navigation bars; the player takes the whole screen.
                 val insets = if (phone && (top is Route.Detail || top is Route.GuideCategories)) Modifier.background(LocalBrand.current.background).systemBarsPadding() else Modifier
+                // It takes every touch too: the tabs under it are only transparent, so a tap on an empty
+                // part of the screen on top would otherwise reach a hidden card or the bottom bar.
                 Box(
-                    Modifier.fillMaxSize().then(insets).focusProperties { onExit = { cancelFocusChange() } }.focusRequester(screenFocus)
+                    Modifier.fillMaxSize().then(insets).pointerInput(Unit) { awaitPointerEventScope { while (true) awaitPointerEvent() } }
+                        .focusProperties { onExit = { cancelFocusChange() } }.focusRequester(screenFocus)
                         .onFocusChanged { if (it.isFocused) runCatching { focusManager.moveFocus(FocusDirection.Enter) } }
                         .focusable(),
                 ) {

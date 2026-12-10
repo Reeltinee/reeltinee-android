@@ -61,6 +61,8 @@ import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.tv.material3.Button
 import androidx.tv.material3.ButtonDefaults
 import androidx.tv.material3.MaterialTheme
@@ -80,6 +82,7 @@ import io.github.reeltinee.app.ui.LocalBrand
 import io.github.reeltinee.app.ui.LocalServices
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
@@ -124,7 +127,9 @@ private fun BrandHeader(title: String, body: String) {
 fun ServerScreen(session: Session) {
     val brand = LocalBrand.current
     val scope = rememberCoroutineScope()
-    var address by remember { mutableStateOf(session.server.removePrefix("https://")) }
+    // A connect link fills the field in (again, if another link comes while the screen is open).
+    val offered = session.offeredServer?.removePrefix("https://")
+    var address by remember(offered) { mutableStateOf(offered ?: session.server.removePrefix("https://")) }
     var error by remember { mutableStateOf<String?>(null) }
     var busy by remember { mutableStateOf(false) }
     var fieldFocused by remember { mutableStateOf(false) }
@@ -192,7 +197,8 @@ fun ServerScreen(session: Session) {
             )
             Spacer(Modifier.height(10.dp))
             Text(
-                error ?: if (LocalPhone.current) "As it appears in your browser, like tv.example.com." else "Select the box to type with the remote or your voice.",
+                error ?: if (offered != null && address == offered) "Filled in from your link. Check it's the address you were given, then Continue."
+                else if (LocalPhone.current) "As it appears in your browser, like tv.example.com." else "Select the box to type with the remote or your voice.",
                 style = MaterialTheme.typography.bodyMedium,
                 color = if (error != null) brand.accentText else brand.textMuted,
             )
@@ -235,6 +241,7 @@ class PairingState {
 fun rememberPairing(session: Session, onApproved: suspend (Pairing, Me) -> Unit): PairingState {
     val state = remember { PairingState() }
     val phone = LocalPhone.current
+    val lifecycle = LocalLifecycleOwner.current.lifecycle
     LaunchedEffect(state.attempt) {
         state.error = null
         state.pair = null
@@ -280,6 +287,10 @@ fun rememberPairing(session: Session, onApproved: suspend (Pairing, Me) -> Unit)
         // The code lapsed: a fresh one, as a TV app does. After a refusal, a pause first, so a
         // server that keeps refusing isn't asked for codes as fast as the network goes.
         if (refused) delay(PAIR_RETRY_MS)
+        // A code is asked for only while the screen can be seen. The one showing is still
+        // polled in the background (a phone approving in its browser), but one that lapses
+        // there isn't replaced, code after code, until the app comes back.
+        lifecycle.currentStateFlow.first { it.isAtLeast(Lifecycle.State.STARTED) }
         state.attempt++
     }
     return state
@@ -290,7 +301,7 @@ fun rememberPairing(session: Session, onApproved: suspend (Pairing, Me) -> Unit)
 internal fun PairCode(session: Session, p: PairStart, size: androidx.compose.ui.unit.Dp) {
     val phone = LocalPhone.current
     val link = "${session.server}/pair"
-    val qrUrl = if (phone) "$link?code=${p.code}" else pairLinkUrl(session.server, p.code)
+    val qrUrl = if (phone) "$link?code=${java.net.URLEncoder.encode(p.code, "UTF-8")}" else pairLinkUrl(session.server, p.code)
     val qr = remember(qrUrl) { qr(qrUrl, 512) }
     Box(Modifier.size(size).clip(RoundedCornerShape(16.dp)).background(Color.White).padding(14.dp)) {
         Image(qr.asImageBitmap(), contentDescription = "Sign-in code to scan", filterQuality = FilterQuality.None, modifier = Modifier.fillMaxSize())
@@ -312,7 +323,7 @@ fun PairScreen(session: Session) {
     // Reeltinee there (or signing in), and the app signs in by itself once it's approved.
     fun approveHere() {
         val p = pair ?: return
-        runCatching { context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse("$link?code=${p.code}"))) }
+        runCatching { context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse("$link?code=${java.net.URLEncoder.encode(p.code, "UTF-8")}"))) }
     }
     SplitScreen(
         left = {

@@ -175,4 +175,27 @@ class HomeModelTest {
         assertEquals("Film", HomeModel.readyName(LibraryItem(ref = "m", kind = "movie", title = "Film")))
         assertEquals("Pilot", HomeModel.readyName(LibraryItem(ref = "e", kind = "episode", title = "Pilot", seriesTitle = " ")))
     }
+
+    @Test fun aFailedNowNextKeepsTheCardItHad() {
+        val held = mapOf(nn("a"), nn("b"))
+        val fresh = mapOf(nn("a", on = false))
+        val merged = HomeModel.mergeNowNext(listOf("a", "b", "c"), held, fresh)
+        assertEquals(listOf("a", "b"), merged.keys.toList())
+        assertEquals(fresh["a"], merged["a"])
+        assertEquals(held["b"], merged["b"])
+        // A ref no longer shown is dropped.
+        assertEquals(listOf("b"), HomeModel.mergeNowNext(listOf("b"), held, emptyMap()).keys.toList())
+    }
+
+    @Test fun aFailureOrAStaleEndAsksAgainInAMinute() {
+        // Nothing answered: a minute, not 10.
+        assertEquals(HomeModel.RETRY_MS, HomeModel.refreshInMs(emptyList(), now, failed = true))
+        // The server's program ended 42 min ago (its guide is behind): a minute, not every 5 s.
+        assertEquals(HomeModel.RETRY_MS, HomeModel.refreshInMs(listOf(nn("a", on = false).second), now))
+        // One that ends in 8 min still sets the time; one that just ended is asked about at once (5 s floor).
+        val soon = NowNext(Channel(ref = "s", title = "s"), now = Programme("2026-11-29T17:30:00Z", "2026-11-29T17:50:00Z", "Soon"))
+        assertEquals(8 * 60_000L + 1000, HomeModel.refreshInMs(listOf(soon), now))
+        val justEnded = NowNext(Channel(ref = "x", title = "x"), now = Programme("2026-11-29T17:00:00Z", "2026-11-29T17:41:58Z", "Ended"))
+        assertEquals(5_000L, HomeModel.refreshInMs(listOf(justEnded), now))
+    }
 }

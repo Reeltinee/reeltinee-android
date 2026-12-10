@@ -32,6 +32,8 @@
                 <data android:scheme="https" android:host="reeltinee.app" />
                 <data android:path="/pair" />
                 <data android:path="/pair/" />
+                <data android:path="/connect" />
+                <data android:path="/connect/" />
             </intent-filter>
         </activity>
         <provider

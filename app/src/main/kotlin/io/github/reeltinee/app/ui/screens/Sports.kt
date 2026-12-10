@@ -260,7 +260,7 @@ private fun TvSports(st: SportsState, v: SportsView) {
                         )
                     }
                 }
-                items(live.chunked(2), key = { pair -> "live-" + pair.joinToString("|") { it.id } }) { pair ->
+                items(live.distinctBy { it.id }.chunked(2), key = { pair -> "live-" + pair.joinToString("|") { it.id } }) { pair ->
                     Row(horizontalArrangement = Arrangement.spacedBy(16.dp)) {
                         for (g in pair) {
                             TvGameCard(
@@ -284,7 +284,7 @@ private fun TvSports(st: SportsState, v: SportsView) {
                             horizontalArrangement = Arrangement.spacedBy(14.dp),
                             contentPadding = PaddingValues(vertical = 4.dp),
                         ) {
-                            items(later, key = { it.id }) { g ->
+                            items(later.distinctBy { it.id }, key = { it.id }) { g ->
                                 LaterCard(
                                     g, SportsModel.laterLabel(g.startAt, Instant.now(), zone, h24),
                                     Modifier.width(220.dp),
@@ -755,7 +755,7 @@ private fun PhoneSports(st: SportsState, v: SportsView) {
                 )
             }
         }
-        items(live.chunked(columns), key = { row -> "live-" + row.joinToString("|") { it.id } }) { row ->
+        items(live.distinctBy { it.id }.chunked(columns), key = { row -> "live-" + row.joinToString("|") { it.id } }) { row ->
             Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                 for (g in row) {
                     Box(
@@ -768,7 +768,7 @@ private fun PhoneSports(st: SportsState, v: SportsView) {
         }
         if (later.isNotEmpty()) {
             item(key = "later-heading") { Text("Later today", style = MaterialTheme.typography.headlineSmall, color = brand.text) }
-            items(later.chunked(columns), key = { row -> "later-" + row.joinToString("|") { it.id } }) { row ->
+            items(later.distinctBy { it.id }.chunked(columns), key = { row -> "later-" + row.joinToString("|") { it.id } }) { row ->
                 Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                     for (g in row) {
                         Box(Modifier.weight(1f).clip(RoundedCornerShape(12.dp)).background(brand.surface).tap { sheet = g.id }) {

@@ -170,7 +170,7 @@ class Session(private val context: Context, demo: Demo.Mode?) {
     private suspend fun refreshCurrent() {
         val key = store.currentKey ?: return
         val asking = client
-        val me = runCatching { asking.me() }.getOrNull() ?: return
+        val me = (try { asking.me() } catch (e: CancellationException) { throw e } catch (_: Exception) { null }) ?: return
         if (asking === client) {
             store.update(key, me)
             sync()
@@ -195,6 +195,8 @@ class Session(private val context: Context, demo: Demo.Mode?) {
         val candidate = ReeltineeClient.forAddress(normalized, TokenStore.Memory(), baseHttp, allowAssets = demoMode != null)
         try {
             ServerCompat.message(candidate.compatibility())?.let { return Choice.Refused(it) }
+        } catch (e: CancellationException) {
+            throw e
         } catch (_: Exception) {
             return Choice.Refused("Couldn't reach $normalized. Check the address and your connection, then try again.", unreachable = true)
         }
@@ -202,6 +204,7 @@ class Session(private val context: Context, demo: Demo.Mode?) {
         signOutEveryone()
         WatchNext.clear(context)
         prefs.edit().putString("server", normalized).apply()
+        offeredServer = null
         unsupported = null
         picker = null
         step = null
@@ -214,8 +217,20 @@ class Session(private val context: Context, demo: Demo.Mode?) {
     suspend fun checkServer() {
         if (phase == Phase.NoServer) return
         val asked = server
-        val verdict = runCatching { client.compatibility() }.getOrNull() ?: return
+        val verdict = (try { client.compatibility() } catch (e: CancellationException) { throw e } catch (_: Exception) { null }) ?: return
         if (asked == server) unsupported = ServerCompat.message(verdict)
+    }
+
+    /**
+     * A server address from a reeltinee.app/connect link, shown filled in on the server screen
+     * for the viewer to confirm. Only before a server is chosen: a link never moves a set-up app
+     * to another server.
+     */
+    var offeredServer by mutableStateOf<String?>(null)
+        private set
+
+    fun offerServer(origin: String) {
+        if (phase == Phase.NoServer) offeredServer = origin
     }
 
     /** A TV sign-in to approve, from a TV's QR code scanned with this phone (reeltinee.app/pair). */

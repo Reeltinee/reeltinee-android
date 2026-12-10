@@ -384,6 +384,8 @@ class PlayerController(
                     doubtful = false
                 } catch (e: Exception) {
                     if (e is kotlinx.coroutines.CancellationException) throw e
+                    // The sign-in ended: the app signs out, as after any other call.
+                    if (e is ClientError.SignedOut) { onError(e); return@launch }
                     when (val v = Recovery.of(e)) {
                         // A 5xx or a lost connection twice running: the server is gone, not blinking.
                         Recovery.Verdict.Maybe -> if (doubtful) { reconnect(); return@launch } else doubtful = true
@@ -783,7 +785,12 @@ class PlayerController(
      */
     fun park() {
         if (released || parked) return
-        val next = source ?: return
+        val next = source ?: run {
+            // Nothing asked for yet: still parked, so a play asked for in the background waits for the app.
+            parked = true
+            parkedAtMs = null
+            return
+        }
         val t = ticket
         val wasTitle = reportsPosition && !live
         val at = positionMs

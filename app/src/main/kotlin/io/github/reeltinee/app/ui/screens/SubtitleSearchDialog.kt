@@ -121,7 +121,7 @@ internal fun SubtitleSearchDialog(
         if (status.isNotEmpty()) Text(status, color = brand.text, style = MaterialTheme.typography.bodyMedium)
         results?.takeIf { it.isNotEmpty() }?.let { list ->
             LazyColumn(Modifier.fillMaxWidth().heightIn(max = 260.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                items(list, key = { it.id }) { r ->
+                items(list.distinctBy { it.id }, key = { it.id }) { r ->
                     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(12.dp), verticalAlignment = Alignment.CenterVertically) {
                         Column(Modifier.weight(1f)) {
                             Text(r.name, color = brand.text, maxLines = 2, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.bodyLarge)

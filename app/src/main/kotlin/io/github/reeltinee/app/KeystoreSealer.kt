@@ -25,11 +25,18 @@ object KeystoreSealer : Sealer {
     }.getOrNull()
 
     @Synchronized
-    override fun seal(plain: String): String {
+    override fun seal(plain: String): String? {
         val sealed = runCatching { encrypt(plain) }.getOrElse {
             // A key the Keystore no longer opens (a restore, a reset): a fresh one.
-            KeyStore.getInstance("AndroidKeyStore").apply { load(null) }.deleteEntry(ALIAS)
-            encrypt(plain)
+            runCatching {
+                KeyStore.getInstance("AndroidKeyStore").apply { load(null) }.deleteEntry(ALIAS)
+                encrypt(plain)
+            }.getOrNull()
+        }
+        if (sealed == null) {
+            // The Keystore failed twice (a flaky TEE): no crash, and no old token left to read back.
+            // This run stays signed in; the next start asks to sign in again.
+            return null
         }
         return Base64.encodeToString(sealed, Base64.NO_WRAP)
     }

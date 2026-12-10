@@ -10,7 +10,7 @@ phone, for touch).
 
 *Every day's a matinee.*
 
-> **Early build (0.11.0).** It has been tested on the Google TV and phone
+> **Early build (0.12.0).** It has been tested on the Google TV and phone
 > emulators and against a real Reeltinee server, but not yet on real TV hardware: a box's own
 > decoders, HDR, Dolby Vision, surround sound and performance are untested.
 > There is no store listing yet: install the signed APK from
@@ -20,17 +20,24 @@ phone, for touch).
 ## What it does
 
 - **Home** in Google TV's own style: tabs across the top, the focused title's
-  art and story filling the screen, rows of cards beneath (Continue watching,
-  On now, Recently added, and whatever else your server offers).
+  art and story filling the screen, rows of cards beneath: Continue Watching
+  (titles to resume, next episodes, then up to three channels live now),
+  Unfinished series (then series to start), Your channels (favorites first, then
+  the ones you watch), Favorites, Top rated you haven't seen, New films, New
+  episodes and Because you watched. Settings → Home rows reorders or hides them
+  (server 1.11.0 or newer); the server keeps the order for your account.
 - **Ready for you**, under Continue Watching, shows what you waited for: a title
   you asked for is in the library, your recording finished, or a series you
   favorited has a new episode. The Home tab shows how many are new. Dismiss a
   card with its close button on a phone, or by holding OK on the remote.
-  Choose the order of Home's rows, or hide any of them, in Settings.
 - **Live TV**: a full-screen guide made for the D-pad. Up and down change
   channel, left and right move through programs and through time, and
   channel categories sit in a row of chips. A program on now plays live; a
-  past one in the channel's archive plays from its start.
+  past one in the channel's archive plays from its start, and Start over
+  takes a program on now back to its beginning.
+- **Recordings** (with a server that records): Record a program or the whole
+  series from the guide; Recordings and Series Rules sit beside the guide, and a
+  finished recording plays like any title.
 - **Sports** (with a server that has the sports view, 1.17.0 or newer): the
   games on your own channels, live now and later today, filtered by sport or
   by the teams you follow. Each game shows its score and clock when your
@@ -38,7 +45,8 @@ phone, for touch).
   game's quick stats and channels sit beside the grid, and Select plays one.
   **Hide scores** keeps every score and result out of sight on every device
   (hold a game to reveal just that one), and Home gains a **Games on now** row.
-- **Films and shows**: rows by recently added, top rated and genre; detail
+- **Films and shows**: rows by recently added, top rated, Stream now (titles a
+  library streams, marked STREAM) and genre; detail
   pages with Resume, My list and Mark watched; seasons and episodes; More like
   this; search with the TV's keyboard or voice.
 - **Player**: AndroidX Media3 (ExoPlayer) with HLS. With the controls hidden,
@@ -83,6 +91,11 @@ To sign a Google TV or Apple TV in, scan the QR code on its sign-in screen with
 the phone's camera: with the app installed (and signed in to the same server),
 it opens and asks you to approve that TV. Check that the code it shows matches
 the TV's. Without the app, the link opens your server's Pair page in the browser.
+
+A member portal's **Open in the app** link (`https://reeltinee.app/connect#s=<server>`)
+fills in the server address on the first screen: check it and choose Continue. The
+link carries only the server's address (never a path or a password), and once a
+server is chosen the app ignores it.
 
 ## Installing
 

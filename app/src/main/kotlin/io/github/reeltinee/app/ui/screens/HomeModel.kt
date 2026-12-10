@@ -168,13 +168,28 @@ object HomeModel {
         return ((now.toEpochMilli() - p.startAt.toEpochMilli()) / total).coerceIn(0f, 1f)
     }
 
-    /** When to ask the now-and-nexts again: just after the first program on now ends, within 5 s and 10 min. */
-    fun refreshInMs(nn: Collection<NowNext>, now: Instant): Long {
-        var wait = 10 * 60_000L
+    /** How soon to ask again after a failed now-and-next, or about a program the server says ended a while ago. */
+    const val RETRY_MS = 60_000L
+
+    /**
+     * When to ask the now-and-nexts again: just after the first program on now ends, within 5 s
+     * and 10 min. An end more than 10 s past (the server's guide is behind) and a channel that
+     * failed ([failed]) are asked about again in [RETRY_MS], not every 5 s or only in 10 min.
+     */
+    fun refreshInMs(nn: Collection<NowNext>, now: Instant, failed: Boolean = false): Long {
+        var wait = if (failed) RETRY_MS else 10 * 60_000L
         for (d in nn) {
             val ends = d.now?.stopAt ?: d.next?.startAt ?: continue
-            wait = minOf(wait, ends.toEpochMilli() - now.toEpochMilli() + 1000)
+            val until = ends.toEpochMilli() - now.toEpochMilli()
+            wait = minOf(wait, if (until < -10_000) RETRY_MS else until + 1000)
         }
         return wait.coerceIn(5_000L, 10 * 60_000L)
     }
+
+    /**
+     * The now-and-nexts for refs after a round of asking: each fresh answer, else the one held
+     * before (a failed request keeps the card rather than emptying the row until the next round).
+     */
+    fun mergeNowNext(refs: List<String>, held: Map<String, NowNext>, fresh: Map<String, NowNext>): Map<String, NowNext> =
+        refs.mapNotNull { r -> (fresh[r] ?: held[r])?.let { r to it } }.toMap()
 }

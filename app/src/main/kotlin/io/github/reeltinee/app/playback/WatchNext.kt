@@ -124,6 +124,18 @@ object WatchNext {
     private val lock = Mutex()
     private const val TAG = "ReeltineeWatchNext"
     private const val MAX_POSTER_BYTES = 10L shl 20
+    /** Posters kept: the row holds far fewer, so older ones (titles finished or gone) go. */
+    internal const val MAX_POSTERS = 48
+
+    /** Deletes all but the [MAX_POSTERS] newest posters in [dir] (never [keep]), and any half-written one. */
+    internal fun prunePosters(dir: File, keep: File) {
+        val files = dir.listFiles().orEmpty()
+        files.filter { it.name.endsWith(".part") }.forEach { it.delete() }
+        files.filter { it.name.endsWith(".img") && it != keep }
+            .sortedByDescending { it.lastModified() }
+            .drop(MAX_POSTERS - 1)
+            .forEach { it.delete() }
+    }
 
     /** The row's entry this app made for [ref], if any (an app sees only its own). */
     @SuppressLint("RestrictedApi")
@@ -154,8 +166,15 @@ object WatchNext {
                     if (src.request(MAX_POSTER_BYTES + 1)) return null
                     src.buffer.readByteArray()
                 }
-                file.writeBytes(bytes)
+                // Whole or not at all: the launcher may read the name while it is written.
+                val part = File(file.parentFile, "$name.part")
+                part.writeBytes(bytes)
+                if (!part.renameTo(file)) {
+                    part.delete()
+                    return null
+                }
             }
+            prunePosters(PosterProvider.dir(context), keep = file)
         }
         return Uri.Builder().scheme("content").authority(PosterProvider.authority(context)).appendPath(name).build()
     }

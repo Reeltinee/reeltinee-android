@@ -107,7 +107,7 @@ fun SearchScreen() {
             verticalArrangement = Arrangement.spacedBy(24.dp),
             modifier = Modifier.fillMaxSize().focusRestorer(),
         ) {
-            items(results, key = { it.ref }) { item -> PosterCard(item, onClick = { nav.open(Route.Detail(item.ref)) }, onFocus = {}) }
+            items(results.distinctBy { it.ref }, key = { it.ref }) { item -> PosterCard(item, onClick = { nav.open(Route.Detail(item.ref)) }, onFocus = {}) }
         }
     }
 }

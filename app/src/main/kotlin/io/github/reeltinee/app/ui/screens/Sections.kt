@@ -176,7 +176,7 @@ fun RecordingsScreen() {
         if (recording.mine == false) confirm = action else action.perform()
     }
     DvrGrid {
-        items(items, key = { it.id }) { r ->
+        items(items.distinctBy { it.id }, key = { it.id }) { r ->
             val stops = canStop && r.state == "recording"
             val cancel = r.state == "scheduled" || (r.state == "recording" && !stops)
             val verb = if (cancel) "Cancel" else "Delete"
@@ -237,7 +237,7 @@ private fun SeriesRulesScreen() {
         return
     }
     DvrGrid {
-        items(items, key = { it.id }) { rule ->
+        items(items.distinctBy { it.id }, key = { it.id }) { rule ->
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 Text(rule.title, color = brand.text)
                 rule.channelName?.let { Text(it, color = brand.textMuted) }

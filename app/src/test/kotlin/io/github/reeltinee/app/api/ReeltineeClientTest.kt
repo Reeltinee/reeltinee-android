@@ -38,6 +38,11 @@ class ReeltineeClientTest {
                         if (request.body?.utf8()?.contains("revoked") == true) json(401, """{"error":{"code":"unauthorized","message":"no"}}""")
                         else json(200, """{"access_token":"a$n","refresh_token":"r$n","expires_in":900}""")
                     }
+                    // An access token the server dropped early: refused once, then fine with a fresh one.
+                    path == "/art/poster.jpg" -> if (request.headers["Authorization"] == "Bearer a1") MockResponse.Builder().code(401).build()
+                        else MockResponse.Builder().code(200).addHeader("Content-Type", "image/jpeg").body("img").build()
+                    path == "/art/never.jpg" -> MockResponse.Builder().code(401).build()
+                    path == "/api/v1/recordings/moved" -> MockResponse.Builder().code(307).addHeader("Location", "/api/v1/recordings/rec1").build()
                     path == "/api/v1/auth/pair/cancel" -> MockResponse.Builder().code(204).build()
                     path == "/api/v1/auth/pair/lookup" -> when (request.body?.utf8()) {
                         """{"code":"ABCD-2346"}""" -> json(404, """{"error":{"code":"pairing_not_found","message":"No pairing found."}}""")
@@ -342,6 +347,38 @@ class ReeltineeClientTest {
             assertTrue(runCatching { ReeltineeClient.q(dot) }.isFailure)
         }
         assertEquals("..a", ReeltineeClient.q("..a"))
+    }
+
+    // Review: a search for "." or ".." is a search, not a path.
+    @Test fun queryValuesMayBeDots() = runBlocking {
+        assertEquals("..", ReeltineeClient.qv(".."))
+        assertEquals("a%2Fb%20c", ReeltineeClient.qv("a/b c"))
+        val c = client()
+        c.search(".")
+        c.search("..")
+        val asked = synchronized(requests) { requests.filter { it.url.encodedPath == "/api/v1/search" } }
+        assertEquals(listOf(".", ".."), asked.map { it.url.queryParameter("q") })
+    }
+
+    // Review: the player's and artwork's calls refresh a token the server refused, as the API's do.
+    @Test fun aRefusedTokenIsRefreshedOnceForArtworkToo() = runBlocking {
+        val c = client()
+        c.home()
+        val res = c.http.newCall(Request.Builder().url(c.url("/art/poster.jpg")).build()).execute()
+        res.use { assertEquals(200, it.code) }
+        assertEquals(2, refreshes.get())
+        val art = synchronized(requests) { requests.filter { it.url.encodedPath == "/art/poster.jpg" } }
+        assertEquals(listOf("Bearer a1", "Bearer a2"), art.map { it.headers["Authorization"] })
+        // Refused again after the refresh: the 401 is the answer, with no loop.
+        c.http.newCall(Request.Builder().url(c.url("/art/never.jpg")).build()).execute().use { assertEquals(401, it.code) }
+        assertEquals(2, synchronized(requests) { requests.count { it.url.encodedPath == "/art/never.jpg" } })
+    }
+
+    // Review: a DELETE without a body doesn't follow a redirect either.
+    @Test fun aBodylessDeleteIsNotRedirected() = runBlocking {
+        val c = client()
+        assertTrue(runCatching { c.deleteRecording("moved") }.isFailure)
+        assertEquals(0, synchronized(requests) { requests.count { it.url.encodedPath == "/api/v1/recordings/rec1" } })
     }
 
     // Review: sign-out leaves no token behind and sends the newest one.

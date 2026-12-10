@@ -96,6 +96,9 @@ import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.sync.withPermit
 import java.time.Instant
 
 /** What the top of Home tells about the focused card. Its picture is 16:9 art only, never a poster. */
@@ -170,10 +173,16 @@ fun HomeScreen() {
             (if (HomeRowOrder.YOUR_CHANNELS in shown) HomeModel.yourChannelRefs(h) else emptyList())).distinct()
         if (refs.isEmpty()) return@LaunchedEffect
         while (true) {
-            val got = coroutineScope { refs.map { r -> async { runCatching { client.nowNext(r) }.getOrNull()?.let { r to it } } }.awaitAll() }
-            nn = got.filterNotNull().toMap()
+            val got = coroutineScope {
+                refs.map { r ->
+                    async {
+                        try { r to client.nowNext(r) } catch (e: CancellationException) { throw e } catch (_: Exception) { null }
+                    }
+                }.awaitAll()
+            }.filterNotNull().toMap()
+            nn = HomeModel.mergeNowNext(refs, nn, got)
             now = Instant.now()
-            delay(HomeModel.refreshInMs(nn.values, now))
+            delay(HomeModel.refreshInMs(nn.values, now, failed = got.size < refs.size))
         }
     }
 
@@ -222,9 +231,13 @@ fun HomeScreen() {
     LaunchedEffect(h, shown) {
         val refs = cont.mapNotNull { (it as? Card.Resume)?.item?.ref ?: (it as? Card.Next)?.item?.ref } +
             seriesRow.mapNotNull { (it as? SeriesCard)?.item?.series ?: (it as? StartCard)?.item?.ref }
-        for (ref in refs.distinct()) {
-            if (details.containsKey(ref)) continue
-            nav.load { client.item(ref) }.onSuccess { details[ref] = it.backdrop to it.overview }
+        // Four at a time, so the row's first backdrops arrive without a queue of one-by-one requests.
+        val gate = Semaphore(4)
+        coroutineScope {
+            for (ref in refs.distinct()) {
+                if (details.containsKey(ref)) continue
+                launch { gate.withPermit { nav.load { client.item(ref) }.onSuccess { details[ref] = it.backdrop to it.overview } } }
+            }
         }
     }
 

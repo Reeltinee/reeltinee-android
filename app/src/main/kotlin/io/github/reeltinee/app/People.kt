@@ -26,14 +26,17 @@ data class Person(
     val shownName: String get() = name.ifBlank { "Someone" }
 }
 
-/** Seals a refresh token at rest (the Android Keystore); [open] is null for one that no longer opens. */
+/**
+ * Seals a refresh token at rest (the Android Keystore); [open] is null for one that no longer
+ * opens, and [seal] null when the Keystore fails (the token is then not kept: signed out next start).
+ */
 interface Sealer {
-    fun seal(plain: String): String
+    fun seal(plain: String): String?
     fun open(sealed: String): String?
 
     /** Tests and the demo catalog. */
     object None : Sealer {
-        override fun seal(plain: String) = plain
+        override fun seal(plain: String): String? = plain
         override fun open(sealed: String) = sealed
     }
 }

@@ -21,6 +21,7 @@ import kotlinx.serialization.json.JsonNamingStrategy
 import kotlinx.serialization.serializer
 import okhttp3.HttpUrl
 import okhttp3.HttpUrl.Companion.toHttpUrl
+import okhttp3.Authenticator
 import okhttp3.Interceptor
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
@@ -88,9 +89,24 @@ class ReeltineeClient(
         chain.proceed(req.newBuilder().header("Authorization", "Bearer $token").build())
     }
 
+    /**
+     * A 401 from the chosen server (an access token revoked or lapsed early): a fresh token and
+     * one more try, for every call on [http] (the API, the player's segments, artwork). A
+     * second 401, or no refresh, is the answer the caller sees (the API reads it as signed out).
+     */
+    private val authenticator = Authenticator { _, response ->
+        val req = response.request
+        if (response.priorResponse != null || !sameOrigin(req.url, base)) return@Authenticator null
+        val sent = req.header("Authorization")?.removePrefix("Bearer ") ?: return@Authenticator null
+        dropAccessToken(sent)
+        val token = try { runBlocking { validAccessToken() } } catch (_: IOException) { return@Authenticator null }
+        req.newBuilder().header("Authorization", "Bearer $token").build()
+    }
+
     val http: OkHttpClient = baseHttp.newBuilder()
         .readTimeout(20, TimeUnit.SECONDS)
         .addInterceptor(authInterceptor)
+        .authenticator(authenticator)
         .build()
 
     /** For calls that wait on FFmpeg: starting a program from the archive can take 20 s and more. */
@@ -220,9 +236,9 @@ class ReeltineeClient(
     // Live TV
 
     suspend fun guide(from: Instant, to: Instant, category: String?, cursor: String?, limit: Int = 100): GuidePage {
-        var path = "/api/v1/guide?from=${q(iso(from))}&to=${q(iso(to))}&limit=$limit"
-        if (!category.isNullOrEmpty()) path += "&category=${q(category)}"
-        if (!cursor.isNullOrEmpty()) path += "&cursor=${q(cursor)}"
+        var path = "/api/v1/guide?from=${qv(iso(from))}&to=${qv(iso(to))}&limit=$limit"
+        if (!category.isNullOrEmpty()) path += "&category=${qv(category)}"
+        if (!cursor.isNullOrEmpty()) path += "&cursor=${qv(cursor)}"
         return send("GET", path)
     }
 
@@ -314,7 +330,7 @@ class ReeltineeClient(
 
     suspend fun sportsTeams(): List<SportsTeamEntry> = send<SportsTeamsList>("GET", "/api/v1/sports/teams").teams
 
-    suspend fun sportsStats(event: String): SportsStats = send("GET", "/api/v1/sports/stats?event=${q(event)}")
+    suspend fun sportsStats(event: String): SportsStats = send("GET", "/api/v1/sports/stats?event=${qv(event)}")
 
     /** Saves the followed teams; other preferences stay as they are. */
     suspend fun setSportsTeams(teams: List<FollowedTeam>): Preferences =
@@ -353,13 +369,13 @@ class ReeltineeClient(
     /** One page of films (`movies`) or series (`series`); sort is title, added, year or rating. */
     suspend fun titles(path: String, sort: String, genre: String? = null, cursor: String? = null, limit: Int = 40): ItemPage {
         var p = "/api/v1/$path?sort=$sort&limit=$limit"
-        if (!genre.isNullOrEmpty()) p += "&genre=${q(genre)}"
-        if (!cursor.isNullOrEmpty()) p += "&cursor=${q(cursor)}"
+        if (!genre.isNullOrEmpty()) p += "&genre=${qv(genre)}"
+        if (!cursor.isNullOrEmpty()) p += "&cursor=${qv(cursor)}"
         return send("GET", p)
     }
 
     suspend fun search(text: String, limit: Int = 60): SearchResult =
-        send<ItemPage>("GET", "/api/v1/search?q=${q(text)}&kinds=movie,series&limit=$limit").let { page ->
+        send<ItemPage>("GET", "/api/v1/search?q=${qv(text)}&kinds=movie,series&limit=$limit").let { page ->
             SearchResult(page.items.filter { it.kind == "movie" || it.kind == "series" }, page.incomplete == true)
         }
 
@@ -367,7 +383,7 @@ class ReeltineeClient(
 
     /** Subtitles the server's providers offer for an item in [language] (ISO 639-2, such as "eng"). */
     suspend fun searchSubtitles(ref: String, language: String): List<SubtitleResult> =
-        send<SubtitleResults>("GET", "/api/v1/items/${q(ref)}/subtitles/search?language=${q(language)}").subtitles
+        send<SubtitleResults>("GET", "/api/v1/items/${q(ref)}/subtitles/search?language=${qv(language)}").subtitles
 
     /** Has the media server keep a search result with the item (204). */
     suspend fun downloadSubtitle(ref: String, id: String) =
@@ -494,15 +510,8 @@ class ReeltineeClient(
     private suspend fun <T> sendWith(
         out: KSerializer<T>, method: String, path: String, body: String?, auth: Boolean, slow: Boolean, decode: Boolean, expectedStatus: Int?,
     ): T = withContext(Dispatchers.IO) {
-        var response = raw(method, path, body, auth, slow)
-        if (response.code == 401 && auth) {
-            // The access token was revoked or lapsed early: refresh once and retry.
-            val sent = response.request.header("Authorization")?.removePrefix("Bearer ")
-            response.close()
-            dropAccessToken(sent)
-            response = raw(method, path, body, auth, slow)
-        }
-        response.use { res ->
+        // A 401 was refreshed and tried once more already ([authenticator]).
+        raw(method, path, body, auth, slow).use { res ->
             val text = res.body.string()
             if (res.code == 429) {
                 throw ClientError.Busy(res.header("Retry-After")?.toLongOrNull() ?: 5)
@@ -533,7 +542,8 @@ class ReeltineeClient(
         val requestBody = body?.toRequestBody(JSON_TYPE)
         builder.method(method, requestBody ?: if (method == "POST" || method == "PUT") ByteArray(0).toRequestBody() else null)
         val client = when {
-            requestBody != null -> if (slow) slowBodyHttp else bodyHttp
+            // Any call that changes something, with a body or not (a DELETE, a stop), stays where it was sent.
+            requestBody != null || method != "GET" -> if (slow) slowBodyHttp else bodyHttp
             else -> if (slow) slowHttp else http
         }
         return client.newCall(builder.build()).execute()
@@ -570,6 +580,9 @@ class ReeltineeClient(
             require(value != "." && value != "..") { "not a path segment: $value" }
             return URLEncoder.encode(value, "UTF-8").replace("+", "%20")
         }
+
+        /** Escapes a query value: a dot is only a dot there (a search for "." or ".."). */
+        fun qv(value: String): String = URLEncoder.encode(value, "UTF-8").replace("+", "%20")
 
         fun iso(t: Instant): String = DateTimeFormatter.ISO_INSTANT.format(t.truncatedTo(java.time.temporal.ChronoUnit.SECONDS))
 

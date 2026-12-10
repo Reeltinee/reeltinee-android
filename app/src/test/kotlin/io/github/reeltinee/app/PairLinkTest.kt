@@ -67,4 +67,14 @@ class PairLinkTest {
         assertFalse(sameServer(origin, "https://other.example.com"))
         assertFalse(sameServer("invalid", "invalid"))
     }
+
+    // Review: Continue watching's link can come from any app; its artwork only from the server.
+    @Test fun aLinksArtworkComesOnlyFromTheServer() {
+        assertEquals("/api/v1/items/m1/image", serverImage("/api/v1/items/m1/image", origin))
+        assertEquals("https://media.example.com/img/a.jpg", serverImage("https://media.example.com/img/a.jpg", origin))
+        for (bad in listOf("https://evil.example/a.jpg", "//evil.example/a.jpg", "/\\evil.example", "file:///sdcard/a.jpg", "http://media.example.com/a.jpg", "")) {
+            assertNull(bad, serverImage(bad, origin))
+        }
+        assertNull(serverImage(null, origin))
+    }
 }

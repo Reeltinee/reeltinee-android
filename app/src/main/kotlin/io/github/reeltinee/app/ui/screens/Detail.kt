@@ -141,7 +141,8 @@ fun DetailScreen(ref: String) {
                             d.kind == "series" -> {
                                 val target = next ?: episodes.firstOrNull()
                                 ActionButton(
-                                    label = target?.let { "Play ${episodeLabel(season, it)}" } ?: "Play",
+                                    // The next episode can be in another season than the one picked below: its own season, or none.
+                                    label = target?.let { "Play ${episodeLabel(if (it === next) null else season, it)}" } ?: "Play",
                                     icon = Icons.Filled.PlayArrow, primary = true, modifier = Modifier.focusRequester(primary),
                                 ) { target?.let { nav.open(Route.Player(Play.Title(it.ref, it.title, d.title, it.positionMs ?: 0, it.image, episode = true))) } }
                             }
@@ -157,12 +158,12 @@ fun DetailScreen(ref: String) {
                         }
                         val fav = d.favorite == true
                         ActionButton(if (fav) "In My list" else "My list", if (fav) Icons.Filled.Favorite else Icons.Outlined.FavoriteBorder) {
-                            scope.launch { nav.load { client.setFavorite(d.ref, !fav) }.onSuccess { detail = d.copy(favorite = !fav) } }
+                            scope.launch { nav.load { client.setFavorite(d.ref, !fav) }.onSuccess { detail = detail?.copy(favorite = !fav) } }
                         }
                         if (d.kind == "movie") {
                             val played = d.played == true
                             ActionButton(if (played) "Watched" else "Mark watched", if (played) Icons.Filled.CheckCircle else Icons.Outlined.CheckCircle) {
-                                scope.launch { nav.load { client.setPlayed(d.ref, !played) }.onSuccess { detail = d.copy(played = !played) } }
+                                scope.launch { nav.load { client.setPlayed(d.ref, !played) }.onSuccess { detail = detail?.copy(played = !played) } }
                             }
                         }
                     }
@@ -179,14 +180,14 @@ fun DetailScreen(ref: String) {
                         horizontalArrangement = Arrangement.spacedBy(10.dp),
                         modifier = Modifier.focusRestorer(),
                     ) {
-                        items(seasons, key = { it.ref }) { s ->
+                        items(seasons.distinctBy { it.ref }, key = { it.ref }) { s ->
                             SeasonChip(s.title, s.ref == season?.ref) { season = s }
                         }
                     }
                 }
                 item {
                     Shelf(season?.title ?: "Episodes", Modifier.focusRestorer()) {
-                        items(episodes, key = { it.ref }) { e ->
+                        items(episodes.distinctBy { it.ref }, key = { it.ref }) { e ->
                             WideCard(
                                 title = "${e.number?.toInt()?.let { "$it. " } ?: ""}${e.title}",
                                 subtitle = e.durationMs?.let { Format.minutes(it) },
@@ -203,7 +204,7 @@ fun DetailScreen(ref: String) {
                 item {
                     Spacer(Modifier.height(16.dp))
                     Shelf("More like this", Modifier.focusRestorer()) {
-                        items(similar, key = { it.ref }) { s -> PosterCard(s, onClick = { nav.open(Route.Detail(s.ref)) }, onFocus = {}) }
+                        items(similar.distinctBy { it.ref }, key = { it.ref }) { s -> PosterCard(s, onClick = { nav.open(Route.Detail(s.ref)) }, onFocus = {}) }
                     }
                 }
             }

@@ -49,23 +49,26 @@ class MainActivity : ComponentActivity() {
 
     private fun handle(intent: Intent?) {
         val uri = intent?.data ?: return
+        // Reopened from Recents, the activity gets the old link again: that TV has moved on, and
+        // that play was watched (or left) already.
+        val fromHistory = intent.flags and Intent.FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY != 0
         if (uri.scheme.equals("https", ignoreCase = true)) {
-            // Reopened from Recents, the activity gets the old link again: that TV has moved on.
-            val fromHistory = intent.flags and Intent.FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY != 0
-            if (phoneLayout && !fromHistory) {
-                parsePairLink(uri.toString())?.let { session.pendingPair = it }
-            }
+            if (fromHistory) return
+            if (phoneLayout) parsePairLink(uri.toString())?.let { session.pendingPair = it }
+            // The member portal's link: it only fills in the address on the server screen.
+            parseConnectLink(uri.toString())?.let(session::offerServer)
             return
         }
         // Google TV's Continue watching row opens reeltinee://play.
-        if (uri.scheme != WatchNext.SCHEME || uri.host != "play") return
+        if (uri.scheme != WatchNext.SCHEME || uri.host != "play" || fromHistory) return
         val ref = uri.getQueryParameter("ref") ?: return
         session.pendingPlay = Play.Title(
             ref = ref,
             title = uri.getQueryParameter("title") ?: "",
             subtitle = uri.getQueryParameter("subtitle"),
             startMs = uri.getQueryParameter("t")?.toLongOrNull() ?: 0,
-            image = uri.getQueryParameter("image"),
+            // Any app can send this link: artwork only from the server itself.
+            image = serverImage(uri.getQueryParameter("image"), session.server),
             episode = uri.getQueryParameter("episode") == "1",
         )
     }

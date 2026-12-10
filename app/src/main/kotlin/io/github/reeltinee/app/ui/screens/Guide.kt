@@ -313,7 +313,7 @@ fun GuideScreen() {
                 ) {
                     item(key = "\u0000all") { CategoryChip("All channels", category == null) { category = null } }
                     if (canEdit && !phone) item(key = "\u0000edit") { EditCategoriesChip(editFocus, openEditor) }
-                    items(categories, key = { it.id }) { c -> CategoryChip(c.name, category == c.id) { category = c.id } }
+                    items(categories.distinctBy { it.id }, key = { it.id }) { c -> CategoryChip(c.name, category == c.id) { category = c.id } }
                 }
                 if (canEdit && phone) Box(Modifier.padding(end = Gutter)) { EditCategoriesChip(editFocus, openEditor) }
             }

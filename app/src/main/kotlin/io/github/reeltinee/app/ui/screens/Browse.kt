@@ -60,6 +60,8 @@ import io.github.reeltinee.app.ui.Route
 import io.github.reeltinee.app.ui.Shelf
 import io.github.reeltinee.app.ui.WideCard
 import io.github.reeltinee.app.ui.load
+import kotlinx.coroutines.async
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 import java.time.Instant
 
@@ -158,10 +160,10 @@ fun BrowseScreen(rows: List<BrowseRow>, empty: String?) {
                 contentPadding = PaddingValues(top = 8.dp, bottom = 48.dp),
                 verticalArrangement = Arrangement.spacedBy(8.dp),
             ) {
-                items(rows, key = { it.key }) { row ->
+                items(rows.distinctBy { it.key }, key = { it.key }) { row ->
                     val lineup = remember(row) { row.items.filter { it.isChannel }.map { it.asChannel() } }
                     Shelf(row.title, Modifier.focusRestorer()) {
-                        itemsIndexed(row.items, key = { _, it -> it.ref }) { index, item ->
+                        itemsIndexed(row.items.distinctBy { it.ref }, key = { _, it -> it.ref }) { index, item ->
                             val entry = if (row.key == rows.first().key && index == 0) Modifier.focusRequester(first) else Modifier
                             val open = {
                                 when {
@@ -225,17 +227,24 @@ fun LibraryScreen(path: String, key: String) {
     LaunchedEffect(client, key) {
         val kind = if (path == "movies") "movie" else "series"
         val out = mutableListOf<BrowseRow>()
-        nav.load { client.titles(path, "added") }.onSuccess { if (it.items.isNotEmpty()) out += BrowseRow("added", "Recently added", it.items, RowStyle.Posters) }
-            .onFailure { empty = it.message ?: "Couldn't reach your server." }
-        nav.load { client.titles(path, "rating") }.onSuccess { if (it.items.isNotEmpty()) out += BrowseRow("rating", "Top rated", it.items, RowStyle.Posters) }
-        rows = out.toList()
-        val landing = nav.load { client.landing(kind) }.getOrNull()
-        out += streamRows(landing)
-        rows = out.toList()
-        val genres = landing?.genres.orEmpty().sortedByDescending { it.count ?: 0 }.take(8)
-        for (g in genres) {
-            nav.load { client.titles(path, "rating", genre = g.name) }.onSuccess {
-                if (it.items.isNotEmpty()) { out += BrowseRow("g-${g.name}", g.name, it.items, RowStyle.Posters); rows = out.toList() }
+        // Asked together, shown in order: Recently added, Top rated, Stream now, then the genres' shelves.
+        coroutineScope {
+            val added = async { nav.load { client.titles(path, "added") } }
+            val rated = async { nav.load { client.titles(path, "rating") } }
+            val landingAsk = async { nav.load { client.landing(kind) } }
+            added.await().onSuccess { if (it.items.isNotEmpty()) out += BrowseRow("added", "Recently added", it.items, RowStyle.Posters) }
+                .onFailure { empty = it.message ?: "Couldn't reach your server." }
+            rated.await().onSuccess { if (it.items.isNotEmpty()) out += BrowseRow("rating", "Top rated", it.items, RowStyle.Posters) }
+            rows = out.toList()
+            val landing = landingAsk.await().getOrNull()
+            out += streamRows(landing)
+            rows = out.toList()
+            val genres = landing?.genres.orEmpty().sortedByDescending { it.count ?: 0 }.take(8)
+            val shelves = genres.map { g -> g to async { nav.load { client.titles(path, "rating", genre = g.name) } } }
+            for ((g, shelf) in shelves) {
+                shelf.await().onSuccess {
+                    if (it.items.isNotEmpty()) { out += BrowseRow("g-${g.name}", g.name, it.items, RowStyle.Posters); rows = out.toList() }
+                }
             }
         }
         if (out.isEmpty() && empty == null) empty = if (path == "movies") "No films on your server yet." else "No shows on your server yet."

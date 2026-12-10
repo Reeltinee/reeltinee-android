@@ -33,6 +33,7 @@ import androidx.tv.material3.Text
 import io.github.reeltinee.app.BuildConfig
 import io.github.reeltinee.app.Session
 import io.github.reeltinee.app.ThemeChoice
+import io.github.reeltinee.app.api.ClientError
 import io.github.reeltinee.app.api.HomeRowPref
 import io.github.reeltinee.app.api.ServerCompat
 import io.github.reeltinee.app.playback.AutoSkip
@@ -66,11 +67,19 @@ fun SettingsScreen(session: Session) {
     var autoSkip by remember { mutableStateOf<String?>(null) }
     var autoSkipDefault by remember { mutableStateOf<Boolean?>(null) }
     var autoSkipError by remember { mutableStateOf<String?>(null) }
+    // Saves one at a time, newest wins: a quick second change can't be undone by the first's reply.
+    val rowsSave = remember(client) { LatestSave<List<HomeRowPref>?>(null) }
+    val autoSkipSave = remember(client) { LatestSave<String?>(null) }
+    val nav = LocalNav.current
+    // A lost sign-in signs the app out, as after any other call, not "Couldn't save".
+    val signedOut = { e: Exception -> if (e is ClientError.SignedOut) nav.onError(e) }
     LaunchedEffect(client, known) {
-        val prefs = try { client.preferences() } catch (e: CancellationException) { throw e } catch (_: Exception) { null }
+        val prefs = try { client.preferences() } catch (e: CancellationException) { throw e } catch (e: Exception) { signedOut(e); null }
         rows = prefs?.homeRows?.let { HomeRowOrder.resolve(it, known) }
         autoSkip = prefs?.autoSkipIntros?.takeIf { it in AutoSkip.CHOICES }
         autoSkipDefault = prefs?.autoSkipIntrosDefault
+        rowsSave.reset(rows)
+        autoSkipSave.reset(autoSkip)
     }
     // Saves the auto-skip choice and shows it at once; a failed save puts the old one back.
     fun saveAutoSkip(next: String) {
@@ -78,13 +87,10 @@ fun SettingsScreen(session: Session) {
         if (next == before) return
         autoSkip = next
         autoSkipError = null
+        val n = autoSkipSave.ask()
         scope.launch {
-            try {
-                client.setAutoSkipIntros(next).autoSkipIntrosDefault?.let { autoSkipDefault = it }
-            } catch (e: CancellationException) {
-                throw e
-            } catch (_: Exception) {
-                autoSkip = before
+            autoSkipSave.send(n, next, signedOut) { client.setAutoSkipIntros(it!!).autoSkipIntrosDefault?.let { d -> autoSkipDefault = d } }?.let {
+                autoSkip = it
                 autoSkipError = "Couldn't save. Try again."
             }
         }
@@ -93,20 +99,18 @@ fun SettingsScreen(session: Session) {
     fun saveRows(next: List<HomeRowPref>?) {
         val before = rows ?: return
         if (next != null && next == before) return
-        rows = next ?: HomeRowOrder.resolve(null, known)
+        val shown = next ?: HomeRowOrder.resolve(null, known)
+        rows = shown
         rowsError = null
+        val n = rowsSave.ask()
         scope.launch {
-            try {
-                client.setHomeRows(next)
-            } catch (e: CancellationException) {
-                throw e
-            } catch (_: Exception) {
-                rows = before
+            // What the server took is kept as shown (the default resolved), for a later failure to go back to.
+            rowsSave.send(n, shown, signedOut) { client.setHomeRows(next) }?.let {
+                rows = it
                 rowsError = "Couldn't save your Home rows. Try again."
             }
         }
     }
-    val nav = LocalNav.current
     val guideCategories = LocalGuideCategories.current
     LaunchedEffect(guideCategories) { guideCategories.checkSupport() }
     val openGuideCategories = { nav.open(Route.GuideCategories) }
