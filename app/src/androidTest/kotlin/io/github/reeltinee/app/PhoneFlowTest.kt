@@ -87,6 +87,25 @@ class PhoneFlowTest {
         waitForLabel("Channel up")
     }
 
+    /** Sports is a part of Live TV on a phone: a tap on a game opens its sheet, and a channel there plays it. */
+    @Test fun sportsIsAPartOfLiveTvAndAGamesChannelPlays() {
+        launch()
+        waitFor("Continue Watching")
+        tap("Live TV")
+        waitFor("All channels")
+        // The part's chip, the topmost "Sports" (the guide's categories have one too).
+        val chips = compose.onAllNodes(hasText("Sports"), useUnmergedTree = true)
+        val top = chips.fetchSemanticsNodes().withIndex().minBy { it.value.boundsInRoot.top }.index
+        tapNode(chips[top])
+        waitFor("For you, on every device")
+        waitFor("Live now")
+        tap("Harbor City Gulls")
+        waitFor("Watch on your channels")
+        waitFor("Total yards")
+        tap("Northside Sports")
+        waitForLabel("Channel up")
+    }
+
     @Test fun aFilmOpensFromItsPosterAndPlaysFromItsDetail() {
         launch()
         waitFor("Continue Watching")

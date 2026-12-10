@@ -1,0 +1,670 @@
+package io.github.reeltinee.app.ui.screens
+
+import androidx.activity.compose.BackHandler
+import androidx.activity.compose.LocalActivity
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxScope
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.systemBarsPadding
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.outlined.Add
+import androidx.compose.material.icons.outlined.Lock
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
+import androidx.compose.runtime.withFrameNanos
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusProperties
+import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.focus.onFocusChanged
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.PathEffect
+import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.input.key.Key
+import androidx.compose.ui.input.key.KeyEventType
+import androidx.compose.ui.input.key.key
+import androidx.compose.ui.input.key.onPreviewKeyEvent
+import androidx.compose.ui.input.key.type
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
+import androidx.tv.material3.Button
+import androidx.tv.material3.ButtonDefaults
+import androidx.tv.material3.Icon
+import androidx.tv.material3.MaterialTheme
+import androidx.tv.material3.Text
+import io.github.reeltinee.app.AvatarPalette
+import io.github.reeltinee.app.PeopleStep
+import io.github.reeltinee.app.Person
+import io.github.reeltinee.app.PinOutcome
+import io.github.reeltinee.app.Session
+import io.github.reeltinee.app.ui.ChoiceButton
+import io.github.reeltinee.app.ui.ChoiceDialog
+import io.github.reeltinee.app.ui.LocalBrand
+import io.github.reeltinee.app.ui.LocalPhone
+import io.github.reeltinee.app.ui.tap
+import kotlinx.coroutines.launch
+
+/** The focused name and ring on "Who's watching?": the brand's amber. */
+internal val Amber = Color(0xFFF6B347)
+
+/** "Wrong PIN." and the keypad's other errors: a light red that reads on both themes. */
+internal val ErrorText = Color(0xFFF49A85)
+
+private val AvatarText = Color(AvatarPalette.AVATAR_TEXT)
+
+/** A person's colored circle with their initial. */
+@Composable
+fun Avatar(person: Person, size: Dp, modifier: Modifier = Modifier) {
+    Box(
+        modifier.size(size).clip(CircleShape).background(Color(AvatarPalette.colorFor(person))),
+        contentAlignment = Alignment.Center,
+    ) {
+        Text(
+            person.initial,
+            color = AvatarText,
+            fontWeight = FontWeight.Bold,
+            fontSize = (size.value * 0.44f).sp,
+        )
+    }
+}
+
+/** "Add person": a dashed circle with a plus. */
+@Composable
+private fun AddCircle(size: Dp, color: Color) {
+    Box(Modifier.size(size), contentAlignment = Alignment.Center) {
+        Canvas(Modifier.fillMaxSize()) {
+            val w = 2.dp.toPx().coerceAtLeast(size.toPx() / 40f)
+            drawCircle(color, radius = this.size.minDimension / 2 - w, style = Stroke(width = w, pathEffect = PathEffect.dashPathEffect(floatArrayOf(w * 4, w * 3))))
+        }
+        Icon(Icons.Outlined.Add, contentDescription = null, tint = color, modifier = Modifier.size(size * 0.45f))
+    }
+}
+
+/** A small label in a pill: "Kids", "PIN", "Kids · no PIN". */
+@Composable
+private fun Chip(text: String, color: Color) {
+    Box(Modifier.border(BorderStroke(1.dp, color), RoundedCornerShape(50)).padding(horizontal = 10.dp, vertical = 2.dp)) {
+        Text(text, color = color, style = MaterialTheme.typography.labelMedium)
+    }
+}
+
+/** Focus that lands here once it's on screen (the remote; a phone shows none until touched). */
+@Composable
+private fun InitialFocus(focus: FocusRequester, key: Any? = Unit) {
+    val phone = LocalPhone.current
+    LaunchedEffect(key) {
+        if (phone) return@LaunchedEffect
+        withFrameNanos { }
+        runCatching { focus.requestFocus() }
+    }
+}
+
+/** The top bar's Switch person: the person watching's circle, then the words. */
+@Composable
+fun SwitchPersonButton(session: Session, modifier: Modifier = Modifier) {
+    val brand = LocalBrand.current
+    val person = session.current ?: return
+    var focused by remember { mutableStateOf(false) }
+    Row(
+        modifier.clip(RoundedCornerShape(50)).background(if (focused) brand.focus else Color.Transparent)
+            .onFocusChanged { focused = it.isFocused }
+            .clickable(remember { MutableInteractionSource() }, indication = null, role = Role.Button) { session.openPanel() }
+            .semantics(mergeDescendants = true) { contentDescription = "Switch person, ${person.shownName} watching" }
+            .padding(start = 4.dp, end = 14.dp, top = 4.dp, bottom = 4.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Avatar(person, 28.dp)
+        Spacer(Modifier.width(8.dp))
+        Text("Switch person", style = MaterialTheme.typography.labelLarge, color = if (focused) brand.background else brand.textMuted)
+    }
+}
+
+/** A phone's header: the person watching's circle, a tap opens the panel. */
+@Composable
+fun PhonePersonButton(session: Session) {
+    val person = session.current ?: return
+    Box(Modifier.tap { session.openPanel() }.semantics { contentDescription = "Switch person, ${person.shownName} watching" }) {
+        Avatar(person, 32.dp)
+    }
+}
+
+/** A screen of the people flow that covers the app and keeps the remote to itself. */
+@Composable
+private fun FullScreen(onBack: () -> Unit, content: @Composable BoxScope.() -> Unit) {
+    val brand = LocalBrand.current
+    val phone = LocalPhone.current
+    Dialog(onDismissRequest = onBack, properties = DialogProperties(usePlatformDefaultWidth = false, decorFitsSystemWindows = false)) {
+        Box(Modifier.fillMaxSize().background(brand.background).then(if (phone) Modifier.systemBarsPadding() else Modifier)) { content() }
+    }
+}
+
+/** Whatever step of the people flow is open: the panel, a PIN, adding a person. */
+@Composable
+fun PeopleSteps(session: Session) {
+    when (val step = session.step) {
+        null -> {}
+        PeopleStep.Panel -> SwitchPanel(session)
+        is PeopleStep.Pin -> androidx.compose.runtime.key(step) { SwitchPin(session, step) }
+        PeopleStep.Add -> AddPersonScreen(session)
+    }
+}
+
+/** The side panel: the people on this TV, then Add person. Focus starts on the person watching. */
+@Composable
+private fun SwitchPanel(session: Session) {
+    val brand = LocalBrand.current
+    val scope = rememberCoroutineScope()
+    val phone = LocalPhone.current
+    val first = remember { FocusRequester() }
+    Dialog(onDismissRequest = { session.closeStep() }, properties = DialogProperties(usePlatformDefaultWidth = false, decorFitsSystemWindows = false)) {
+        Box(Modifier.fillMaxSize()) {
+            // Tapping beside the panel closes it.
+            Box(Modifier.fillMaxSize().background(Color.Black.copy(alpha = 0.45f)).tap { session.closeStep() })
+            Column(
+                Modifier.align(Alignment.CenterEnd).fillMaxHeight().width(if (phone) 320.dp else 420.dp).background(brand.surface)
+                    .then(if (phone) Modifier.systemBarsPadding() else Modifier)
+                    .verticalScroll(rememberScrollState()).padding(horizontal = 20.dp, vertical = 32.dp),
+                verticalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+                Text("Switch person", style = MaterialTheme.typography.headlineSmall, color = brand.text, modifier = Modifier.padding(start = 12.dp, bottom = 12.dp))
+                session.people.forEach { person ->
+                    val isCurrent = person.key == session.current?.key
+                    PanelRow(
+                        onClick = { scope.launch { session.choose(person.key) } },
+                        modifier = if (isCurrent) Modifier.focusRequester(first) else Modifier,
+                        leading = { Avatar(person, 44.dp) },
+                        label = person.shownName,
+                        trailing = { focused ->
+                            val color = if (focused) brand.background else brand.textMuted
+                            when {
+                                isCurrent -> Text("Watching now", style = MaterialTheme.typography.labelMedium, color = color)
+                                person.kids -> Chip("Kids", color)
+                                person.pinSet -> Icon(Icons.Outlined.Lock, contentDescription = "PIN", tint = color, modifier = Modifier.size(20.dp))
+                            }
+                        },
+                    )
+                }
+                PanelRow(
+                    onClick = { session.addPerson() },
+                    leading = { focused -> AddCircle(44.dp, if (focused) brand.background else brand.text) },
+                    label = "Add person",
+                )
+            }
+        }
+        InitialFocus(first)
+    }
+}
+
+@Composable
+private fun PanelRow(
+    onClick: () -> Unit,
+    label: String,
+    modifier: Modifier = Modifier,
+    leading: @Composable (Boolean) -> Unit,
+    trailing: @Composable (Boolean) -> Unit = {},
+) {
+    val brand = LocalBrand.current
+    var focused by remember { mutableStateOf(false) }
+    Row(
+        modifier.fillMaxWidth().clip(RoundedCornerShape(14.dp)).background(if (focused) brand.focus else Color.Transparent)
+            .onFocusChanged { focused = it.isFocused }
+            .clickable(remember { MutableInteractionSource() }, indication = null, role = Role.Button, onClick = onClick)
+            .padding(horizontal = 12.dp, vertical = 10.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        leading(focused)
+        Spacer(Modifier.width(14.dp))
+        Text(
+            label, style = MaterialTheme.typography.titleMedium, color = if (focused) brand.background else brand.text,
+            maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f),
+        )
+        trailing(focused)
+    }
+}
+
+/**
+ * "Who's watching?": a row of big circles, the person last watching focused. It stands in
+ * front of Home at launch when the setting asks, or when that person has a PIN.
+ */
+@Composable
+fun WhoIsWatching(session: Session) {
+    val brand = LocalBrand.current
+    val scope = rememberCoroutineScope()
+    val activity = LocalActivity.current
+    val phone = LocalPhone.current
+    val focus = remember { FocusRequester() }
+    // Back leaves the app, as on Home: nobody is let in without choosing.
+    BackHandler { activity?.moveTaskToBack(true) }
+    Column(
+        Modifier.fillMaxSize().background(brand.background).then(if (phone) Modifier.systemBarsPadding() else Modifier).padding(horizontal = 48.dp, vertical = 27.dp),
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.Center,
+    ) {
+        Text("Who's watching?", style = MaterialTheme.typography.displaySmall, color = brand.text, textAlign = TextAlign.Center)
+        Spacer(Modifier.height(48.dp))
+        val size = if (phone) 88.dp else 128.dp
+        Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(if (phone) 20.dp else 40.dp)) {
+            session.people.forEach { person ->
+                PickerItem(
+                    onClick = { scope.launch { session.choose(person.key) } },
+                    modifier = if (person.key == session.picker) Modifier.focusRequester(focus) else Modifier,
+                    circle = { Avatar(person, size) },
+                    name = person.shownName,
+                    label = when {
+                        person.kids -> "Kids"
+                        person.pinSet -> "PIN"
+                        else -> null
+                    },
+                    locked = person.pinSet && !person.kids,
+                    size = size,
+                )
+            }
+            PickerItem(
+                onClick = { session.addPerson() },
+                circle = { AddCircle(size, brand.text) },
+                name = "Add person",
+                label = null,
+                locked = false,
+                size = size,
+            )
+        }
+    }
+    InitialFocus(focus, session.picker)
+}
+
+@Composable
+private fun PickerItem(
+    onClick: () -> Unit,
+    circle: @Composable () -> Unit,
+    name: String,
+    label: String?,
+    locked: Boolean,
+    size: Dp,
+    modifier: Modifier = Modifier,
+) {
+    val brand = LocalBrand.current
+    var focused by remember { mutableStateOf(false) }
+    Column(
+        modifier.widthIn(min = size + 16.dp).onFocusChanged { focused = it.isFocused }
+            .clickable(remember { MutableInteractionSource() }, indication = null, role = Role.Button, onClick = onClick)
+            .semantics(mergeDescendants = true) {},
+        horizontalAlignment = Alignment.CenterHorizontally,
+    ) {
+        Box(Modifier.border(BorderStroke(5.dp, if (focused) Amber else Color.Transparent), CircleShape).padding(9.dp)) { circle() }
+        Spacer(Modifier.height(12.dp))
+        Text(name, style = MaterialTheme.typography.titleLarge, color = if (focused) Amber else brand.text, maxLines = 1, overflow = TextOverflow.Ellipsis)
+        Spacer(Modifier.height(4.dp))
+        // The same height with or without a label, so the names line up.
+        Row(Modifier.height(20.dp), verticalAlignment = Alignment.CenterVertically) {
+            if (label != null) {
+                if (locked) {
+                    Icon(Icons.Outlined.Lock, contentDescription = null, tint = brand.textMuted, modifier = Modifier.size(16.dp))
+                    Spacer(Modifier.width(4.dp))
+                }
+                Text(label, style = MaterialTheme.typography.labelMedium, color = brand.textMuted)
+            }
+        }
+    }
+}
+
+/**
+ * The PIN keypad: the person's circle and [title], four dots, then 1 to 9, an empty cell, 0
+ * and Delete. No Back key on screen: the remote's Back cancels. The remote's number keys type
+ * too. Four digits send [onPin]; a new [attempt] clears them.
+ */
+@Composable
+fun PinPad(person: Person, title: String, message: String?, busy: Boolean, attempt: Int, onPin: (String) -> Unit, onBack: () -> Unit) {
+    val brand = LocalBrand.current
+    val phone = LocalPhone.current
+    var digits by remember(attempt) { mutableStateOf("") }
+    val first = remember { FocusRequester() }
+    fun type(d: Char) {
+        if (busy || digits.length >= 4) return
+        digits += d
+        if (digits.length == 4) onPin(digits)
+    }
+    fun delete() {
+        if (!busy) digits = digits.dropLast(1)
+    }
+    FullScreen(onBack) {
+        Column(
+            Modifier.align(Alignment.Center).verticalScroll(rememberScrollState()).padding(horizontal = 48.dp, vertical = 27.dp)
+                .onPreviewKeyEvent { e ->
+                    if (e.type != KeyEventType.KeyDown) return@onPreviewKeyEvent false
+                    val d = digitOf(e.key)
+                    when {
+                        d != null -> { type(d); true }
+                        e.key == Key.Backspace || e.key == Key.Delete -> { delete(); true }
+                        else -> false
+                    }
+                },
+            horizontalAlignment = Alignment.CenterHorizontally,
+        ) {
+            Avatar(person, if (phone) 64.dp else 80.dp)
+            Spacer(Modifier.height(12.dp))
+            Text(title, style = MaterialTheme.typography.headlineSmall, color = brand.text, textAlign = TextAlign.Center)
+            Spacer(Modifier.height(16.dp))
+            Row(
+                Modifier.semantics { contentDescription = "${digits.length} of 4 digits" },
+                horizontalArrangement = Arrangement.spacedBy(16.dp),
+            ) {
+                repeat(4) { i ->
+                    Box(
+                        Modifier.size(16.dp).clip(CircleShape)
+                            .background(if (i < digits.length) brand.text else Color.Transparent)
+                            .border(BorderStroke(2.dp, brand.text), CircleShape),
+                    )
+                }
+            }
+            Spacer(Modifier.height(12.dp))
+            Text(message ?: "", style = MaterialTheme.typography.bodyLarge, color = ErrorText, textAlign = TextAlign.Center, modifier = Modifier.height(26.dp))
+            Spacer(Modifier.height(12.dp))
+            val keys = listOf("1", "2", "3", "4", "5", "6", "7", "8", "9", "", "0", "Delete")
+            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                keys.chunked(3).forEach { row ->
+                    Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                        row.forEach { k ->
+                            when (k) {
+                                "" -> Spacer(Modifier.size(width = 96.dp, height = 60.dp))
+                                "Delete" -> PadKey(k, onClick = { delete() })
+                                else -> PadKey(k, modifier = if (k == "1") Modifier.focusRequester(first) else Modifier, onClick = { type(k[0]) })
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        InitialFocus(first)
+    }
+}
+
+private fun digitOf(key: Key): Char? = when (key) {
+    Key.Zero, Key.NumPad0 -> '0'
+    Key.One, Key.NumPad1 -> '1'
+    Key.Two, Key.NumPad2 -> '2'
+    Key.Three, Key.NumPad3 -> '3'
+    Key.Four, Key.NumPad4 -> '4'
+    Key.Five, Key.NumPad5 -> '5'
+    Key.Six, Key.NumPad6 -> '6'
+    Key.Seven, Key.NumPad7 -> '7'
+    Key.Eight, Key.NumPad8 -> '8'
+    Key.Nine, Key.NumPad9 -> '9'
+    else -> null
+}
+
+@Composable
+private fun PadKey(label: String, modifier: Modifier = Modifier, onClick: () -> Unit) {
+    val brand = LocalBrand.current
+    var focused by remember { mutableStateOf(false) }
+    Box(
+        modifier.size(width = 96.dp, height = 60.dp).clip(RoundedCornerShape(14.dp))
+            .background(if (focused) brand.focus else brand.surface)
+            .onFocusChanged { focused = it.isFocused }
+            .clickable(remember { MutableInteractionSource() }, indication = null, role = Role.Button, onClick = onClick),
+        contentAlignment = Alignment.Center,
+    ) {
+        Text(
+            label,
+            style = if (label.length == 1) MaterialTheme.typography.headlineSmall else MaterialTheme.typography.titleMedium,
+            color = if (focused) brand.background else brand.text,
+        )
+    }
+}
+
+/** A PIN before switching to its person. */
+@Composable
+private fun SwitchPin(session: Session, step: PeopleStep.Pin) {
+    val scope = rememberCoroutineScope()
+    var message by remember { mutableStateOf<String?>(null) }
+    var busy by remember { mutableStateOf(false) }
+    var attempt by remember { mutableIntStateOf(0) }
+    PinPad(
+        step.person, "${step.person.shownName}'s PIN", message, busy, attempt,
+        onPin = { pin ->
+            busy = true
+            scope.launch {
+                val outcome = session.enterPin(step, pin)
+                message = outcome.message
+                busy = false
+                attempt++
+            }
+        },
+        onBack = { session.closeStep() },
+    )
+}
+
+/**
+ * Adding a person: the same pairing as sign-in, approved on their own phone or computer,
+ * signed in as themselves. Back ends the code.
+ */
+@Composable
+private fun AddPersonScreen(session: Session) {
+    val brand = LocalBrand.current
+    val phone = LocalPhone.current
+    val state = rememberPairing(session) { pairing, me -> session.paired(pairing, me) }
+    FullScreen(onBack = { session.closeStep() }) {
+        Column(
+            // The TV's safe area: nothing within 48 dp of the sides or 27 dp of the top and bottom.
+            Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(horizontal = if (phone) 24.dp else 48.dp, vertical = 27.dp),
+        ) {
+            Text("Add a person to this TV", style = MaterialTheme.typography.displaySmall, color = brand.text)
+            Spacer(Modifier.height(24.dp))
+            val steps: @Composable () -> Unit = {
+                Text(
+                    "On their phone or computer, signed in as themselves: open ${session.server.removePrefix("https://")}/pair and type the code, or scan it with their phone's camera.",
+                    style = MaterialTheme.typography.titleLarge, color = brand.text,
+                )
+            }
+            val code: @Composable () -> Unit = {
+                Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                    val p = state.pair
+                    val error = state.error
+                    when {
+                        error != null -> {
+                            Text(error, style = MaterialTheme.typography.titleMedium, color = ErrorText, textAlign = TextAlign.Center)
+                            Spacer(Modifier.height(16.dp))
+                            Button(onClick = { state.retry() }, modifier = Modifier.tap { state.retry() }) { Text("Try again") }
+                        }
+                        p == null -> Text("Getting a code…", style = MaterialTheme.typography.titleMedium, color = brand.textMuted)
+                        else -> {
+                            PairCode(session, p, if (phone) 180.dp else 220.dp)
+                            Spacer(Modifier.height(20.dp))
+                            Text(p.code, style = MaterialTheme.typography.displayMedium.copy(letterSpacing = 6.sp), color = brand.text)
+                        }
+                    }
+                }
+            }
+            if (phone) {
+                steps()
+                Spacer(Modifier.height(24.dp))
+                Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) { code() }
+            } else {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Box(Modifier.weight(1f)) { steps() }
+                    Spacer(Modifier.width(56.dp))
+                    code()
+                }
+            }
+            Spacer(Modifier.height(24.dp))
+            val minutes = ((state.pair?.expiresIn ?: 600) + 59) / 60
+            Text("Code works for $minutes ${if (minutes == 1) "minute" else "minutes"}", style = MaterialTheme.typography.bodyLarge, color = brand.textMuted)
+        }
+    }
+}
+
+/**
+ * Settings › People on this TV: a row per person, with the PIN buttons on the person
+ * watching's row and Remove from this TV on every row, then the "ask who's watching" switch.
+ * Down from any button lands on the next row.
+ */
+@Composable
+fun PeopleSettings(session: Session, askRow: @Composable (FocusRequester) -> Unit) {
+    val brand = LocalBrand.current
+    val scope = rememberCoroutineScope()
+    val people = session.people
+    val rowFocus = remember(people.size) { List(people.size) { FocusRequester() } }
+    val askFocus = remember { FocusRequester() }
+    var removing by remember { mutableStateOf<Person?>(null) }
+    var pinChange by remember { mutableStateOf<PinChange?>(null) }
+    val buttonColors = ButtonDefaults.colors(
+        containerColor = brand.surface.copy(alpha = 0.85f), contentColor = brand.text,
+        focusedContainerColor = brand.focus, focusedContentColor = brand.background,
+    )
+    Column(verticalArrangement = Arrangement.spacedBy(14.dp)) {
+        people.forEachIndexed { i, person ->
+            val isCurrent = person.key == session.current?.key
+            val down = rowFocus.getOrNull(i + 1) ?: askFocus
+            val nav = Modifier.focusProperties { this.down = down }
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Avatar(person, 40.dp)
+                    Spacer(Modifier.width(12.dp))
+                    Text(
+                        person.shownName + if (isCurrent) " (you)" else "",
+                        style = MaterialTheme.typography.titleMedium, color = brand.text,
+                        maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f, fill = false),
+                    )
+                    Spacer(Modifier.width(10.dp))
+                    when {
+                        person.kids -> Chip("Kids · no PIN", brand.textMuted)
+                        person.pinSet -> Chip("PIN", brand.textMuted)
+                    }
+                }
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    var first = true
+                    fun Modifier.lead(): Modifier = (if (first) focusRequester(rowFocus[i]) else this).then(nav).also { first = false }
+                    if (isCurrent && !person.kids) {
+                        val mode = if (person.pinSet) PinChange.Change else PinChange.Set
+                        Button(onClick = { pinChange = mode }, colors = buttonColors, modifier = Modifier.lead().tap { pinChange = mode }) {
+                            Text(if (person.pinSet) "Change PIN" else "Set PIN")
+                        }
+                        if (person.pinSet) {
+                            Button(onClick = { pinChange = PinChange.Off }, colors = buttonColors, modifier = Modifier.lead().tap { pinChange = PinChange.Off }) {
+                                Text("Turn off PIN")
+                            }
+                        }
+                    }
+                    Button(onClick = { removing = person }, colors = buttonColors, modifier = Modifier.lead().tap { removing = person }) {
+                        Text("Remove from this TV")
+                    }
+                }
+            }
+        }
+        askRow(askFocus)
+    }
+    removing?.let { person ->
+        val cancel = remember { FocusRequester() }
+        ChoiceDialog("Remove ${person.shownName} from this TV?", onDismiss = { removing = null }) {
+            Text(
+                "Their sign-in on this TV ends. They can add themselves again with their phone.",
+                style = MaterialTheme.typography.bodyMedium, color = brand.textMuted,
+            )
+            ChoiceButton("Remove") {
+                removing = null
+                scope.launch { session.remove(person.key) }
+            }
+            ChoiceButton("Cancel", focus = cancel) { removing = null }
+        }
+    }
+    pinChange?.let { mode ->
+        session.current?.let { person -> PinChangeScreen(session, person, mode) { pinChange = null } }
+    }
+}
+
+enum class PinChange { Set, Change, Off }
+
+/**
+ * Setting, changing or turning off the PIN of the person watching: the current PIN first
+ * when there is one, then the new one twice.
+ */
+@Composable
+private fun PinChangeScreen(session: Session, person: Person, mode: PinChange, onDone: () -> Unit) {
+    val scope = rememberCoroutineScope()
+    var stage by remember { mutableStateOf(if (person.pinSet) Stage.Current else Stage.New) }
+    var current by remember { mutableStateOf<String?>(null) }
+    var fresh by remember { mutableStateOf("") }
+    var message by remember { mutableStateOf<String?>(null) }
+    var busy by remember { mutableStateOf(false) }
+    var attempt by remember { mutableIntStateOf(0) }
+    val title = when (stage) {
+        Stage.Current -> "${person.shownName}'s current PIN"
+        Stage.New -> "Choose a new PIN"
+        Stage.Confirm -> "Enter the new PIN again"
+    }
+    fun next(s: Stage, error: String? = null) {
+        stage = s
+        message = error
+        attempt++
+    }
+    suspend fun save(pin: String?) {
+        val outcome = session.changePin(pin, current)
+        when (outcome) {
+            PinOutcome.Ok -> onDone()
+            PinOutcome.Wrong -> next(Stage.Current, outcome.message)
+            else -> next(if (pin == null) Stage.Current else Stage.New, outcome.message)
+        }
+    }
+    PinPad(person, title, message, busy, attempt, onPin = { pin ->
+        busy = true
+        scope.launch {
+            when (stage) {
+                Stage.Current -> {
+                    val outcome = session.checkPin(pin)
+                    if (outcome == PinOutcome.Ok) {
+                        current = pin
+                        if (mode == PinChange.Off) save(null) else next(Stage.New)
+                    } else {
+                        next(Stage.Current, outcome.message)
+                    }
+                }
+                Stage.New -> {
+                    fresh = pin
+                    next(Stage.Confirm)
+                }
+                Stage.Confirm -> if (pin != fresh) next(Stage.New, "The PINs didn't match. Choose a new PIN.") else save(pin)
+            }
+            busy = false
+        }
+    }, onBack = onDone)
+}
+
+private enum class Stage { Current, New, Confirm }

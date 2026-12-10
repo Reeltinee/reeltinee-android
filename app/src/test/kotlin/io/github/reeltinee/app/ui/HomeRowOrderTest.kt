@@ -10,7 +10,7 @@ import org.junit.Test
 
 class HomeRowOrderTest {
     private val defaultIds = listOf(
-        "continue_watching", "unfinished_series", "your_channels", "favorites", "top_rated", "new_films", "new_episodes",
+        "continue_watching", "unfinished_series", "your_channels", "sports_now", "favorites", "top_rated", "new_films", "new_episodes",
         "because_you_watched",
     )
 
@@ -48,7 +48,7 @@ class HomeRowOrderTest {
         // Rows missing from a short list are placed as the server places them, each shown.
         val short = HomeRowOrder.resolve(listOf(HomeRowPref("new_films"), HomeRowPref("favorites", true)))
         assertEquals(
-            listOf("new_films", "new_episodes", "because_you_watched", "continue_watching", "unfinished_series", "your_channels", "favorites", "top_rated"),
+            listOf("new_films", "new_episodes", "because_you_watched", "continue_watching", "unfinished_series", "your_channels", "sports_now", "favorites", "top_rated"),
             ids(short),
         )
         assertEquals(listOf("favorites"), short.filter { it.hidden }.map { it.id })
@@ -93,5 +93,19 @@ class HomeRowOrderTest {
         val hidden = HomeRowOrder.setHidden(out, "because_you_watched", true)
         assertEquals(false, "because_you_watched" in HomeRowOrder.visible(hidden))
         assertEquals("because_you_watched", HomeRowOrder.move(out, "because_you_watched", -1)[out.size - 2].id)
+    }
+
+    /** Games on now follows Your channels (server 1.17.0), and a server without the sports view never lists it. */
+    @Test fun gamesOnNowFollowsYourChannelsOnlyWithTheSportsView() {
+        assertEquals("Games on now", HomeRowOrder.label("sports_now"))
+        val withSports = ids(HomeRowOrder.resolve(null, HomeRowOrder.forServer(true)))
+        assertEquals(withSports.indexOf("your_channels") + 1, withSports.indexOf("sports_now"))
+        val without = ids(HomeRowOrder.resolve(listOf(HomeRowPref("sports_now"), HomeRowPref("favorites")), HomeRowOrder.forServer(false)))
+        assertEquals(defaultIds.size - 1, without.size)
+        assertEquals(false, "sports_now" in without)
+        // A saved list from before the row: it takes its place after Your channels, shown.
+        val old = HomeRowOrder.resolve(listOf(HomeRowPref("your_channels"), HomeRowPref("favorites", true)))
+        assertEquals(listOf("your_channels", "sports_now", "favorites"), ids(old).filter { it in setOf("your_channels", "sports_now", "favorites") })
+        assertEquals(false, old.first { it.id == "sports_now" }.hidden)
     }
 }

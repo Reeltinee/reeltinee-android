@@ -77,10 +77,15 @@ import io.github.reeltinee.app.ui.screens.HomeScreen
 import io.github.reeltinee.app.ui.screens.LibraryTab
 import io.github.reeltinee.app.ui.screens.LiveScreen
 import io.github.reeltinee.app.ui.screens.PairScreen
+import io.github.reeltinee.app.ui.screens.PeopleSteps
+import io.github.reeltinee.app.ui.screens.PhonePersonButton
+import io.github.reeltinee.app.ui.screens.SwitchPersonButton
+import io.github.reeltinee.app.ui.screens.WhoIsWatching
 import io.github.reeltinee.app.ui.screens.PlayerScreen
 import io.github.reeltinee.app.ui.screens.SearchScreen
 import io.github.reeltinee.app.ui.screens.ServerScreen
 import io.github.reeltinee.app.ui.screens.SettingsScreen
+import io.github.reeltinee.app.ui.screens.SportsScreen
 import kotlinx.coroutines.launch
 
 /** What plays: a channel live (with the guide's channels to zap through), a past program, or a title. */
@@ -118,8 +123,21 @@ val LocalNav = androidx.compose.runtime.staticCompositionLocalOf<Nav> { error("n
 /** Counts returns to the tabs from a screen on top, for screens that reload then. */
 val LocalReturns = androidx.compose.runtime.compositionLocalOf { 0 }
 
-/** The tabs: the same three places as web and Apple, then Search and Settings. */
-enum class Section(val label: String) { Home("Home"), Live("Live TV"), Library("Library"), Search("Search"), Settings("Settings") }
+/** Whether the server has the sports view (1.17.0): an older one answers 404 and Sports stays hidden. */
+val LocalSportsAvailable = androidx.compose.runtime.compositionLocalOf { false }
+
+/** A screen (a detail, the player) covers the tabs: what refreshes on its own waits until it closes. */
+val LocalCovered = androidx.compose.runtime.compositionLocalOf { false }
+
+/**
+ * The tabs: the same places as web and Apple, then Search and Settings. Sports is a TV tab only
+ * with a server that has the sports view (1.17.0); a phone has it as a part of Live TV.
+ */
+enum class Section(val label: String) { Home("Home"), Live("Live TV"), Sports("Sports"), Library("Library"), Search("Search"), Settings("Settings") }
+
+/** The tabs this device shows: Sports only on a TV, and only when the server has the sports view. */
+internal fun sections(phone: Boolean, sports: Boolean): List<Section> =
+    Section.entries.filter { it != Section.Sports || (!phone && sports) }
 
 @Composable
 fun ReeltineeApp(session: Session) {
@@ -128,9 +146,12 @@ fun ReeltineeApp(session: Session) {
         when (session.phase) {
             Phase.NoServer -> ServerScreen(session)
             Phase.SignedOut -> ProvideServices(session.client) { PairScreen(session) }
-            Phase.SignedIn -> ProvideServices(session.client) { SignedIn(session) }
+            // Nobody's Home loads behind "Who's watching?"; each person's screens start afresh.
+            Phase.SignedIn -> if (session.picker != null) WhoIsWatching(session)
+            else androidx.compose.runtime.key(session.current?.key) { ProvideServices(session.client) { SignedIn(session) } }
         }
     }
+    if (session.phase == Phase.SignedIn) PeopleSteps(session)
     if (LocalPhone.current) {
         session.pendingPair?.let { link ->
             androidx.compose.runtime.key(link) { PairApprovalDialog(session, link) }
@@ -143,7 +164,8 @@ fun ReeltineeApp(session: Session) {
 private fun SignedIn(session: Session) {
     val routes = remember { mutableStateListOf<Route>() }
     val returns = remember { androidx.compose.runtime.mutableIntStateOf(0) }
-    var tab by rememberSaveable { mutableIntStateOf(0) }
+    // The open tab by name, so it stays put when the Sports tab comes or goes.
+    var section by rememberSaveable { androidx.compose.runtime.mutableStateOf(Section.Home.name) }
     val activity = androidx.activity.compose.LocalActivity.current
     val nav = remember {
         Nav(
@@ -157,6 +179,14 @@ private fun SignedIn(session: Session) {
         )
     }
     val phone = LocalPhone.current
+    // Whether the server has the sports view: a 404 from an older server hides Sports everywhere.
+    var sports by remember(session.client) { androidx.compose.runtime.mutableStateOf(false) }
+    LaunchedEffect(session.client, returns.intValue) {
+        if (!sports) sports = runCatching { session.client.sports(live = true) != null }.getOrDefault(false)
+    }
+    val shownSections = sections(phone, sports)
+    val tab = shownSections.indexOfFirst { it.name == section }.coerceAtLeast(0)
+    val onTab: (Int) -> Unit = { section = shownSections[it].name }
     val tabFocus = remember { FocusRequester() }
     // Down from any tab lands in that tab's screen, on its first control (Live TV: Guide | Recordings),
     // wherever that control sits under the bar.
@@ -181,7 +211,7 @@ private fun SignedIn(session: Session) {
         )
     }
 
-    androidx.compose.runtime.CompositionLocalProvider(LocalNav provides nav, LocalReturns provides returns.intValue, LocalGuideCategories provides guideCategories) {
+    androidx.compose.runtime.CompositionLocalProvider(LocalNav provides nav, LocalReturns provides returns.intValue, LocalGuideCategories provides guideCategories, LocalSportsAvailable provides sports) {
         val top = routes.lastOrNull()
         // Registered before the screens, so a screen's own Back (the player's overlay) comes first.
         // Google TV's Back: a screen on top closes; in a tab, focus goes back up to the tabs;
@@ -189,10 +219,10 @@ private fun SignedIn(session: Session) {
         BackHandler(enabled = top == null) {
             when {
                 // A phone: Back goes to Home, then leaves.
-                phone && tab != 0 -> tab = 0
+                phone && tab != 0 -> onTab(0)
                 phone -> activity?.moveTaskToBack(true)
                 !tabsFocused -> runCatching { tabFocus.requestFocus() }
-                tab != 0 -> tab = 0
+                tab != 0 -> onTab(0)
                 else -> activity?.moveTaskToBack(true)
             }
         }
@@ -208,20 +238,23 @@ private fun SignedIn(session: Session) {
         Box(Modifier.fillMaxSize()) {
             // Under a screen on top, the tabs keep their state but are neither drawn nor read out (TalkBack).
             val covered = if (top != null) Modifier.clearAndSetSemantics { }.graphicsLayer { alpha = 0f } else Modifier
+            androidx.compose.runtime.CompositionLocalProvider(LocalCovered provides (top != null)) {
             Column(Modifier.fillMaxSize().then(covered)) {
                 // A phone: the brand at the top, the tabs at the bottom under a thumb.
-                if (phone) PhoneHeader()
-                else TopBar(tab, onTab = { tab = it }, tabFocus, contentFocus, onFocusChanged = { tabsFocused = it })
+                if (phone) PhoneHeader(session)
+                else TopBar(session, shownSections, tab, onTab = onTab, tabFocus, contentFocus, onFocusChanged = { tabsFocused = it })
                 Box(Modifier.fillMaxWidth().weight(1f).focusRequester(contentFocus).focusRestorer().focusGroup()) {
-                    when (Section.entries[tab]) {
+                    when (shownSections[tab]) {
                         Section.Home -> HomeScreen()
                         Section.Live -> LiveScreen()
+                        Section.Sports -> SportsScreen()
                         Section.Library -> LibraryTab()
                         Section.Search -> SearchScreen()
                         Section.Settings -> SettingsScreen(session)
                     }
                 }
-                if (phone) BottomBar(tab, onTab = { tab = it })
+                if (phone) BottomBar(shownSections, tab, onTab = onTab)
+            }
             }
             if (top != null) {
                 // A screen on top keeps the remote to itself: focus never wanders to the tabs under it.
@@ -251,8 +284,10 @@ private fun SignedIn(session: Session) {
 }
 
 @Composable
-private fun TopBar(tab: Int, onTab: (Int) -> Unit, tabFocus: FocusRequester, contentFocus: FocusRequester, onFocusChanged: (Boolean) -> Unit) {
+private fun TopBar(session: Session, sections: List<Section>, tab: Int, onTab: (Int) -> Unit, tabFocus: FocusRequester, contentFocus: FocusRequester, onFocusChanged: (Boolean) -> Unit) {
     val brand = LocalBrand.current
+    val settingsTab = remember { FocusRequester() }
+    val switchPerson = remember { FocusRequester() }
     // The tab with the remote's focus: the pill follows it while the row has
     // focus (on a real TV box).
     var focusedTab by remember { mutableIntStateOf(tab) }
@@ -274,11 +309,16 @@ private fun TopBar(tab: Int, onTab: (Int) -> Unit, tabFocus: FocusRequester, con
                 )
             },
         ) {
-            Section.entries.forEachIndexed { i, t ->
+            sections.forEachIndexed { i, t ->
                 Tab(
                     selected = i == tab,
                     // Each tab, not the row: a focus search starts from the focused tab.
-                    modifier = Modifier.focusProperties { down = contentFocus }.onFocusChanged { if (it.isFocused) focusedTab = i },
+                    modifier = Modifier.focusProperties {
+                        down = contentFocus
+                        // Right from the gear: Switch person, next to it.
+                        if (t == Section.Settings) right = switchPerson
+                    }.then(if (t == Section.Settings) Modifier.focusRequester(settingsTab) else Modifier)
+                        .onFocusChanged { if (it.isFocused) focusedTab = i },
                     // A tab opens on OK, not on focus, so passing along the bar reloads nothing.
                     onFocus = {},
                     onClick = { onTab(i) },
@@ -297,31 +337,49 @@ private fun TopBar(tab: Int, onTab: (Int) -> Unit, tabFocus: FocusRequester, con
                 }
             }
         }
+        Spacer(Modifier.width(16.dp))
+        SwitchPersonButton(
+            session,
+            Modifier.focusRequester(switchPerson).focusProperties {
+                down = contentFocus
+                left = settingsTab
+            },
+        )
     }
-    LaunchedEffect(Unit) { runCatching { tabFocus.requestFocus() } }
+    // The tabs are laid out a frame or so after the bar (TabRow composes them as it measures),
+    // and until then Switch person is the bar's only focusable, so the window's first focus lands
+    // there. Ask again each frame until the tabs take it.
+    LaunchedEffect(Unit) {
+        repeat(10) {
+            if (runCatching { tabFocus.requestFocus() }.getOrDefault(false)) return@LaunchedEffect
+            withFrameNanos { }
+        }
+    }
 }
 
-/** A phone's slim header: the wordmark, below the status bar. */
+/** A phone's slim header: the wordmark, below the status bar, and the person watching. */
 @Composable
-private fun PhoneHeader() {
-    Row(Modifier.fillMaxWidth().statusBarsPadding().padding(start = Gutter, end = Gutter, top = 8.dp, bottom = 4.dp)) {
+private fun PhoneHeader(session: Session) {
+    Row(Modifier.fillMaxWidth().statusBarsPadding().padding(start = Gutter, end = Gutter, top = 8.dp, bottom = 4.dp), verticalAlignment = Alignment.CenterVertically) {
         Image(painterResource(LocalBrand.current.wordmark), contentDescription = "Reeltinee", modifier = Modifier.height(26.dp))
+        Spacer(Modifier.weight(1f))
+        PhonePersonButton(session)
     }
 }
 
 /** A phone's tabs: the same five places as the TV's top bar, along the bottom. */
 @Composable
-private fun BottomBar(tab: Int, onTab: (Int) -> Unit) {
+private fun BottomBar(sections: List<Section>, tab: Int, onTab: (Int) -> Unit) {
     val brand = LocalBrand.current
     Row(
         Modifier.fillMaxWidth().background(brand.surface).navigationBarsPadding().height(64.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        Section.entries.forEachIndexed { i, s ->
+        sections.forEachIndexed { i, s ->
             val on = i == tab
             val icon = when (s) {
                 Section.Home -> Icons.Outlined.Home
-                Section.Live -> Icons.Outlined.LiveTv
+                Section.Live, Section.Sports -> Icons.Outlined.LiveTv
                 Section.Library -> Icons.Outlined.VideoLibrary
                 Section.Search -> Icons.Outlined.Search
                 Section.Settings -> Icons.Outlined.Settings

@@ -50,6 +50,9 @@ import io.github.reeltinee.app.api.HomeRowPref
 import io.github.reeltinee.app.api.HomeRows
 import io.github.reeltinee.app.api.LibraryItem
 import io.github.reeltinee.app.api.NowNext
+import io.github.reeltinee.app.api.SportsGame
+import io.github.reeltinee.app.api.SportsView
+import io.github.reeltinee.app.ui.LocalCovered
 import io.github.reeltinee.app.ui.Centered
 import io.github.reeltinee.app.ui.Format
 import io.github.reeltinee.app.ui.Gutter
@@ -106,6 +109,12 @@ fun HomeScreen() {
     // The person's own row order (null: an older server, or not asked yet), set together with home.
     var rowPrefs by remember { mutableStateOf<List<HomeRowPref>?>(null) }
     var nn by remember { mutableStateOf<Map<String, NowNext>>(emptyMap()) }
+    // Games on now (server 1.17.0): live games on the person's channels; null from an older server.
+    var games by remember { mutableStateOf<SportsView?>(null) }
+    var hideScores by remember { mutableStateOf(false) }
+    // Games revealed by a long press while Home is up; never saved.
+    var revealed by remember { mutableStateOf<Set<String>>(emptySet()) }
+    val covered = LocalCovered.current
     // The clock the live cards draw from: their airtime bars move, and a program that ends leaves.
     var now by remember { mutableStateOf(Instant.now()) }
     LaunchedEffect(Unit) { while (true) { delay(30_000); now = Instant.now() } }
@@ -116,9 +125,11 @@ fun HomeScreen() {
     val shown = remember(rowPrefs) { HomeRowOrder.visible(rowPrefs) }
     LaunchedEffect(client, returns) {
         coroutineScope {
-            val prefs = async { try { client.preferences().homeRows } catch (e: CancellationException) { throw e } catch (_: Exception) { null } }
+            val prefs = async { try { client.preferences() } catch (e: CancellationException) { throw e } catch (_: Exception) { null } }
             val loaded = nav.load { client.home() }
-            rowPrefs = prefs.await()
+            val p = prefs.await()
+            rowPrefs = p?.homeRows
+            hideScores = p?.sportsHideScores ?: false
             loaded
                 .onSuccess { home = it; message = null }
                 .onFailure { message = it.message ?: "Couldn't reach your server." }
@@ -136,6 +147,15 @@ fun HomeScreen() {
             nn = got.filterNotNull().toMap()
             now = Instant.now()
             delay(HomeModel.refreshInMs(nn.values, now))
+        }
+    }
+
+    // The live games, every 30 s while some are on (2 minutes otherwise), not while the player covers Home.
+    LaunchedEffect(client, shown, covered, returns) {
+        if (HomeRowOrder.SPORTS_NOW !in shown || covered) return@LaunchedEffect
+        while (true) {
+            games = try { client.sports(live = true) } catch (e: CancellationException) { throw e } catch (_: Exception) { games }
+            delay(SportsModel.refreshMs(games))
         }
     }
 
@@ -157,12 +177,13 @@ fun HomeScreen() {
     val newFilms = remember(h, shown) { if (on(HomeRowOrder.NEW_FILMS)) HomeModel.newFilms(h) else emptyList() }
     val newEpisodes = remember(h, shown) { if (on(HomeRowOrder.NEW_EPISODES)) HomeModel.newEpisodes(h) else emptyList() }
     val because = remember(h, shown) { if (on(HomeRowOrder.BECAUSE_YOU_WATCHED)) HomeModel.becauseRows(h) else emptyList() }
+    val sportsNow = remember(games, shown) { if (on(HomeRowOrder.SPORTS_NOW)) games?.games.orEmpty().filter { it.live && it.channels.isNotEmpty() } else emptyList() }
     if (shown.isEmpty()) {
         Centered("You've hidden every row on Home. Show them again in Settings.")
         return
     }
     if (cont.isEmpty() && seriesRow.isEmpty() && yours.isEmpty() && favorites.isEmpty() && topRated.isEmpty() &&
-        newFilms.isEmpty() && newEpisodes.isEmpty() && because.isEmpty()
+        newFilms.isEmpty() && newEpisodes.isEmpty() && because.isEmpty() && sportsNow.isEmpty()
     ) {
         Centered("Nothing here yet. Your server's films, shows and channels will show up here.")
         return
@@ -201,6 +222,14 @@ fun HomeScreen() {
             is StartCard -> f.item.let { i ->
                 Lead("START A SERIES", false, i.title, HomeModel.startLine(i), details[i.ref]?.first, null, details[i.ref]?.second)
             }
+            is SportsGame -> Lead(
+                f.league.ifBlank { SportsModel.sportLabel(f.sport) }.uppercase(), true, gameTitle(f),
+                listOfNotNull(
+                    if (f.scored) SportsModel.status(f, SportsModel.scoresShown(f, hideScores, revealed)) else "from the guide",
+                    f.channels.firstOrNull()?.let { "On ${it.channel.title}" },
+                ).joinToString("  ·  "),
+                null, null,
+            )
             is LibraryItem -> Lead(if (f.kind == "series") "SHOW" else "FILM", false, f.title,
                 listOfNotNull(f.year?.toString(), f.genres?.firstOrNull(), Format.rating(f.ratings?.imdb)).joinToString("  ·  ").ifEmpty { null },
                 details[f.ref]?.first, null, details[f.ref]?.second)
@@ -271,6 +300,7 @@ fun HomeScreen() {
                         HomeRowOrder.CONTINUE_WATCHING -> "cw".takeIf { cont.isNotEmpty() }
                         HomeRowOrder.UNFINISHED_SERIES -> "unfinished".takeIf { seriesRow.isNotEmpty() }
                         HomeRowOrder.YOUR_CHANNELS -> "yours".takeIf { yours.isNotEmpty() }
+                        HomeRowOrder.SPORTS_NOW -> "sports".takeIf { sportsNow.isNotEmpty() }
                         HomeRowOrder.BECAUSE_YOU_WATCHED -> because.firstOrNull()?.let(becauseKey)
                         else -> posters[id]?.takeIf { it.second.isNotEmpty() }?.first
                     }
@@ -302,6 +332,14 @@ fun HomeScreen() {
                         }
                         HomeRowOrder.YOUR_CHANNELS -> row("yours", HomeRowOrder.label(id), yours, { it.key }) { i, c ->
                             ContinueCard(c, details, now, entry("yours", i), onFocus = { focused = c }) { open(nav, c, lineup) }
+                        }
+                        HomeRowOrder.SPORTS_NOW -> row("sports", HomeRowOrder.label(id), sportsNow, { "g-${it.id}" }) { i, g ->
+                            HomeGameCard(
+                                g, games, SportsModel.scoresShown(g, hideScores, revealed), entry("sports", i),
+                                onFocus = { focused = g },
+                                onReveal = { if (hideScores) revealed = SportsModel.reveal(revealed, g.id) },
+                                onClick = { g.channels.firstOrNull()?.let { play(nav, it, g) } },
+                            )
                         }
                         HomeRowOrder.BECAUSE_YOU_WATCHED -> {
                             for (b in because) {

@@ -74,7 +74,8 @@ class ReeltineeClient(
     /** Bumped by signOut: a refresh begun before it stores nothing. */
     @Volatile private var authEpoch = 0
     /** Set by retire: the token store now belongs to another server's client. */
-    @Volatile private var retired = false
+    @Volatile var retired = false
+        private set
 
     /** Adds the bearer token to a request for the chosen server, never another host. */
     private val authInterceptor = Interceptor { chain ->
@@ -190,6 +191,32 @@ class ReeltineeClient(
         }
     }
 
+    // The signed-in person
+
+    suspend fun me(): Me = send("GET", "/api/v1/me")
+
+    /**
+     * Checks the person's PIN: returns when it's right (or they have none). Throws
+     * [ClientError.Server] 403 `wrong_pin`, or [ClientError.Busy] 429 after too many tries.
+     * A server before PINs (404) has none to check.
+     */
+    suspend fun verifyPin(pin: String) {
+        try {
+            sendUnit("POST", "/api/v1/me/pin/verify", fields("pin" to pin))
+        } catch (e: ClientError.Server) {
+            if (e.status != 404) throw e
+        }
+    }
+
+    /** Sets the person's PIN, or with null turns it off; [currentPin] when one is set. */
+    suspend fun setPin(pin: String?, currentPin: String?) {
+        val body = buildMap {
+            put("pin", pin?.let(::JsonPrimitive) ?: JsonNull)
+            if (currentPin != null) put("current_pin", JsonPrimitive(currentPin))
+        }
+        sendUnit("PUT", "/api/v1/me/pin", json.encodeToString(JsonObject.serializer(), JsonObject(body)))
+    }
+
     // Live TV
 
     suspend fun guide(from: Instant, to: Instant, category: String?, cursor: String?, limit: Int = 100): GuidePage {
@@ -204,7 +231,7 @@ class ReeltineeClient(
 
     /**
      * Every channel category, hidden ones too, in the person's order, each saying whether it is
-     * hidden (server 1.17.0): the guide categories editor's list.
+     * hidden (server 1.17.1): the guide categories editor's list.
      */
     suspend fun allChannelCategories(): List<Category> =
         send<CategoryList>("GET", "/api/v1/categories?kind=channel&all=true").categories
@@ -268,13 +295,36 @@ class ReeltineeClient(
     }
 
     /**
-     * Saves the person's guide categories, the whole list in their order (server 1.17.0); null puts
+     * Saves the person's guide categories, the whole list in their order (server 1.17.1); null puts
      * them back to the default. Other preferences stay as they are.
      */
     suspend fun setGuideCategories(categories: List<GuideCategoryPref>?): Preferences {
         val value = if (categories == null) JsonNull else json.encodeToJsonElement(ListSerializer(GuideCategoryPref.serializer()), categories)
         return send("PATCH", "/api/v1/me/preferences", json.encodeToString(JsonObject.serializer(), JsonObject(mapOf("guide_categories" to value))))
     }
+
+    // Sports (server 1.17.0)
+
+    /** The games on the viewer's channels (only those live with [live]); null from a server without the sports view (404). */
+    suspend fun sports(live: Boolean = false): SportsView? = try {
+        send<SportsView>("GET", if (live) "/api/v1/sports?live=1" else "/api/v1/sports")
+    } catch (e: ClientError.Server) {
+        if (e.status == 404) null else throw e
+    }
+
+    suspend fun sportsTeams(): List<SportsTeamEntry> = send<SportsTeamsList>("GET", "/api/v1/sports/teams").teams
+
+    suspend fun sportsStats(event: String): SportsStats = send("GET", "/api/v1/sports/stats?event=${q(event)}")
+
+    /** Saves the followed teams; other preferences stay as they are. */
+    suspend fun setSportsTeams(teams: List<FollowedTeam>): Preferences =
+        send("PATCH", "/api/v1/me/preferences", json.encodeToString(JsonObject.serializer(), JsonObject(mapOf(
+            "sports_teams" to json.encodeToJsonElement(ListSerializer(FollowedTeam.serializer()), teams),
+        ))))
+
+    /** Saves the no-spoiler switch; other preferences stay as they are. */
+    suspend fun setSportsHideScores(on: Boolean): Preferences =
+        send("PATCH", "/api/v1/me/preferences", json.encodeToString(JsonObject.serializer(), JsonObject(mapOf("sports_hide_scores" to JsonPrimitive(on)))))
 
     suspend fun landing(kind: String): LibraryLanding = send("GET", "/api/v1/library/landing?kind=$kind")
 

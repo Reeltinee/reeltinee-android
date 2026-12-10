@@ -10,7 +10,7 @@ phone, for touch).
 
 *Every day's a matinee.*
 
-> **Early build (0.8.1).** It has been tested on the Google TV and phone
+> **Early build (0.9.0).** It has been tested on the Google TV and phone
 > emulators and against a real Reeltinee server, but not yet on real TV hardware: a box's own
 > decoders, HDR, Dolby Vision, surround sound and performance are untested.
 > There is no store listing yet: install the signed APK from
@@ -26,6 +26,13 @@ phone, for touch).
   channel, left and right move through programs and through time, and
   channel categories sit in a row of chips. A program on now plays live; a
   past one in the channel's archive plays from its start.
+- **Sports** (with a server that has the sports view, 1.17.0 or newer): the
+  games on your own channels, live now and later today, filtered by sport or
+  by the teams you follow. Each game shows its score and clock when your
+  server has a scores source, and the channels that carry it; the focused
+  game's quick stats and channels sit beside the grid, and Select plays one.
+  **Hide scores** keeps every score and result out of sight on every device
+  (hold a game to reveal just that one), and Home gains a **Games on now** row.
 - **Films and shows**: rows by recently added, top rated and genre; detail
   pages with Resume, My list and Mark watched; seasons and episodes; More like
   this; search with the TV's keyboard or voice.
@@ -39,6 +46,15 @@ phone, for touch).
   appears in Google TV's own Continue watching row, and opens where you left it.
 - **Sign-in without typing a password**: type your server's address once, then
   approve the TV from your phone by scanning the code it shows.
+- **Who's watching?** Several people can share one TV, each signed in to their
+  own account: Switch person, next to Settings, lists them, and Add person pairs
+  another account the same way as sign-in, approved on that person's own phone or
+  computer. The app opens as the last person. A person can set a four-digit PIN
+  (Settings, People on this TV); switching to them asks for it, and so does opening
+  the app when they were the last one watching. Kids profiles are never asked for a
+  PIN (PINs need a server new enough to have them). "Ask who's watching when the app opens" (off by default) shows the picker at
+  every launch. Sign out signs everyone out of the TV; Remove from this TV signs out
+  one person.
 - Two themes, Mid-Century Modern and Sunset Matinee (Settings).
 
 The app asks the server for streams in a profile built from the device's own
@@ -51,7 +67,9 @@ The same app installs on Android phones and tablets and opens with its touch
 layout: the five tabs along the bottom, the same Home, guide, library and
 player, in portrait or landscape. Tap a card to open it, a program on now to
 watch it, the guide's ‹ and › to move through time, and the picture to show or
-hide the player's controls; drag along the bar to seek. To sign in, choose
+hide the player's controls; drag along the bar to seek. Sports is the part of
+Live TV after Guide: tap a game for its score, stats and channels, or a channel
+name to watch it. To sign in, choose
 **Approve in browser**: your server's Pair page opens, you sign in there if it
 asks and approve, and the app signs in by itself (or approve the code from any
 other device signed in to Reeltinee).

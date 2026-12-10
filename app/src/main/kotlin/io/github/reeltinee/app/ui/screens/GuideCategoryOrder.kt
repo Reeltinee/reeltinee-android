@@ -5,7 +5,7 @@ import io.github.reeltinee.app.api.GuideCategoryPref
 import io.github.reeltinee.app.api.Preferences
 
 /**
- * The person's guide categories (server 1.17.0): which channel categories the guide lists and in
+ * The person's guide categories (server 1.17.1): which channel categories the guide lists and in
  * what order. The server does the ordering and hiding in GET /api/v1/categories, so the guide needs
  * none of its own; this is the editor's list work, on the list `all=true` gives (every category,
  * in the person's order, each saying whether it is hidden).

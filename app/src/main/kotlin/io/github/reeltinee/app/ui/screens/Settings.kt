@@ -20,6 +20,7 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.unit.dp
 import androidx.tv.material3.Button
 import androidx.tv.material3.ButtonDefaults
@@ -59,13 +60,15 @@ fun SettingsScreen(session: Session) {
     // The person's Home rows, in order; null from a server before 1.11.0 (the section stays out).
     var rows by remember { mutableStateOf<List<HomeRowPref>?>(null) }
     var rowsError by remember { mutableStateOf<String?>(null) }
+    // Games on now is listed only for a server with the sports view.
+    val known = HomeRowOrder.forServer(io.github.reeltinee.app.ui.LocalSportsAvailable.current)
     // Skip intros automatically: "default", "on" or "off"; null from a server before 1.16.0 (the section stays out).
     var autoSkip by remember { mutableStateOf<String?>(null) }
     var autoSkipDefault by remember { mutableStateOf<Boolean?>(null) }
     var autoSkipError by remember { mutableStateOf<String?>(null) }
-    LaunchedEffect(client) {
+    LaunchedEffect(client, known) {
         val prefs = try { client.preferences() } catch (e: CancellationException) { throw e } catch (_: Exception) { null }
-        rows = prefs?.homeRows?.let { HomeRowOrder.resolve(it) }
+        rows = prefs?.homeRows?.let { HomeRowOrder.resolve(it, known) }
         autoSkip = prefs?.autoSkipIntros?.takeIf { it in AutoSkip.CHOICES }
         autoSkipDefault = prefs?.autoSkipIntrosDefault
     }
@@ -90,7 +93,7 @@ fun SettingsScreen(session: Session) {
     fun saveRows(next: List<HomeRowPref>?) {
         val before = rows ?: return
         if (next != null && next == before) return
-        rows = next ?: HomeRowOrder.resolve(null)
+        rows = next ?: HomeRowOrder.resolve(null, known)
         rowsError = null
         scope.launch {
             try {
@@ -109,6 +112,19 @@ fun SettingsScreen(session: Session) {
     val openGuideCategories = { nav.open(Route.GuideCategories) }
     Row(Modifier.fillMaxSize().padding(horizontal = Gutter, vertical = 16.dp)) {
         LazyColumn((if (phone) Modifier.fillMaxWidth() else Modifier.width(520.dp)).testTag("settings.list"), verticalArrangement = Arrangement.spacedBy(8.dp), contentPadding = PaddingValues(bottom = 32.dp)) {
+            item { Header(if (phone) "People on this phone" else "People on this TV") }
+            // One item, so every row is composed and Down from any button can reach the next row.
+            item(key = "people") {
+                PeopleSettings(session) { focus ->
+                    val toggle = { session.chooseAskOnLaunch(!session.askOnLaunch) }
+                    ListItem(
+                        selected = false, onClick = toggle, colors = colors, modifier = Modifier.focusRequester(focus).tap(toggle),
+                        headlineContent = { Text("Ask who's watching when the app opens") },
+                        supportingContent = { Text("Off: the app opens as the last person, and asks only for their PIN.") },
+                        trailingContent = { Switch(checked = session.askOnLaunch, onCheckedChange = null) },
+                    )
+                }
+            }
             item { Header("Theme") }
             ThemeChoice.entries.forEach { t ->
                 item {
@@ -152,7 +168,7 @@ fun SettingsScreen(session: Session) {
                 }
                 rowsError?.let { item { Text(it, style = MaterialTheme.typography.bodyMedium, color = brand.accentText) } }
             }
-            // Beside Home rows, the guide's categories (server 1.17.0): their own screen, as a source can send hundreds.
+            // Beside Home rows, the guide's categories (server 1.17.1): their own screen, as a source can send hundreds.
             if (guideCategories.supported == true) {
                 item { Header("Guide categories") }
                 item {
@@ -175,7 +191,7 @@ fun SettingsScreen(session: Session) {
                 ListItem(
                     selected = false, onClick = { scope.launch { session.signOut() } }, colors = colors, modifier = Modifier.tap { scope.launch { session.signOut() } },
                     headlineContent = { Text("Sign out") },
-                    supportingContent = { Text(if (phone) "This phone only." else "This TV only. Sign in again with your phone.") },
+                    supportingContent = { Text(if (phone) "Everyone on this phone." else "Everyone on this TV. Sign in again with your phone.") },
                 )
             }
             item { Header("About") }

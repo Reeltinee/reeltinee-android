@@ -71,6 +71,11 @@ class DemoFlowTest {
         }
     }
 
+    /** The Sports tab comes once the server answered that it has the sports view (the demo has). */
+    private fun waitForSportsTab() {
+        compose.waitUntilAtLeastOneExists(hasText("Sports"), 15_000)
+    }
+
     private fun press(vararg keys: String) {
         for (k in keys) {
             when (k) {
@@ -100,9 +105,10 @@ class DemoFlowTest {
     }
 
     /**
-     * Home's rows in the owner's order (2026-12-01; Because you watched last, 2026-12-08), labels in American English, Start a series after the unfinished ones, and none of the rows Home leaves out.
+     * Home's rows in the owner's order (2026-12-01; Because you watched last, 2026-12-08; Games on now after
+     * Your channels), labels in American English, Start a series after the unfinished ones, and none of the rows Home leaves out.
      */
-    @Test fun homeHasTheOwnersEightRows() {
+    @Test fun homeHasTheOwnersNineRows() {
         launch()
         waitFor("Continue Watching")
         waitFor("Unfinished series")
@@ -110,7 +116,7 @@ class DemoFlowTest {
         // Down moves a row at a time: from the tabs to Continue Watching, Unfinished series, then
         // Your channels and the rows after it, in order.
         press("down", "down")
-        for (row in listOf("Your channels", "Favorites", "Top rated you haven't seen", "New films", "New episodes", "Because you watched The Long Light")) {
+        for (row in listOf("Your channels", "Games on now", "Favorites", "Top rated you haven't seen", "New films", "New episodes", "Because you watched The Long Light")) {
             press("down")
             waitFor(row)
         }
@@ -157,7 +163,8 @@ class DemoFlowTest {
     @Test fun aFilmOpensAndPlaysFromItsDetail() {
         launch()
         waitFor("Continue Watching")
-        press("right", "right", "center")
+        waitForSportsTab()
+        press("right", "right", "right", "center")
         waitFor("Recently added")
         // Down past Library's Films | Shows chips to the first poster.
         press("down", "down", "center")
@@ -173,8 +180,9 @@ class DemoFlowTest {
     @Test fun tabsOpenOnSelectNotOnFocus() {
         launch()
         waitFor("Continue Watching")
+        waitForSportsTab()
         // Passing along the bar leaves Home in place; OK opens the tab.
-        press("right", "right")
+        press("right", "right", "right")
         waitFor("Continue Watching")
         press("center")
         waitFor("Films")
@@ -298,7 +306,8 @@ class DemoFlowTest {
     @Test fun backReturnsToTheTabsThenHome() {
         launch()
         waitFor("Continue Watching")
-        press("right", "right", "center")
+        waitForSportsTab()
+        press("right", "right", "right", "center")
         waitFor("Recently added")
         press("down", "back", "back")
         waitFor("Continue Watching")
@@ -341,12 +350,13 @@ class DemoFlowTest {
 
     private val film = "reeltinee://play?ref=m-long-light&t=1500000&title=The%20Long%20Light"
 
-    /** The tabs, left to right: Home, Live TV, Library, Search, then the Settings gear (owner decision). */
+    /** The tabs, left to right: Home, Live TV, Sports (a server with the sports view), Library, Search, then the Settings gear (owner decision). */
     @Test fun tabsAreHomeLiveTvLibrarySearchAndASettingsGear() {
         launch()
         waitFor("Continue Watching")
+        waitForSportsTab()
         val tabs = listOf(
-            hasText("Home") to "Home", hasText("Live TV") to "Live TV", hasText("Library") to "Library",
+            hasText("Home") to "Home", hasText("Live TV") to "Live TV", hasText("Sports") to "Sports", hasText("Library") to "Library",
             hasContentDescription("Search") to "Search", hasContentDescription("Settings") to "Settings",
         ).map { (matcher, name) ->
             val nodes = compose.onAllNodes(matcher, useUnmergedTree = true).fetchSemanticsNodes()
@@ -355,7 +365,7 @@ class DemoFlowTest {
         }
         val row = tabs.first().second
         for ((name, b) in tabs) check(kotlin.math.abs(b.center.y - row.center.y) < row.height) { "$name is not on the tab row" }
-        assertEquals(listOf("Home", "Live TV", "Library", "Search", "Settings"), tabs.sortedBy { it.second.left }.map { it.first })
+        assertEquals(listOf("Home", "Live TV", "Sports", "Library", "Search", "Settings"), tabs.sortedBy { it.second.left }.map { it.first })
         // Search and Settings are icons; the gear is the last tab.
         check(compose.onAllNodes(hasText("Settings"), useUnmergedTree = true).fetchSemanticsNodes().isEmpty()) { "Settings is a label, not a gear" }
     }
@@ -369,17 +379,26 @@ class DemoFlowTest {
         waitFor("Continue Watching")
         // The live cards (and so Your channels) are in once the now-and-nexts have come.
         waitFor("LIVE ·")
-        // Continue Watching, Unfinished series, Your channels, Favorites, Top rated, New films, then New episodes.
-        press("down", "down", "down", "down", "down", "down", "down")
-        waitFor("New episodes")
+        // Continue Watching, Unfinished series, Your channels, Games on now, Favorites, Top rated, New films, then New
+        // episodes, a row at a time: Games on now comes in with the sports answer, after Home's.
+        press("down", "down")
+        for (row in listOf("Your channels", "Games on now", "Favorites", "Top rated you haven't seen", "New films", "New episodes")) {
+            press("down")
+            waitFor(row)
+        }
+        // Down keeps to the same place across the screen, and Games on now's wider cards move it along a poster or
+        // two, so any of a row's posters will do: New episodes' are the demo's three series.
         val poster = focusedText()
-        // New episodes' posters (the demo's first is Marigold Lane), not a card of a row above.
-        check(poster.contains("Marigold Lane")) { "Down seven times focused '$poster', not New episodes' first poster" }
+        check(listOf("Marigold Lane", "Harbor Lights", "The Night Shift Diner").any { poster.contains(it) }) {
+            "Down to New episodes focused '$poster', not one of its posters"
+        }
         press("down")
         waitFor("Because you watched The Long Light")
         val because = focusedText()
-        // The demo's Because you watched row starts with Saltmarsh.
-        check(because.contains("Saltmarsh")) { "Down from New episodes focused '$because', not Because you watched's first poster" }
+        // The demo's Because you watched row: Saltmarsh, The Quiet Year, A Kite for Clara, Starfall Drive-In.
+        check(listOf("Saltmarsh", "The Quiet Year", "A Kite for Clara", "Starfall Drive-In").any { because.contains(it) }) {
+            "Down from New episodes focused '$because', not one of Because you watched's posters"
+        }
         press("down", "down", "down")
         val after = focusedText()
         check(after == because) { "Down from Because you watched moved focus to '$after': a row follows it" }
@@ -453,5 +472,45 @@ class DemoFlowTest {
         }).fetchSemanticsNodes()) {
             check(n.boundsInRoot.top >= first.top) { "an audio track is listed above Reeltinee Preferred" }
         }
+    }
+
+    /**
+     * Sports (owner, 2026-12-08): the live games on the person's channels; Down from the chips lands on
+     * the first game, whose score, stats and channels fill the panel, and Select plays its first channel.
+     */
+    @Test fun sportsShowsTheLiveGamesAndPlaysAGamesChannel() {
+        launch()
+        waitFor("Continue Watching")
+        // Games on now is below the first screen of Home: homeHasTheOwnersNineRows walks down to it.
+        waitForSportsTab()
+        press("right", "right", "center")
+        waitFor("Live now · 4 games on your channels")
+        waitFor("Later today")
+        waitFor("Started ")
+        waitFor("No score: no data source covers this league")
+        // Down from the tabs reaches the chips, Down again the first game.
+        press("down", "down")
+        waitFor("Watch on your channels")
+        waitFor("24 – 17")
+        waitFor("Total yards")
+        press("center")
+        waitFor("CH +")
+    }
+
+    /** Hide scores (the switch right of the chips) hides every score at once, with a hold-to-reveal pill on each game. */
+    @Test fun hideScoresHidesTheScoresAndSelectRevealsNothing() {
+        launch()
+        waitFor("Continue Watching")
+        waitForSportsTab()
+        press("right", "right", "center")
+        waitFor("Live now · 4 games on your channels")
+        waitFor("24 – 17")
+        // Down to the chips, then Right past Live now, My teams, the four sports and All teams… to the switch.
+        press("down", "right", "right", "right", "right", "right", "right", "right", "center")
+        waitFor("Score hidden · hold to reveal")
+        check(compose.onAllNodes(hasText("24 – 17", substring = true)).fetchSemanticsNodes().isEmpty()) { "a score shows with Hide scores on" }
+        // And back on, for the tests after this one.
+        press("center")
+        waitFor("24 – 17")
     }
 }

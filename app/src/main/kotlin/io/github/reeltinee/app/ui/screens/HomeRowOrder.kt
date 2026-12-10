@@ -17,10 +17,12 @@ object HomeRowOrder {
     const val NEW_FILMS = "new_films"
     const val NEW_EPISODES = "new_episodes"
     const val BECAUSE_YOU_WATCHED = "because_you_watched"
+    /** Games on now (server 1.17.0): live games on the person's channels, only when there are some. */
+    const val SPORTS_NOW = "sports_now"
 
     /** Every row Home has, in the order it shows them when the person chose nothing. */
     val DEFAULT: List<String> = listOf(
-        CONTINUE_WATCHING, UNFINISHED_SERIES, YOUR_CHANNELS, FAVORITES, TOP_RATED, NEW_FILMS, NEW_EPISODES,
+        CONTINUE_WATCHING, UNFINISHED_SERIES, YOUR_CHANNELS, SPORTS_NOW, FAVORITES, TOP_RATED, NEW_FILMS, NEW_EPISODES,
         BECAUSE_YOU_WATCHED,
     )
 
@@ -33,6 +35,7 @@ object HomeRowOrder {
         TOP_RATED -> "Top rated you haven't seen"
         NEW_FILMS -> "New films"
         BECAUSE_YOU_WATCHED -> "Because you watched"
+        SPORTS_NOW -> "Games on now"
         else -> "New episodes"
     }
 
@@ -40,13 +43,16 @@ object HomeRowOrder {
      * Every known row once, in [saved]'s order: unknown ids and repeats dropped, a row the list
      * leaves out placed after the nearest default row before it that is there (else before the
      * nearest one after it), visible. Null [saved] is the default order, nothing hidden.
+     * [known] is the rows this server has: [forServer] leaves Games on now out for a server
+     * without the sports view.
      */
-    fun resolve(saved: List<HomeRowPref>?): List<HomeRowPref> {
+    fun resolve(saved: List<HomeRowPref>?, known: List<String> = DEFAULT): List<HomeRowPref> {
         val out = mutableListOf<HomeRowPref>()
         for (row in saved.orEmpty()) {
-            if (row.id in DEFAULT && out.none { it.id == row.id }) out += row
+            if (row.id in known && out.none { it.id == row.id }) out += row
         }
         for ((i, id) in DEFAULT.withIndex()) {
+            if (id !in known) continue
             if (out.any { it.id == id }) continue
             val before = DEFAULT.subList(0, i).asReversed().firstNotNullOfOrNull { b -> out.indexOfFirst { it.id == b }.takeIf { it >= 0 } }
             val at = before?.plus(1)
@@ -56,6 +62,9 @@ object HomeRowOrder {
         }
         return out
     }
+
+    /** The rows a server has: every row, less Games on now without the sports view. */
+    fun forServer(sports: Boolean): List<String> = if (sports) DEFAULT else DEFAULT - SPORTS_NOW
 
     /** The ids of the rows Home shows, in order. */
     fun visible(saved: List<HomeRowPref>?): List<String> = resolve(saved).filter { !it.hidden }.map { it.id }

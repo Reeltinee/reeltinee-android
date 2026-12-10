@@ -47,7 +47,15 @@ data class PairPoll(
 data class Tokens(val accessToken: String, val refreshToken: String, val expiresIn: Int, val user: Me? = null)
 
 @Serializable
-data class Me(val id: String, val username: String, val displayName: String? = null) {
+data class Me(
+    val id: String,
+    val username: String,
+    val displayName: String? = null,
+    /** A kids account: never asked for a PIN, and can't set one. */
+    val kids: Boolean = false,
+    /** Whether the person has a PIN; absent (false) on servers before PINs. */
+    val pinSet: Boolean = false,
+) {
     val shownName: String get() = displayName?.takeIf { it.isNotBlank() } ?: username
 }
 
@@ -108,7 +116,7 @@ data class GuidePage(
 data class GuideRow(val channel: Channel, val programmes: List<Programme>, val recordable: Boolean? = null)
 
 /**
- * A category from GET /api/v1/categories. [hidden] comes only with `all=true` (server 1.17.0, the
+ * A category from GET /api/v1/categories. [hidden] comes only with `all=true` (server 1.17.1, the
  * guide categories editor): whether the person hid it from their guide. [source] names where it
  * comes from, to tell two categories of the same name apart.
  */
@@ -220,7 +228,7 @@ data class HomeRows(val rows: List<HomeRow>)
 @Serializable
 data class HomeRowPref(val id: String, val hidden: Boolean = false)
 
-/** One of the person's guide categories: its category id and whether they hid it (server 1.17.0). */
+/** One of the person's guide categories: its category id and whether they hid it (server 1.17.1). */
 @Serializable
 data class GuideCategoryPref(val id: String, val hidden: Boolean = false)
 
@@ -228,8 +236,9 @@ data class GuideCategoryPref(val id: String, val hidden: Boolean = false)
  * GET /api/v1/me/preferences, only what the app uses. [homeRows] is null from a server before 1.11.0.
  * [autoSkipIntros] is "default", "on" or "off", null from a server before 1.16.0 (no auto-skip there);
  * [autoSkipIntrosDefault] is the server's own setting, which "default" follows. [guideCategories] is
- * null from a server before 1.17.0 (a newer one sends a list, empty until the person edits it), which
+ * null from a server before 1.17.1 (a newer one sends a list, empty until the person edits it), which
  * is how the app knows whether to offer the guide categories editor.
+ * The sports choices are the same on every device (server 1.17.0).
  */
 @Serializable
 data class Preferences(
@@ -238,6 +247,8 @@ data class Preferences(
     val autoSkipIntros: String? = null,
     val autoSkipIntrosDefault: Boolean? = null,
     val guideCategories: List<GuideCategoryPref>? = null,
+    val sportsTeams: List<FollowedTeam>? = null,
+    val sportsHideScores: Boolean = false,
 )
 
 @Serializable

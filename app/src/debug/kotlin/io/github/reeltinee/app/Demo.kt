@@ -97,10 +97,27 @@ object Demo {
 
     private val categories = listOf("news" to "News", "sports" to "Sports", "movies" to "Movies", "lifestyle" to "Lifestyle", "kids" to "Kids")
 
+    /** A made-up team: name, short name, badge letters and color. */
+    private class Team(val name: String, val short: String, val abbr: String, val color: String, val sport: String)
+
+    private val teams = listOf(
+        Team("Harbor City Gulls", "Gulls", "HCG", "#2e6f8e", "football"),
+        Team("Ridgeback Foxes", "Foxes", "RBF", "#c0573e", "football"),
+        Team("Lakeshore Comets", "Comets", "LKC", "#6a4c93", "basketball"),
+        Team("Valley Ironworks", "Ironworks", "VIW", "#5b6770", "basketball"),
+        Team("Bayview Pilots", "Pilots", "BVP", "#35508f", "hockey"),
+        Team("Summit Elks", "Elks", "SME", "#8e3b4f", "hockey"),
+        Team("Northgate Owls", "Owls", "NGO", "#3f7d4e", "soccer"),
+        Team("Mesa Rattlers", "Rattlers", "MSR", "#b8862b", "soccer"),
+    )
+
     private class Server(private val context: Context, private val approveAfter: Int) : Interceptor {
         private var pairPolls = 0
         /** The person's guide categories (id to hidden), in their order; empty until edited, as a real server keeps them. */
         private var guideCategories: List<Pair<String, Boolean>> = emptyList()
+        // The sports choices, kept while the app runs, as the server keeps them.
+        private var hideScores = false
+        private var followed = mutableListOf("Harbor City Gulls", "Summit Elks", "Northgate Owls")
 
         override fun intercept(chain: Interceptor.Chain): Response {
             val req = chain.request()
@@ -142,7 +159,17 @@ object Demo {
                 }
                 "POST /api/v1/auth/refresh" -> return ok(JSONObject(mapOf("access_token" to "demo-access", "refresh_token" to "demo-refresh", "expires_in" to 900)))
                 "POST /api/v1/auth/logout" -> return ok(JSONObject())
+                "GET /api/v1/me" -> return ok(JSONObject(mapOf("id" to "u1", "username" to "demo", "display_name" to "Morgan", "pin_set" to false)))
+                "POST /api/v1/me/pin/verify", "PUT /api/v1/me/pin" -> return Triple(204, "application/json", ByteArray(0))
                 "GET /api/v1/home" -> return ok(home())
+                "GET /api/v1/sports" -> return ok(sports(q("live") == "1"))
+                "GET /api/v1/sports/teams" -> return ok(JSONObject(mapOf("teams" to JSONArray(teams.map { t ->
+                    JSONObject(mapOf("name" to t.name, "abbr" to t.abbr, "color" to t.color, "sport" to t.sport, "league" to league(t.sport), "followed" to (t.name in followed)))
+                }))))
+                "GET /api/v1/sports/stats" -> return ok(JSONObject(mapOf("event" to (q("event") ?: ""), "stats" to JSONArray(listOf(
+                    stat("Total yards", "312", "268", 0.54), stat("Possession", "58%", "42%", 0.58),
+                    stat("Turnovers", "1", "2", 0.33), stat("3rd down", "6/10", "4/9", 0.55),
+                )))))
                 "GET /api/v1/recordings" -> return ok(JSONObject(mapOf("recordings" to JSONArray(listOf(
                     JSONObject(mapOf("id" to "r1", "item" to films[4].ref, "title" to "Tidewater Live", "subtitle" to "Saturday night", "channel_name" to stations[0].title, "channel_image" to "/fixture-art/logo/${stations[0].ref}", "state" to "finished", "duration_ms" to 3_600_000, "position_ms" to 900_000)),
                     JSONObject(mapOf("id" to "r2", "item" to films[6].ref, "title" to "The Coastline Hour", "channel_name" to stations[1].title, "channel_image" to "/fixture-art/logo/${stations[1].ref}", "state" to "finished", "duration_ms" to 3_600_000)),
@@ -177,6 +204,8 @@ object Demo {
                             c.getString("id") to c.optBoolean("hidden", false)
                         }.distinctBy { it.first }
                     }
+                    if (ask.has("sports_hide_scores")) hideScores = ask.getBoolean("sports_hide_scores")
+                    ask.optJSONArray("sports_teams")?.let { list -> followed = (0 until list.length()).map { list.getJSONObject(it).getString("name") }.toMutableList() }
                     return ok(preferences())
                 }
                 "GET /api/v1/guide" -> {
@@ -255,7 +284,63 @@ object Demo {
             return Triple(404, "application/json", """{"error":{"code":"not_found","message":"Not in the demo catalogue."}}""".toByteArray())
         }
 
-        private fun preferences() = JSONObject(mapOf("guide_categories" to JSONArray(guideCategories.map { JSONObject(mapOf("id" to it.first, "hidden" to it.second)) })))
+        private fun preferences() = JSONObject(mapOf(
+            "subtitle_language" to "",
+            "guide_categories" to JSONArray(guideCategories.map { JSONObject(mapOf("id" to it.first, "hidden" to it.second)) }),
+            "sports_hide_scores" to hideScores,
+            "sports_teams" to JSONArray(teams.filter { it.name in followed }.map { JSONObject(mapOf("name" to it.name, "abbr" to it.abbr, "color" to it.color, "sport" to it.sport)) }),
+        ))
+
+        private fun league(sport: String) = when (sport) {
+            "football" -> "Pro Football"
+            "basketball" -> "Pro Basketball"
+            "hockey" -> "Pro Hockey"
+            else -> "Soccer"
+        }
+
+        private fun stat(label: String, away: String, home: String, share: Double) =
+            JSONObject(mapOf("label" to label, "away" to away, "home" to home, "away_share" to share))
+
+        /**
+         * The sports view: four games live (three with scores, one the guide alone found) and three
+         * later, on the demo's channels. The teams are made up, as in the design's pictures.
+         */
+        private fun sports(liveOnly: Boolean): JSONObject {
+            val now = Instant.now().epochSecond / 60 * 60
+            fun side(i: Int, score: String?) = JSONObject(mapOf("name" to teams[i].name, "short" to teams[i].short, "abbr" to teams[i].abbr, "color" to teams[i].color, "followed" to (teams[i].name in followed))).apply {
+                if (score != null) put("score", score)
+            }
+            fun on(station: Int, title: String, start: Long) = JSONObject(mapOf(
+                "channel" to channel(stations[station]), "title" to title, "start" to stamp(start), "stop" to stamp(start + 3 * 3600), "live" to (start <= now),
+            ))
+            fun game(id: String, a: Int, b: Int, start: Long, state: String, scores: Pair<String, String>?, detail: String?, clock: String?, period: Int, channels: List<JSONObject>) =
+                JSONObject(mapOf(
+                    "id" to id, "sport" to teams[a].sport, "league" to league(teams[a].sport), "start" to stamp(start), "stop" to stamp(start + 3 * 3600),
+                    "state" to state, "home_known" to true, "teams" to JSONArray(listOf(side(a, scores?.first), side(b, scores?.second))),
+                    "followed" to (teams[a].name in followed || teams[b].name in followed), "channels" to JSONArray(channels),
+                )).apply {
+                    if (scores != null) { put("scored", true); put("event", "demo/$id") }
+                    detail?.let { put("detail", it) }
+                    clock?.let { put("clock", it) }
+                    if (period > 0) put("period", period)
+                }
+            val tomorrow = java.time.LocalDate.now().plusDays(1).atTime(13, 0).atZone(java.time.ZoneId.systemDefault()).toEpochSecond()
+            val live = listOf(
+                game("g1", 0, 1, now - 5400, "live", "24" to "17", "Q3 · 4:12", "4:12", 3, listOf(on(1, "Sunday Football: Gulls at Foxes", now - 5400), on(0, "Gulls at Foxes (regional)", now - 5400))),
+                game("g2", 2, 3, now - 3600, "live", "51" to "58", "2nd · 6:40", "6:40", 2, listOf(on(6, "Comets at Ironworks", now - 3600))),
+                game("g3", 4, 5, now - 2700, "live", "1" to "1", "P2 · 11:05", "11:05", 2, listOf(on(3, "Pilots at Elks", now - 2700), on(7, "Hockey Night", now - 2700))),
+                game("g4", 6, 7, now - 2400, "live", null, null, null, 0, listOf(on(4, "Owls at Rattlers", now - 2400))),
+            )
+            val later = listOf(
+                game("g5", 2, 5, now + 7200, "pre", null, null, null, 0, listOf(on(6, "Comets at Elks", now + 7200))),
+                game("g6", 6, 4, now + 10800, "pre", null, null, null, 0, listOf(on(4, "Owls at Pilots", now + 10800))),
+                game("g7", 0, 7, maxOf(tomorrow, now + 14400), "pre", null, null, null, 0, listOf(on(1, "Gulls at Rattlers", maxOf(tomorrow, now + 14400)))),
+            )
+            val games = if (liveOnly) live else live + later
+            return JSONObject(mapOf(
+                "scores_source" to "demo", "sports" to JSONArray(listOf("football", "basketball", "hockey", "soccer")), "games" to JSONArray(games),
+            ))
+        }
 
         private fun filtered(list: List<Title>, genre: String?) = if (genre.isNullOrEmpty()) list else list.filter { it.genre == genre }
         private fun page(list: List<Title>) = JSONObject(mapOf("items" to JSONArray(list.map(::item))))

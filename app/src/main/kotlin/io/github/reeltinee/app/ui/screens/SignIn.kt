@@ -69,7 +69,9 @@ import androidx.tv.material3.Text
 import com.google.zxing.BarcodeFormat
 import com.google.zxing.EncodeHintType
 import com.google.zxing.qrcode.QRCodeWriter
+import io.github.reeltinee.app.Pairing
 import io.github.reeltinee.app.Session
+import io.github.reeltinee.app.api.Me
 import io.github.reeltinee.app.api.ClientError
 import io.github.reeltinee.app.api.PairStart
 import io.github.reeltinee.app.pairLinkUrl
@@ -212,28 +214,41 @@ fun ServerScreen(session: Session) {
 
 private const val PAIR_RETRY_MS = 5_000L
 
-@Composable
-fun PairScreen(session: Session) {
-    val brand = LocalBrand.current
-    val client = LocalServices.current.client
-    var pair by remember { mutableStateOf<PairStart?>(null) }
-    var error by remember { mutableStateOf<String?>(null) }
-    var attempt by remember { mutableStateOf(0) }
-    val change = remember { FocusRequester() }
-    val phone = LocalPhone.current
+/** A TV pairing code on screen: asked for, polled until approved, and a fresh one when it lapses. */
+class PairingState {
+    var pair by mutableStateOf<PairStart?>(null)
+        internal set
+    var error by mutableStateOf<String?>(null)
+        internal set
+    internal var attempt by mutableStateOf(0)
 
-    LaunchedEffect(attempt) {
-        error = null
-        pair = null
+    fun retry() {
+        attempt++
+    }
+}
+
+/**
+ * Runs a pairing for as long as the caller is on screen: [onApproved] once someone approves
+ * the code. Leaving ends the code on the server (a code lasts only while the TV shows it).
+ */
+@Composable
+fun rememberPairing(session: Session, onApproved: suspend (Pairing, Me) -> Unit): PairingState {
+    val state = remember { PairingState() }
+    val phone = LocalPhone.current
+    LaunchedEffect(state.attempt) {
+        state.error = null
+        state.pair = null
+        val pairing = session.newPairing()
+        val client = pairing.client
         val start = try {
             client.pairStart(session.deviceName, if (phone) "android" else "androidtv")
         } catch (e: kotlinx.coroutines.CancellationException) {
             throw e
         } catch (e: Exception) {
-            error = e.message ?: "Couldn't reach your server."
+            state.error = e.message ?: "Couldn't reach your server."
             return@LaunchedEffect
         }
-        pair = start
+        state.pair = start
         val until = System.currentTimeMillis() + start.expiresIn * 1000L
         var signedIn = false
         var refused = false
@@ -241,9 +256,10 @@ fun PairScreen(session: Session) {
             while (System.currentTimeMillis() < until) {
                 delay(start.interval.coerceAtLeast(1) * 1000L)
                 try {
-                    if (client.pairPoll(start.deviceSecret) != null) {
+                    val me = client.pairPoll(start.deviceSecret)
+                    if (me != null) {
                         signedIn = true
-                        session.signedIn()
+                        withContext(NonCancellable) { onApproved(pairing, me) }
                         return@LaunchedEffect
                     }
                 } catch (e: ClientError.Busy) {
@@ -264,8 +280,31 @@ fun PairScreen(session: Session) {
         // The code lapsed: a fresh one, as a TV app does. After a refusal, a pause first, so a
         // server that keeps refusing isn't asked for codes as fast as the network goes.
         if (refused) delay(PAIR_RETRY_MS)
-        attempt++
+        state.attempt++
     }
+    return state
+}
+
+/** The code to scan: a phone's opens the server's Pair page; a TV's the app on the approving phone. */
+@Composable
+internal fun PairCode(session: Session, p: PairStart, size: androidx.compose.ui.unit.Dp) {
+    val phone = LocalPhone.current
+    val link = "${session.server}/pair"
+    val qrUrl = if (phone) "$link?code=${p.code}" else pairLinkUrl(session.server, p.code)
+    val qr = remember(qrUrl) { qr(qrUrl, 512) }
+    Box(Modifier.size(size).clip(RoundedCornerShape(16.dp)).background(Color.White).padding(14.dp)) {
+        Image(qr.asImageBitmap(), contentDescription = "Sign-in code to scan", filterQuality = FilterQuality.None, modifier = Modifier.fillMaxSize())
+    }
+}
+
+@Composable
+fun PairScreen(session: Session) {
+    val brand = LocalBrand.current
+    val state = rememberPairing(session) { pairing, me -> session.paired(pairing, me) }
+    val pair = state.pair
+    val error = state.error
+    val change = remember { FocusRequester() }
+    val phone = LocalPhone.current
 
     val link = "${session.server}/pair"
     val context = LocalContext.current
@@ -310,17 +349,13 @@ fun PairScreen(session: Session) {
                 val p = pair
                 when {
                     error != null -> {
-                        Text(error!!, style = MaterialTheme.typography.titleMedium, color = brand.accentText, textAlign = TextAlign.Center)
+                        Text(error, style = MaterialTheme.typography.titleMedium, color = brand.accentText, textAlign = TextAlign.Center)
                         Spacer(Modifier.height(20.dp))
-                        Button(onClick = { attempt++ }, modifier = Modifier.tap { attempt++ }) { Text("Try again") }
+                        Button(onClick = { state.retry() }, modifier = Modifier.tap { state.retry() }) { Text("Try again") }
                     }
                     p == null -> Text("Getting a code…", style = MaterialTheme.typography.titleMedium, color = brand.textMuted)
                     else -> {
-                        val qrUrl = if (phone) "$link?code=${p.code}" else pairLinkUrl(session.server, p.code)
-                        val qr = remember(qrUrl) { qr(qrUrl, 512) }
-                        Box(Modifier.size(if (phone) 180.dp else 232.dp).clip(RoundedCornerShape(16.dp)).background(Color.White).padding(14.dp)) {
-                            Image(qr.asImageBitmap(), contentDescription = "Sign-in code to scan", filterQuality = FilterQuality.None, modifier = Modifier.fillMaxSize())
-                        }
+                        PairCode(session, p, if (phone) 180.dp else 232.dp)
                         Spacer(Modifier.height(24.dp))
                         Text(p.code, style = (if (phone) MaterialTheme.typography.displaySmall else MaterialTheme.typography.displayMedium).copy(letterSpacing = 6.sp), color = brand.text)
                         Spacer(Modifier.height(6.dp))
