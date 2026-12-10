@@ -96,6 +96,11 @@ class PlayerController(
         private set
     var playing by mutableStateOf(false)
         private set
+    /** A converted play's seek has gone to the server and hasn't landed: the picture is held under a spinner. */
+    var seekWaiting by mutableStateOf(false)
+        private set
+    /** The picture held while that seek waits: paused, shown as playing when it will play on. */
+    private val hold = SeekHold()
     var ended by mutableStateOf(false)
         private set
     /** The text cues to show now (Media3 reports them; the screen draws them). */
@@ -211,7 +216,7 @@ class PlayerController(
 
     init {
         player.addListener(object : Player.Listener {
-            override fun onIsPlayingChanged(isPlaying: Boolean) { playing = isPlaying }
+            override fun onIsPlayingChanged(isPlaying: Boolean) { playing = hold.shownPlaying(isPlaying) }
             override fun onPlaybackStateChanged(state: Int) {
                 loading = state == Player.STATE_BUFFERING
                 ended = state == Player.STATE_ENDED
@@ -285,6 +290,7 @@ class PlayerController(
         failed = false
         resumeAtMs = (next as? Source.Title)?.startMs ?: atMs ?: 0
         seekTarget = null
+        endHold()
         cues = emptyList()
         applySubtitleOffset(SubtitleTiming.get((next as? Source.Title)?.ref))
         ended = false
@@ -453,12 +459,14 @@ class PlayerController(
         // A channel (or a from-the-start recording that fell back to live) retunes at its live edge.
         val request: Source = if (next is Source.Live && (old?.live == true || next.recordingRef == null)) next.copy(recordingRef = null) else next
         val at: Long? = if (request is Source.Live && request.recordingRef == null) null else resumeAtMs
-        // A paused (or backgrounded) play stays paused on its new ticket.
-        val resume = player.playWhenReady
+        // A paused (or backgrounded) play stays paused on its new ticket. One lost during a seek's
+        // held picture isn't paused: it goes on as the hold would have ended.
+        val resume = if (hold.active) hold.resume else player.playWhenReady
         progressJob?.cancel()
         seekJob?.cancel()
         watchJob?.cancel()
         seekTarget = null
+        endHold()
         reconnecting = true
         failed = false
         message = "Reconnecting…"
@@ -545,6 +553,7 @@ class PlayerController(
         watchJob?.cancel()
         seekJob?.cancel()
         seekTarget = null
+        endHold()
         reconnecting = false
         message = text
         loading = false
@@ -694,7 +703,37 @@ class PlayerController(
     }
 
     fun togglePause() {
+        if (hold.active) {
+            // The player stays paused until the jump lands; this decides whether it plays on then.
+            hold.toggle()
+            playing = hold.shownPlaying(false)
+            return
+        }
         if (player.isPlaying) player.pause() else player.play()
+    }
+
+    /** A converted play's seek asks the server: a playing video pauses until it lands. */
+    private fun beginHold() {
+        seekWaiting = true
+        if (hold.begin(player.playWhenReady)) player.pause()
+        playing = hold.shownPlaying(false)
+    }
+
+    /** The jump landed: play on, unless the viewer had paused. */
+    private fun landHold() {
+        seekWaiting = false
+        if (!hold.active) return
+        val on = hold.land()
+        if (on) player.play()
+        playing = on
+    }
+
+    /** The seek ended some other way (a new ticket, a reconnect, a failure): no hold, no spinner. */
+    private fun endHold() {
+        seekWaiting = false
+        if (!hold.active) return
+        hold.drop()
+        playing = player.isPlaying
     }
 
     /** Moves by [deltaMs] from where a pending seek is going; presses in quick succession add up. Live moves within its window. */
@@ -708,6 +747,7 @@ class PlayerController(
         if (edge != null && targetMs > edge) {
             seekJob?.cancel()
             seekTarget = null
+            endHold()
             return goLive()
         }
         val dur = durationMs
@@ -722,23 +762,28 @@ class PlayerController(
                 player.seekTo((target - offsetMs).coerceAtLeast(0))
             } else {
                 // An HLS session moves on the server, which says where the player's time 0 now is.
+                // The old place doesn't play on, with sound, meanwhile (SeekHold).
+                beginHold()
                 try {
                     val res = client.seek(t.id, target)
                     offsetMs = res.offsetMs
                     val local = (target - res.offsetMs).coerceAtLeast(0)
-                    // A paused player stays paused after the seek.
-                    if (res.restarted) setMedia(t, local, play = player.playWhenReady) else {
+                    // Loaded paused while held; landHold plays it unless the viewer paused.
+                    if (res.restarted) setMedia(t, local, play = !hold.active) else {
                         // The same run: the target may be past what the player's playlist holds yet
-                        // (a jump there would clamp to its end). Keep playing, so the playlist keeps
-                        // reloading, still seeking, until its end passes the target (SeekReach).
-                        val giveUp = now() + SeekReach.WAIT_MS
-                        while (!SeekReach.reached(playlistEndMs(), local) && now() < giveUp) delay(250)
-                        player.seekTo(local)
+                        // (a jump there would clamp to its end). Wait for its end to pass the target,
+                        // then jump; the paused player rereads it only every 4 s or so, so past
+                        // REREAD_MS load the session again there, a fresh read (SeekReach).
+                        val reread = now() + SeekReach.REREAD_MS
+                        while (!SeekReach.reached(playlistEndMs(), local) && now() < reread) delay(250)
+                        if (SeekReach.reached(playlistEndMs(), local)) player.seekTo(local) else setMedia(t, local, play = !hold.active)
                     }
+                    landHold()
                 } catch (e: Exception) {
                     if (e is kotlinx.coroutines.CancellationException) throw e
                     if (e is ClientError.Server && e.status == 409 && e.code == "not_aired") {
                         seekTarget = null
+                        endHold()
                         goLive()
                         return@launch
                     }
@@ -800,6 +845,7 @@ class PlayerController(
         reconnectJob?.cancel()
         watchJob?.cancel()
         seekTarget = null
+        endHold()
         player.stop()
         if (t != null && !ticketStopped) scope.launch { client.stop(t.id, if (wasTitle) at else null) }
         ticketStopped = true

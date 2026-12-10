@@ -1,5 +1,11 @@
 package io.github.reeltinee.app.ui.screens
 
+import androidx.compose.foundation.Canvas
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.core.rememberInfiniteTransition
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.LinearEasing
 import android.os.SystemClock
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.gestures.awaitEachGesture
@@ -539,6 +545,17 @@ fun PlayerScreen(requested: Play, session: Session) {
                     Text(if (phone) "Try again" else "Try again  ·  OK", style = MaterialTheme.typography.labelLarge, color = Color.Black)
                 }
             }
+        } else if (controller.seekWaiting && !tuning && controller.ticket != null && !controller.reconnecting) {
+            // A converted play's seek: the picture is held still and silent until the jump lands (SeekHold).
+            Row(
+                Modifier.align(Alignment.Center).clip(RoundedCornerShape(12.dp)).background(Color.Black.copy(alpha = 0.7f))
+                    .padding(horizontal = 24.dp, vertical = 14.dp).testTag("seek-waiting"),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(12.dp),
+            ) {
+                SeekSpinner()
+                Text("Seeking…", style = MaterialTheme.typography.titleMedium, color = Color.White)
+            }
         } else if (tuning || controller.loading || controller.ticket == null || controller.reconnecting) {
             Box(Modifier.align(Alignment.Center).clip(RoundedCornerShape(12.dp)).background(Color.Black.copy(alpha = 0.7f)).padding(horizontal = 24.dp, vertical = 14.dp)) {
                 Text(controller.message?.takeUnless { tuning } ?: if (tuning || controller.ticket == null) "Starting…" else "Loading…", style = MaterialTheme.typography.titleMedium, color = Color.White)
@@ -937,4 +954,16 @@ private class AutoSkipWatch {
     var hits = 0
     var misses = 0
     val done = mutableSetOf<Long>()
+}
+
+/** The "Seeking…" pill's spinner: Compose for TV has no progress indicator. */
+@Composable
+private fun SeekSpinner() {
+    val turn by rememberInfiniteTransition(label = "seek-spinner").animateFloat(
+        0f, 360f, infiniteRepeatable(tween(900, easing = LinearEasing)), label = "seek-spinner-turn",
+    )
+    Canvas(Modifier.size(20.dp)) {
+        drawArc(Color.White, startAngle = turn, sweepAngle = 270f, useCenter = false,
+            style = androidx.compose.ui.graphics.drawscope.Stroke(width = 2.5.dp.toPx(), cap = androidx.compose.ui.graphics.StrokeCap.Round))
+    }
 }
