@@ -40,6 +40,7 @@ import androidx.compose.material.icons.outlined.VideoLibrary
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.role
 import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
@@ -86,6 +87,7 @@ import io.github.reeltinee.app.ui.screens.SearchScreen
 import io.github.reeltinee.app.ui.screens.ServerScreen
 import io.github.reeltinee.app.ui.screens.SettingsScreen
 import io.github.reeltinee.app.ui.screens.SportsScreen
+import androidx.lifecycle.repeatOnLifecycle
 import kotlinx.coroutines.launch
 
 /** What plays: a channel live (with the guide's channels to zap through), a past program, or a title. */
@@ -193,13 +195,27 @@ private fun SignedIn(session: Session) {
     val contentFocus = remember { FocusRequester() }
     var tabsFocused by remember { androidx.compose.runtime.mutableStateOf(false) }
 
+    // The Home tab's badge: asked when the app comes to the foreground, then every few minutes while it's open.
+    val client = LocalServices.current.client
+    val notices = remember(client) { ReadyNotices(client) }
+    val lifecycle = androidx.lifecycle.compose.LocalLifecycleOwner.current.lifecycle
+    LaunchedEffect(notices, lifecycle) {
+        lifecycle.repeatOnLifecycle(androidx.lifecycle.Lifecycle.State.STARTED) {
+            while (true) {
+                notices.refresh()
+                if (!notices.supported) break
+                kotlinx.coroutines.delay(ReadyNotices.REFRESH_MS)
+            }
+        }
+    }
+    val badge = homeBadge(notices.unseen, homeIsOpen = shownSections[tab] == Section.Home)
+
     // Google TV's Continue watching row opens the player where the viewer stopped.
     LaunchedEffect(session.pendingPlay) {
         session.pendingPlay?.let { routes.clear(); routes.add(Route.Player(it)); session.pendingPlay = null }
     }
 
     // The guide categories editor's state lives as long as the sign-in, so a save lands after the editor closes.
-    val client = LocalServices.current.client
     val sessionScope = rememberCoroutineScope()
     val guideCategories = remember(client) {
         GuideCategoryEditor(
@@ -211,7 +227,7 @@ private fun SignedIn(session: Session) {
         )
     }
 
-    androidx.compose.runtime.CompositionLocalProvider(LocalNav provides nav, LocalReturns provides returns.intValue, LocalGuideCategories provides guideCategories, LocalSportsAvailable provides sports) {
+    androidx.compose.runtime.CompositionLocalProvider(LocalNav provides nav, LocalReturns provides returns.intValue, LocalGuideCategories provides guideCategories, LocalSportsAvailable provides sports, LocalReadyNotices provides notices) {
         val top = routes.lastOrNull()
         // Registered before the screens, so a screen's own Back (the player's overlay) comes first.
         // Google TV's Back: a screen on top closes; in a tab, focus goes back up to the tabs;
@@ -242,7 +258,7 @@ private fun SignedIn(session: Session) {
             Column(Modifier.fillMaxSize().then(covered)) {
                 // A phone: the brand at the top, the tabs at the bottom under a thumb.
                 if (phone) PhoneHeader(session)
-                else TopBar(session, shownSections, tab, onTab = onTab, tabFocus, contentFocus, onFocusChanged = { tabsFocused = it })
+                else TopBar(session, shownSections, tab, onTab = onTab, tabFocus, contentFocus, onFocusChanged = { tabsFocused = it }, badge = badge, unseen = notices.unseen)
                 Box(Modifier.fillMaxWidth().weight(1f).focusRequester(contentFocus).focusRestorer().focusGroup()) {
                     when (shownSections[tab]) {
                         Section.Home -> HomeScreen()
@@ -253,7 +269,7 @@ private fun SignedIn(session: Session) {
                         Section.Settings -> SettingsScreen(session)
                     }
                 }
-                if (phone) BottomBar(shownSections, tab, onTab = onTab)
+                if (phone) BottomBar(shownSections, tab, onTab = onTab, badge = badge, unseen = notices.unseen)
             }
             }
             if (top != null) {
@@ -284,7 +300,10 @@ private fun SignedIn(session: Session) {
 }
 
 @Composable
-private fun TopBar(session: Session, sections: List<Section>, tab: Int, onTab: (Int) -> Unit, tabFocus: FocusRequester, contentFocus: FocusRequester, onFocusChanged: (Boolean) -> Unit) {
+private fun TopBar(
+    session: Session, sections: List<Section>, tab: Int, onTab: (Int) -> Unit, tabFocus: FocusRequester, contentFocus: FocusRequester, onFocusChanged: (Boolean) -> Unit,
+    badge: String? = null, unseen: Int = 0,
+) {
     val brand = LocalBrand.current
     val settingsTab = remember { FocusRequester() }
     val switchPerson = remember { FocusRequester() }
@@ -332,6 +351,18 @@ private fun TopBar(session: Session, sections: List<Section>, tab: Int, onTab: (
                     when (t) {
                         Section.Search -> Icon(Icons.Outlined.Search, "Search", Modifier.padding(horizontal = 12.dp, vertical = 6.dp).size(20.dp))
                         Section.Settings -> Icon(Icons.Outlined.Settings, "Settings", Modifier.padding(horizontal = 12.dp, vertical = 6.dp).size(20.dp))
+                        Section.Home -> if (badge != null) {
+                            Row(
+                                Modifier.padding(horizontal = 16.dp, vertical = 6.dp).clearAndSetSemantics { contentDescription = homeTabDescription(unseen) },
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                Text(t.label, style = MaterialTheme.typography.labelLarge)
+                                Spacer(Modifier.width(6.dp))
+                                CountBadge(badge)
+                            }
+                        } else {
+                            Text(t.label, style = MaterialTheme.typography.labelLarge, modifier = Modifier.padding(horizontal = 16.dp, vertical = 6.dp))
+                        }
                         else -> Text(t.label, style = MaterialTheme.typography.labelLarge, modifier = Modifier.padding(horizontal = 16.dp, vertical = 6.dp))
                     }
                 }
@@ -369,7 +400,7 @@ private fun PhoneHeader(session: Session) {
 
 /** A phone's tabs: the same five places as the TV's top bar, along the bottom. */
 @Composable
-private fun BottomBar(sections: List<Section>, tab: Int, onTab: (Int) -> Unit) {
+private fun BottomBar(sections: List<Section>, tab: Int, onTab: (Int) -> Unit, badge: String? = null, unseen: Int = 0) {
     val brand = LocalBrand.current
     Row(
         Modifier.fillMaxWidth().background(brand.surface).navigationBarsPadding().height(64.dp),
@@ -384,19 +415,40 @@ private fun BottomBar(sections: List<Section>, tab: Int, onTab: (Int) -> Unit) {
                 Section.Search -> Icons.Outlined.Search
                 Section.Settings -> Icons.Outlined.Settings
             }
+            // The Home tab with a badge reads "Home, 2 new for you" instead of its label and count.
+            val badged = s == Section.Home && badge != null
             Column(
                 Modifier.weight(1f).fillMaxHeight().tap { onTab(i) }
-                    .semantics(mergeDescendants = true) { role = Role.Tab; selected = on },
+                    .semantics(mergeDescendants = true) {
+                        role = Role.Tab; selected = on
+                        if (badged) contentDescription = homeTabDescription(unseen)
+                    },
                 horizontalAlignment = Alignment.CenterHorizontally,
                 verticalArrangement = Arrangement.Center,
             ) {
-                Box(
-                    Modifier.clip(RoundedCornerShape(16.dp)).background(if (on) brand.surfaceRaised else Color.Transparent).padding(horizontal = 18.dp, vertical = 4.dp),
-                ) { Icon(icon, contentDescription = null, tint = if (on) brand.text else brand.textMuted, modifier = Modifier.size(22.dp)) }
+                val inner = if (badged) Modifier.clearAndSetSemantics { } else Modifier
+                Box(inner) {
+                    Box(
+                        Modifier.clip(RoundedCornerShape(16.dp)).background(if (on) brand.surfaceRaised else Color.Transparent).padding(horizontal = 18.dp, vertical = 4.dp),
+                    ) { Icon(icon, contentDescription = null, tint = if (on) brand.text else brand.textMuted, modifier = Modifier.size(22.dp)) }
+                    if (badged) badge?.let { CountBadge(it, Modifier.align(Alignment.TopEnd)) }
+                }
                 Spacer(Modifier.height(2.dp))
-                Text(s.label, style = MaterialTheme.typography.labelSmall.copy(letterSpacing = 0.sp), color = if (on) brand.text else brand.textMuted, maxLines = 1)
+                Text(s.label, style = MaterialTheme.typography.labelSmall.copy(letterSpacing = 0.sp), color = if (on) brand.text else brand.textMuted, maxLines = 1, modifier = inner)
             }
         }
+    }
+}
+
+/** A small count on a tab ("3", "9+"): what's new for the person there. */
+@Composable
+private fun CountBadge(text: String, modifier: Modifier = Modifier) {
+    val brand = LocalBrand.current
+    Box(
+        modifier.height(18.dp).clip(RoundedCornerShape(9.dp)).background(brand.action).padding(horizontal = 5.dp),
+        contentAlignment = Alignment.Center,
+    ) {
+        Text(text, style = MaterialTheme.typography.labelSmall.copy(letterSpacing = 0.sp), color = brand.actionText, maxLines = 1)
     }
 }
 

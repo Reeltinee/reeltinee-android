@@ -326,6 +326,28 @@ class ReeltineeClient(
     suspend fun setSportsHideScores(on: Boolean): Preferences =
         send("PATCH", "/api/v1/me/preferences", json.encodeToString(JsonObject.serializer(), JsonObject(mapOf("sports_hide_scores" to JsonPrimitive(on)))))
 
+    /**
+     * The person's notices (Ready for you), or null from a server that has none (404): the app
+     * then counts zero and stops asking.
+     */
+    suspend fun notices(): Notices? = try {
+        send("GET", "/api/v1/me/notifications")
+    } catch (e: ClientError.Server) {
+        if (e.status == 404) null else throw e
+    }
+
+    /** Marks every notice seen (204); false from a server that has none (404). */
+    suspend fun markNoticesSeen(): Boolean = try {
+        sendUnit("POST", "/api/v1/me/notifications/seen")
+        true
+    } catch (e: ClientError.Server) {
+        if (e.status == 404) false else throw e
+    }
+
+    /** Dismisses one notice for good (204). */
+    suspend fun dismissNotice(id: String) =
+        sendUnit("DELETE", "/api/v1/me/notifications/${q(id)}")
+
     suspend fun landing(kind: String): LibraryLanding = send("GET", "/api/v1/library/landing?kind=$kind")
 
     /** One page of films (`movies`) or series (`series`); sort is title, added, year or rating. */

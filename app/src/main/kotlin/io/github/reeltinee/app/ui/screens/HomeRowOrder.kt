@@ -9,6 +9,7 @@ import io.github.reeltinee.app.api.HomeRowPref
  * know or leaves some out. The ids are the server's and match the web app's.
  */
 object HomeRowOrder {
+    const val READY_FOR_YOU = "ready_for_you"
     const val CONTINUE_WATCHING = "continue_watching"
     const val UNFINISHED_SERIES = "unfinished_series"
     const val YOUR_CHANNELS = "your_channels"
@@ -22,12 +23,13 @@ object HomeRowOrder {
 
     /** Every row Home has, in the order it shows them when the person chose nothing. */
     val DEFAULT: List<String> = listOf(
-        CONTINUE_WATCHING, UNFINISHED_SERIES, YOUR_CHANNELS, SPORTS_NOW, FAVORITES, TOP_RATED, NEW_FILMS, NEW_EPISODES,
+        CONTINUE_WATCHING, READY_FOR_YOU, UNFINISHED_SERIES, YOUR_CHANNELS, SPORTS_NOW, FAVORITES, TOP_RATED, NEW_FILMS, NEW_EPISODES,
         BECAUSE_YOU_WATCHED,
     )
 
     /** A row's name, as Home's heading and Settings show it. */
     fun label(id: String): String = when (id) {
+        READY_FOR_YOU -> "Ready for you"
         CONTINUE_WATCHING -> "Continue Watching"
         UNFINISHED_SERIES -> "Unfinished series"
         YOUR_CHANNELS -> "Your channels"

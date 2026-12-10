@@ -112,10 +112,15 @@ val PosterShape = RoundedCornerShape(12.dp)
 val WideShape = RoundedCornerShape(12.dp)
 
 @Composable
-fun PosterCard(item: LibraryItem, onClick: () -> Unit, onFocus: () -> Unit, modifier: Modifier = Modifier, width: Dp = 120.dp) {
+fun PosterCard(
+    item: LibraryItem, onClick: () -> Unit, onFocus: () -> Unit, modifier: Modifier = Modifier, width: Dp = 120.dp,
+    /** The remote's long press of OK: a card's secondary action. */
+    onLongClick: (() -> Unit)? = null,
+) {
     val brand = LocalBrand.current
     Card(
         onClick = onClick,
+        onLongClick = onLongClick,
         modifier = modifier.width(width).aspectRatio(2f / 3f).tap(onClick).onFocusChanged { if (it.isFocused) onFocus() },
         shape = CardDefaults.shape(PosterShape),
         colors = CardDefaults.colors(containerColor = brand.surface),

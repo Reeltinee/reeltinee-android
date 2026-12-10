@@ -10,7 +10,7 @@ import org.junit.Test
 
 class HomeRowOrderTest {
     private val defaultIds = listOf(
-        "continue_watching", "unfinished_series", "your_channels", "sports_now", "favorites", "top_rated", "new_films", "new_episodes",
+        "continue_watching", "ready_for_you", "unfinished_series", "your_channels", "sports_now", "favorites", "top_rated", "new_films", "new_episodes",
         "because_you_watched",
     )
 
@@ -48,7 +48,7 @@ class HomeRowOrderTest {
         // Rows missing from a short list are placed as the server places them, each shown.
         val short = HomeRowOrder.resolve(listOf(HomeRowPref("new_films"), HomeRowPref("favorites", true)))
         assertEquals(
-            listOf("new_films", "new_episodes", "because_you_watched", "continue_watching", "unfinished_series", "your_channels", "sports_now", "favorites", "top_rated"),
+            listOf("new_films", "new_episodes", "because_you_watched", "continue_watching", "ready_for_you", "unfinished_series", "your_channels", "sports_now", "favorites", "top_rated"),
             ids(short),
         )
         assertEquals(listOf("favorites"), short.filter { it.hidden }.map { it.id })
@@ -67,9 +67,9 @@ class HomeRowOrderTest {
         assertEquals(rows, HomeRowOrder.move(rows, "continue_watching", -1))
         assertEquals(rows, HomeRowOrder.move(rows, "because_you_watched", 1))
         assertEquals(rows, HomeRowOrder.move(rows, "nope", 1))
-        val down = HomeRowOrder.move(rows, "continue_watching", 1)
-        assertEquals(listOf("unfinished_series", "continue_watching", "your_channels"), ids(down).take(3))
-        val up = HomeRowOrder.move(down, "continue_watching", -1)
+        val down = HomeRowOrder.move(rows, "ready_for_you", 1)
+        assertEquals(listOf("continue_watching", "unfinished_series", "ready_for_you", "your_channels"), ids(down).take(4))
+        val up = HomeRowOrder.move(down, "ready_for_you", -1)
         assertEquals(rows, up)
     }
 
@@ -107,5 +107,27 @@ class HomeRowOrderTest {
         val old = HomeRowOrder.resolve(listOf(HomeRowPref("your_channels"), HomeRowPref("favorites", true)))
         assertEquals(listOf("your_channels", "sports_now", "favorites"), ids(old).filter { it in setOf("your_channels", "sports_now", "favorites") })
         assertEquals(false, old.first { it.id == "sports_now" }.hidden)
+    }
+
+    @Test fun readyForYouIsSecondByDefaultAndHideableAndMovableLikeAnyRow() {
+        assertEquals(listOf("continue_watching", "ready_for_you"), HomeRowOrder.DEFAULT.take(2))
+        assertEquals("Ready for you", HomeRowOrder.label("ready_for_you"))
+        val prefs = ReeltineeClient.json.decodeFromString(
+            Preferences.serializer(),
+            """{"home_rows":[{"id":"favorites"},{"id":"ready_for_you","hidden":true},{"id":"continue_watching"}]}""",
+        )
+        val out = HomeRowOrder.resolve(prefs.homeRows)
+        val named = listOf("favorites", "ready_for_you", "continue_watching")
+        assertEquals(named, ids(out).filter { it in named })
+        assertEquals(false, "ready_for_you" in HomeRowOrder.visible(prefs.homeRows))
+        // A list saved before the row existed: it lands just after Continue Watching, shown.
+        val saved = defaultIds.filter { it != "ready_for_you" }.reversed().map { HomeRowPref(it) }
+        val older = ids(HomeRowOrder.resolve(saved))
+        assertEquals(older.indexOf("continue_watching") + 1, older.indexOf("ready_for_you"))
+        assertEquals(true, "ready_for_you" in HomeRowOrder.visible(saved))
+        // Moved and shown again, as any row.
+        val moved = HomeRowOrder.move(HomeRowOrder.resolve(null), "ready_for_you", -1)
+        assertEquals(listOf("ready_for_you", "continue_watching"), ids(moved).take(2))
+        assertEquals(true, "ready_for_you" in HomeRowOrder.visible(HomeRowOrder.setHidden(out, "ready_for_you", false)))
     }
 }

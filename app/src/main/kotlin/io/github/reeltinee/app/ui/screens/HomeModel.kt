@@ -11,7 +11,9 @@ import java.time.Instant
 /**
  * Home's rows, built as the web app builds them (reeltinee web/src/lib/home.ts;
  * owner's pick, 2026-12-01): Continue Watching (titles to resume,
- * next episodes, then channels live now), Unfinished series then Start a
+ * next episodes, then channels live now), Ready for you (what the person
+ * waited for: a title they asked for, their recording, a new episode of a
+ * favorite; owner, 2026-12-08), Unfinished series then Start a
  * series, Your channels, Favorites, Top rated you haven't seen, New films and
  * New episodes, then "Because you watched" rows (shown since the owner's
  * 2026-12-08 pick: last by default, hideable and movable in Settings);
@@ -148,6 +150,16 @@ object HomeModel {
                 if (items.isEmpty()) null
                 else BecauseRow(r.id, r.title.ifBlank { HomeRowOrder.label(HomeRowOrder.BECAUSE_YOU_WATCHED) }, items)
             }
+
+    /**
+     * Ready for you: the server's ready_for_you row, in its order. Only items that carry their
+     * notice (ready) count, and channels never do; [dismissed] notices are left out at once.
+     */
+    fun readyForYou(home: HomeRows?, dismissed: Set<String> = emptySet()): List<LibraryItem> =
+        titles(home, HomeRowOrder.READY_FOR_YOU).filter { val r = it.ready; r != null && r.id.isNotEmpty() && r.id !in dismissed }
+
+    /** A Ready for you card's name: an episode's series, else the title itself. */
+    fun readyName(item: LibraryItem): String = item.seriesTitle?.takeIf { it.isNotBlank() } ?: item.title
 
     /** How far through p is at now, 0 to 1. */
     fun fraction(p: Programme, now: Instant): Float {

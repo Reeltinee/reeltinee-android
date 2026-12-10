@@ -10,7 +10,7 @@ phone, for touch).
 
 *Every day's a matinee.*
 
-> **Early build (0.9.0).** It has been tested on the Google TV and phone
+> **Early build (0.10.0).** It has been tested on the Google TV and phone
 > emulators and against a real Reeltinee server, but not yet on real TV hardware: a box's own
 > decoders, HDR, Dolby Vision, surround sound and performance are untested.
 > There is no store listing yet: install the signed APK from
@@ -22,6 +22,11 @@ phone, for touch).
 - **Home** in Google TV's own style: tabs across the top, the focused title's
   art and story filling the screen, rows of cards beneath (Continue watching,
   On now, Recently added, and whatever else your server offers).
+- **Ready for you**, under Continue Watching, shows what you waited for: a title
+  you asked for is in the library, your recording finished, or a series you
+  favorited has a new episode. The Home tab shows how many are new. Dismiss a
+  card with its close button on a phone, or by holding OK on the remote.
+  Choose the order of Home's rows, or hide any of them, in Settings.
 - **Live TV**: a full-screen guide made for the D-pad. Up and down change
   channel, left and right move through programs and through time, and
   channel categories sit in a row of chips. A program on now plays live; a

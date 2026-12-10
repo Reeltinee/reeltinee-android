@@ -20,6 +20,25 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.outlined.Close
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.withFrameNanos
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.onClick
+import androidx.compose.ui.semantics.role
+import androidx.compose.ui.semantics.semantics
+import androidx.tv.material3.Icon
+import io.github.reeltinee.app.ui.ChoiceButton
+import io.github.reeltinee.app.ui.ChoiceDialog
+import io.github.reeltinee.app.ui.LocalPhone
+import io.github.reeltinee.app.ui.LocalReadyNotices
+import io.github.reeltinee.app.ui.tap
+import kotlinx.coroutines.launch
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListScope
 import androidx.compose.foundation.lazy.itemsIndexed
@@ -95,7 +114,7 @@ private data class Lead(
 
 /**
  * Home: Continue Watching, whose focused card fills the top of the screen with its art and
- * story, then Unfinished series (then Start a series), Your channels, Favorites, Top rated you
+ * story, then Ready for you (what the person waited for, when there is any), Unfinished series (then Start a series), Your channels, Favorites, Top rated you
  * haven't seen, New films and New episodes (owner, 2026-12-01). Up and Down move
  * between rows; Left and Right stay in a row.
  */
@@ -120,6 +139,12 @@ fun HomeScreen() {
     LaunchedEffect(Unit) { while (true) { delay(30_000); now = Instant.now() } }
     // Backdrops and stories of titles, asked once each.
     val details = remember { mutableStateMapOf<String, Pair<String?, String?>>() }
+    val notices = LocalReadyNotices.current
+    val scope = rememberCoroutineScope()
+    // Ready for you notices dismissed here: their cards leave at once, before the server answers.
+    var dismissed by remember { mutableStateOf(emptySet<String>()) }
+    // A Ready for you card the remote's long press asked to dismiss (TV).
+    var askDismiss by remember { mutableStateOf<LibraryItem?>(null) }
 
     // The shown rows, in order. A failed preferences read leaves the default order (Home still loads).
     val shown = remember(rowPrefs) { HomeRowOrder.visible(rowPrefs) }
@@ -134,6 +159,8 @@ fun HomeScreen() {
                 .onSuccess { home = it; message = null }
                 .onFailure { message = it.message ?: "Couldn't reach your server." }
         }
+        // Home is on screen with its rows: what's ready is seen, and the tab's badge clears.
+        if (home != null) notices?.markSeen()
     }
     // What's on the channels Home shows, asked again just after a program ends.
     LaunchedEffect(client, home, shown) {
@@ -178,11 +205,12 @@ fun HomeScreen() {
     val newEpisodes = remember(h, shown) { if (on(HomeRowOrder.NEW_EPISODES)) HomeModel.newEpisodes(h) else emptyList() }
     val because = remember(h, shown) { if (on(HomeRowOrder.BECAUSE_YOU_WATCHED)) HomeModel.becauseRows(h) else emptyList() }
     val sportsNow = remember(games, shown) { if (on(HomeRowOrder.SPORTS_NOW)) games?.games.orEmpty().filter { it.live && it.channels.isNotEmpty() } else emptyList() }
+    val ready = remember(h, shown, dismissed) { if (on(HomeRowOrder.READY_FOR_YOU)) HomeModel.readyForYou(h, dismissed) else emptyList() }
     if (shown.isEmpty()) {
         Centered("You've hidden every row on Home. Show them again in Settings.")
         return
     }
-    if (cont.isEmpty() && seriesRow.isEmpty() && yours.isEmpty() && favorites.isEmpty() && topRated.isEmpty() &&
+    if (ready.isEmpty() && cont.isEmpty() && seriesRow.isEmpty() && yours.isEmpty() && favorites.isEmpty() && topRated.isEmpty() &&
         newFilms.isEmpty() && newEpisodes.isEmpty() && because.isEmpty() && sportsNow.isEmpty()
     ) {
         Centered("Nothing here yet. Your server's films, shows and channels will show up here.")
@@ -230,6 +258,9 @@ fun HomeScreen() {
                 ).joinToString("  ·  "),
                 null, null,
             )
+            is ReadyCard -> f.item.let { i ->
+                Lead("READY FOR YOU", false, HomeModel.readyName(i), i.ready?.body?.ifBlank { null }, details[i.ref]?.first, null, details[i.ref]?.second)
+            }
             is LibraryItem -> Lead(if (f.kind == "series") "SHOW" else "FILM", false, f.title,
                 listOfNotNull(f.year?.toString(), f.genres?.firstOrNull(), Format.rating(f.ratings?.imdb)).joinToString("  ·  ").ifEmpty { null },
                 details[f.ref]?.first, null, details[f.ref]?.second)
@@ -239,10 +270,21 @@ fun HomeScreen() {
     val lead = leadOf(focused ?: cont.firstOrNull() ?: seriesRow.firstOrNull())
     // A poster focused below: ask for its backdrop after a short pause, so a fast scroll doesn't ask for every card.
     LaunchedEffect(focused) {
-        val f = focused as? LibraryItem ?: return@LaunchedEffect
+        val f = focused as? LibraryItem ?: (focused as? ReadyCard)?.item ?: return@LaunchedEffect
         if (details.containsKey(f.ref)) return@LaunchedEffect
         delay(250)
         nav.load { client.item(f.ref) }.onSuccess { details[f.ref] = it.backdrop to it.overview }
+    }
+
+    // Hides the card at once and tells the server; on a TV, focus goes back to Home's first card.
+    val phone = LocalPhone.current
+    var refocus by remember { androidx.compose.runtime.mutableIntStateOf(0) }
+    fun dismiss(item: LibraryItem) {
+        val id = item.ready?.id ?: return
+        dismissed = dismissed + id
+        if ((focused as? ReadyCard)?.item == item) focused = null
+        if (!phone) refocus++
+        scope.launch { nav.load { client.dismissNotice(id) } }
     }
 
     val brand = LocalBrand.current
@@ -281,6 +323,11 @@ fun HomeScreen() {
             }
             // Coming down from the tabs lands on Continue Watching's first card; coming back, where it was.
             val first = remember { FocusRequester() }
+            LaunchedEffect(refocus) {
+                if (refocus == 0) return@LaunchedEffect
+                withFrameNanos { }
+                runCatching { first.requestFocus() }
+            }
             LazyColumn(
                 state = rememberLazyListState(),
                 modifier = Modifier.fillMaxSize().focusRestorer(first).fadeTop(),
@@ -297,6 +344,7 @@ fun HomeScreen() {
                 val becauseKey = { r: HomeModel.BecauseRow -> "because-${r.id}" }
                 val firstRow = shown.firstNotNullOfOrNull { id ->
                     when (id) {
+                        HomeRowOrder.READY_FOR_YOU -> "ready".takeIf { ready.isNotEmpty() }
                         HomeRowOrder.CONTINUE_WATCHING -> "cw".takeIf { cont.isNotEmpty() }
                         HomeRowOrder.UNFINISHED_SERIES -> "unfinished".takeIf { seriesRow.isNotEmpty() }
                         HomeRowOrder.YOUR_CHANNELS -> "yours".takeIf { yours.isNotEmpty() }
@@ -309,6 +357,12 @@ fun HomeScreen() {
                 // The person's order; a hidden row is empty and draws nothing.
                 for (id in shown) {
                     when (id) {
+                        HomeRowOrder.READY_FOR_YOU -> row("ready", HomeRowOrder.label(id), ready, { "rd-${it.ready?.id}" }) { i, item ->
+                            ReadyPoster(
+                                item, modifier = entry("ready", i), onFocus = { focused = ReadyCard(item) },
+                                onClick = { openReady(nav, item) }, onDismiss = { dismiss(item) }, onLongClick = { askDismiss = item },
+                            )
+                        }
                         HomeRowOrder.CONTINUE_WATCHING -> row("cw", HomeRowOrder.label(id), cont, { it.key }) { i, c ->
                             ContinueCard(c, details, now, entry("cw", i), onFocus = { focused = c }) { open(nav, c, lineup) }
                         }
@@ -358,6 +412,61 @@ fun HomeScreen() {
                 }
             }
         }
+    }
+    askDismiss?.let { item ->
+        val cancel = remember(item) { FocusRequester() }
+        ChoiceDialog(HomeModel.readyName(item), onDismiss = { askDismiss = null }) {
+            ChoiceButton("Dismiss") { askDismiss = null; dismiss(item) }
+            ChoiceButton("Cancel", cancel) { askDismiss = null }
+        }
+    }
+}
+
+/** A focused Ready for you card, apart from the same title in another row. */
+private data class ReadyCard(val item: LibraryItem)
+
+/**
+ * A Ready for you card: the poster, its name, and why it's here in the accent color. On a phone
+ * a small close button dismisses it; on a TV the remote's long press of OK offers Dismiss.
+ */
+@Composable
+private fun ReadyPoster(item: LibraryItem, modifier: Modifier, onFocus: () -> Unit, onClick: () -> Unit, onDismiss: () -> Unit, onLongClick: () -> Unit) {
+    val brand = LocalBrand.current
+    val phone = LocalPhone.current
+    val name = HomeModel.readyName(item)
+    val width = 120.dp
+    Column(Modifier.width(width)) {
+        Box {
+            PosterCard(item, onClick = onClick, onFocus = onFocus, modifier = modifier, width = width, onLongClick = if (phone) null else onLongClick)
+            if (phone) {
+                Box(
+                    Modifier.align(Alignment.TopEnd).size(40.dp).tap(onDismiss).semantics {
+                        role = Role.Button
+                        contentDescription = "Dismiss $name"
+                        onClick { onDismiss(); true }
+                    },
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Box(Modifier.size(26.dp).clip(CircleShape).background(brand.background.copy(alpha = 0.8f)), contentAlignment = Alignment.Center) {
+                        Icon(Icons.Outlined.Close, contentDescription = null, tint = brand.text, modifier = Modifier.size(16.dp))
+                    }
+                }
+            }
+        }
+        Spacer(Modifier.height(10.dp))
+        Text(name, style = MaterialTheme.typography.titleSmall, color = brand.text, maxLines = 1, overflow = TextOverflow.Ellipsis)
+        item.ready?.body?.takeIf { it.isNotBlank() }?.let {
+            Text(it, style = MaterialTheme.typography.bodySmall, color = brand.accentText, maxLines = 2, overflow = TextOverflow.Ellipsis)
+        }
+    }
+}
+
+/** Opening a Ready for you card: an episode or a recording plays, a film or a series opens its page. */
+private fun openReady(nav: io.github.reeltinee.app.ui.Nav, item: LibraryItem) {
+    if (item.kind == "episode" || item.kind == "recording") {
+        nav.open(Route.Player(Play.Title(item.ref, item.title, item.seriesTitle, item.positionMs ?: 0, item.image, item.kind == "episode", scheduledBy(item.owner, item.mine))))
+    } else {
+        nav.open(Route.Detail(item.ref))
     }
 }
 

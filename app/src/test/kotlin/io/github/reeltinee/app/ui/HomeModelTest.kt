@@ -6,6 +6,7 @@ import io.github.reeltinee.app.api.HomeRows
 import io.github.reeltinee.app.api.LibraryItem
 import io.github.reeltinee.app.api.NowNext
 import io.github.reeltinee.app.api.Programme
+import io.github.reeltinee.app.api.ReadyNote
 import io.github.reeltinee.app.ui.screens.HomeModel
 import io.github.reeltinee.app.ui.screens.HomeModel.Card
 import org.junit.Assert.assertEquals
@@ -156,5 +157,22 @@ class HomeModelTest {
     @Test fun becauseRowsAreEmptyWhenTheServerSendsNone() {
         assertTrue(HomeModel.becauseRows(null).isEmpty())
         assertTrue(HomeModel.becauseRows(home("favorites" to listOf(film("f")))).isEmpty())
+    }
+
+    @Test fun readyForYouKeepsOnlyItemsWithTheirNoticeAndLeavesDismissedOnesOut() {
+        val ready = { ref: String, id: String -> film(ref).copy(ready = ReadyNote(id, "requested", "In the library now")) }
+        val h = home(
+            "ready_for_you" to listOf(ready("a", "n1"), film("plain"), ch("c1"), ready("b", "n2"), ep("e1", "Show").copy(ready = ReadyNote("n3", "episode", "New episode: S2 E5 · Pilot"))),
+        )
+        assertEquals(listOf("a", "b", "e1"), HomeModel.readyForYou(h).map { it.ref })
+        assertEquals(listOf("a", "e1"), HomeModel.readyForYou(h, dismissed = setOf("n2")).map { it.ref })
+        assertTrue(HomeModel.readyForYou(null).isEmpty())
+        assertTrue(HomeModel.readyForYou(home("favorites" to listOf(ready("f", "n9")))).isEmpty())
+    }
+
+    @Test fun aReadyCardIsNamedByItsSeriesElseItsTitle() {
+        assertEquals("Show", HomeModel.readyName(ep("e1", "Show")))
+        assertEquals("Film", HomeModel.readyName(LibraryItem(ref = "m", kind = "movie", title = "Film")))
+        assertEquals("Pilot", HomeModel.readyName(LibraryItem(ref = "e", kind = "episode", title = "Pilot", seriesTitle = " ")))
     }
 }

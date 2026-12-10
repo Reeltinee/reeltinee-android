@@ -167,6 +167,8 @@ data class LibraryItem(
     val now: Programme? = null,
     val owner: DvrOwner? = null,
     val mine: Boolean? = null,
+    /** Set only on a Ready for you item: which notice it is and why it's there. */
+    val ready: ReadyNote? = null,
 ) {
     val watched: Float?
         get() {
@@ -223,6 +225,29 @@ data class HomeRow(
 
 @Serializable
 data class HomeRows(val rows: List<HomeRow>)
+
+/**
+ * What makes a home item a Ready for you item: the notice's [id] (to dismiss it), its [kind]
+ * (requested, recording or episode) and [body], the line saying why ("Your recording finished").
+ */
+@Serializable
+data class ReadyNote(val id: String = "", val kind: String = "", val body: String = "")
+
+/** One notice of GET /api/v1/me/notifications: something the person waited for is ready. */
+@Serializable
+data class Notice(
+    val id: String = "",
+    val kind: String = "",
+    val title: String = "",
+    val body: String = "",
+    val ref: String? = null,
+    val createdAt: String? = null,
+    val seen: Boolean = false,
+)
+
+/** GET /api/v1/me/notifications: how many notices are new, the notices, and whether push is on (iPhone only). */
+@Serializable
+data class Notices(val unseen: Int = 0, val items: List<Notice> = emptyList(), val push: Boolean = false)
 
 /** One of the person's own Home rows: its stable id and whether they hid it (server 1.11.0). */
 @Serializable
