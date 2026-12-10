@@ -60,6 +60,8 @@ fun SettingsScreen(session: Session) {
     val client = LocalServices.current.client
     // The person's Home rows, in order; null from a server before 1.11.0 (the section stays out).
     var rows by remember { mutableStateOf<List<HomeRowPref>?>(null) }
+    // The server's whole list, rows this app doesn't list included: what a change is merged into (HomeRowOrder.merge).
+    var serverRows by remember { mutableStateOf<List<HomeRowPref>>(emptyList()) }
     var rowsError by remember { mutableStateOf<String?>(null) }
     // Games on now is listed only for a server with the sports view.
     val known = HomeRowOrder.forServer(io.github.reeltinee.app.ui.LocalSportsAvailable.current)
@@ -76,6 +78,7 @@ fun SettingsScreen(session: Session) {
     LaunchedEffect(client, known) {
         val prefs = try { client.preferences() } catch (e: CancellationException) { throw e } catch (e: Exception) { signedOut(e); null }
         rows = prefs?.homeRows?.let { HomeRowOrder.resolve(it, known) }
+        serverRows = prefs?.homeRows.orEmpty()
         autoSkip = prefs?.autoSkipIntros?.takeIf { it in AutoSkip.CHOICES }
         autoSkipDefault = prefs?.autoSkipIntrosDefault
         rowsSave.reset(rows)
@@ -99,13 +102,18 @@ fun SettingsScreen(session: Session) {
     fun saveRows(next: List<HomeRowPref>?) {
         val before = rows ?: return
         if (next != null && next == before) return
-        val shown = next ?: HomeRowOrder.resolve(null, known)
+        // The default, with the rows only a newer server has when this one listed them.
+        val shown = next ?: HomeRowOrder.resolve(
+            HomeRowOrder.DEFAULT.filter { it !in HomeRowOrder.NEED_SERVER || serverRows.any { s -> s.id == it } }.map { HomeRowPref(it) }, known,
+        )
         rows = shown
         rowsError = null
         val n = rowsSave.ask()
         scope.launch {
             // What the server took is kept as shown (the default resolved), for a later failure to go back to.
-            rowsSave.send(n, shown, signedOut) { client.setHomeRows(next) }?.let {
+            rowsSave.send(n, shown, signedOut) {
+                client.setHomeRows(next?.let { HomeRowOrder.merge(it, serverRows) }).homeRows?.let { serverRows = it }
+            }?.let {
                 rows = it
                 rowsError = "Couldn't save your Home rows. Try again."
             }

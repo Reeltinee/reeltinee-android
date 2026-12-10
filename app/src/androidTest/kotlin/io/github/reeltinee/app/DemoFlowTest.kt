@@ -422,20 +422,36 @@ class DemoFlowTest {
     }
 
     /** Forward skips 30 s on the remote, and the controls offer "Forward 30 seconds" (owner decision). */
+    /** Pauses the player from its play/pause button, up to three tries; see forwardSkipsThirtySeconds. */
+    private fun pauseOnPlayPause() {
+        val play = hasContentDescription("Play")
+        val pauseFocused = hasContentDescription("Pause") and isFocused()
+        fun exists(m: androidx.compose.ui.test.SemanticsMatcher) = compose.onAllNodes(m).fetchSemanticsNodes().isNotEmpty()
+        repeat(3) {
+            // The controls hid themselves: Down brings them back with focus on play/pause.
+            if (!exists(play) && !exists(hasContentDescription("Pause"))) press("down")
+            runCatching { compose.waitUntilAtLeastOneExists(pauseFocused, 10_000) }
+            if (exists(pauseFocused)) {
+                press("center")
+                if (runCatching { compose.waitUntilAtLeastOneExists(play, 3_000) }.isSuccess) {
+                    // Held, not a pause the player undid as it started.
+                    Thread.sleep(500)
+                    if (exists(play)) return
+                }
+            }
+        }
+        compose.waitUntilAtLeastOneExists(play, 1_000)
+    }
+
     @Test fun forwardSkipsThirtySeconds() {
         launch { action = Intent.ACTION_VIEW; data = android.net.Uri.parse(film) }
         waitFor("25:0")
         compose.waitUntilAtLeastOneExists(hasContentDescription("Forward 30 seconds"), 5_000)
-        // Pause at 25:0x on play/pause, so the clock holds still; Up puts focus on the seek bar.
-        // On a busy emulator the first press can land before focus reaches play/pause: press
-        // again until the player says Play.
-        repeat(3) {
-            if (compose.onAllNodes(hasContentDescription("Play")).fetchSemanticsNodes().isEmpty()) {
-                press("center")
-                runCatching { compose.waitUntilAtLeastOneExists(hasContentDescription("Play"), 3_000) }
-            }
-        }
-        compose.waitUntilAtLeastOneExists(hasContentDescription("Play"), 2_000)
+        // Pause at 25:0x on play/pause, so the clock holds still; Up then puts focus on the seek bar.
+        // Before the stream plays the button already says Play, and on a busy emulator OK can land
+        // before focus reaches the button (or after the controls hid, when it only shows them):
+        // wait for a playing player with focus on Pause, press, and check that the pause held (issue 26).
+        pauseOnPlayPause()
         press("up")
         compose.waitUntilAtLeastOneExists(hasContentDescription("Seek bar") and isFocused(), 5_000)
         // On the seek bar Left and Right seek. Back 10, back 10, forward, in quick succession,

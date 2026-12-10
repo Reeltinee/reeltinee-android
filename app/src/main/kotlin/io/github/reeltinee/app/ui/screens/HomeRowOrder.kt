@@ -20,12 +20,17 @@ object HomeRowOrder {
     const val BECAUSE_YOU_WATCHED = "because_you_watched"
     /** Games on now (server 1.17.0): live games on the person's channels, only when there are some. */
     const val SPORTS_NOW = "sports_now"
+    /** Today's pick (server 1.17.0): the server's todays_pick row, last by default (owner, 2026-12-08). */
+    const val TODAYS_PICK = "todays_pick"
 
     /** Every row Home has, in the order it shows them when the person chose nothing. */
     val DEFAULT: List<String> = listOf(
         CONTINUE_WATCHING, READY_FOR_YOU, UNFINISHED_SERIES, YOUR_CHANNELS, SPORTS_NOW, FAVORITES, TOP_RATED, NEW_FILMS, NEW_EPISODES,
-        BECAUSE_YOU_WATCHED,
+        BECAUSE_YOU_WATCHED, TODAYS_PICK,
     )
+
+    /** Rows a server must know to keep a person's choice of them: used only when its list names them. */
+    val NEED_SERVER: Set<String> = setOf(TODAYS_PICK)
 
     /** A row's name, as Home's heading and Settings show it. */
     fun label(id: String): String = when (id) {
@@ -38,6 +43,7 @@ object HomeRowOrder {
         NEW_FILMS -> "New films"
         BECAUSE_YOU_WATCHED -> "Because you watched"
         SPORTS_NOW -> "Games on now"
+        TODAYS_PICK -> "Today's pick"
         else -> "New episodes"
     }
 
@@ -46,7 +52,7 @@ object HomeRowOrder {
      * leaves out placed after the nearest default row before it that is there (else before the
      * nearest one after it), visible. Null [saved] is the default order, nothing hidden.
      * [known] is the rows this server has: [forServer] leaves Games on now out for a server
-     * without the sports view.
+     * without the sports view. A row in [NEED_SERVER] is added only when [saved] names it.
      */
     fun resolve(saved: List<HomeRowPref>?, known: List<String> = DEFAULT): List<HomeRowPref> {
         val out = mutableListOf<HomeRowPref>()
@@ -55,6 +61,7 @@ object HomeRowOrder {
         }
         for ((i, id) in DEFAULT.withIndex()) {
             if (id !in known) continue
+            if (id in NEED_SERVER && saved.orEmpty().none { it.id == id }) continue
             if (out.any { it.id == id }) continue
             val before = DEFAULT.subList(0, i).asReversed().firstNotNullOfOrNull { b -> out.indexOfFirst { it.id == b }.takeIf { it >= 0 } }
             val at = before?.plus(1)
@@ -78,6 +85,26 @@ object HomeRowOrder {
         val to = (from + delta).coerceIn(0, rows.lastIndex)
         if (to == from) return rows
         return rows.toMutableList().also { it.add(to, it.removeAt(from)) }
+    }
+
+    /**
+     * What Settings sends after a change: the server's whole list, with Settings' rows ([edited], in
+     * their new order and state) in the places Settings' rows held, and every row Settings doesn't
+     * list (one this app doesn't know yet) left where it was, hidden or not. The server puts a row a
+     * list leaves out back in, shown, so leaving one out would bring back a row the person hid on
+     * another device.
+     */
+    fun merge(edited: List<HomeRowPref>, server: List<HomeRowPref>): List<HomeRowPref> {
+        val ids = edited.map { it.id }.toSet()
+        val next = edited.iterator()
+        val seen = mutableSetOf<String>()
+        val out = mutableListOf<HomeRowPref>()
+        for (row in server) {
+            if (!seen.add(row.id)) continue
+            if (row.id in ids) { if (next.hasNext()) out += next.next() } else out += row
+        }
+        next.forEachRemaining { out += it }
+        return out
     }
 
     /** [rows] with [id] shown or hidden. */

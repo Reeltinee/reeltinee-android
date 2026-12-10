@@ -10,7 +10,7 @@ phone, for touch).
 
 *Every day's a matinee.*
 
-> **Early build (0.13.0).** It has been tested on the Google TV and phone
+> **Early build (0.14.0).** It has been tested on the Google TV and phone
 > emulators and against a real Reeltinee server, but not yet on real TV hardware: a box's own
 > decoders, HDR, Dolby Vision, surround sound and performance are untested.
 > There is no store listing yet: install the signed APK from
@@ -24,8 +24,10 @@ phone, for touch).
   (titles to resume, next episodes, then up to three channels live now),
   Unfinished series (then series to start), Your channels (favorites first, then
   the ones you watch), Favorites, Top rated you haven't seen, New films, New
-  episodes and Because you watched. Settings → Home rows reorders or hides them
-  (server 1.11.0 or newer); the server keeps the order for your account.
+  episodes, Because you watched, and Today's pick (server 1.17.0 or newer).
+  Settings → Home rows reorders or hides them (server 1.11.0 or newer); the
+  server keeps the order for your account, and a row hidden on the web, or one
+  this app doesn't know yet, stays hidden when you change them here.
 - **Ready for you**, under Continue Watching, shows what you waited for: a title
   you asked for is in the library, your recording finished, or a series you
   favorited has a new episode. The Home tab shows how many are new. Dismiss a

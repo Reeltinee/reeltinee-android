@@ -239,6 +239,7 @@ fun HomeScreen() {
     val newFilms = remember(h, shown) { if (on(HomeRowOrder.NEW_FILMS)) HomeModel.newFilms(h) else emptyList() }
     val newEpisodes = remember(h, shown) { if (on(HomeRowOrder.NEW_EPISODES)) HomeModel.newEpisodes(h) else emptyList() }
     val because = remember(h, shown) { if (on(HomeRowOrder.BECAUSE_YOU_WATCHED)) HomeModel.becauseRows(h) else emptyList() }
+    val pick = remember(h, shown) { if (on(HomeRowOrder.TODAYS_PICK)) HomeModel.todaysPick(h) else null }
     val sportsNow = remember(games, shown) { if (on(HomeRowOrder.SPORTS_NOW)) games?.games.orEmpty().filter { it.live && it.channels.isNotEmpty() } else emptyList() }
     val ready = remember(h, shown, dismissed) { if (on(HomeRowOrder.READY_FOR_YOU)) HomeModel.readyForYou(h, dismissed) else emptyList() }
     if (shown.isEmpty()) {
@@ -246,7 +247,7 @@ fun HomeScreen() {
         return
     }
     if (ready.isEmpty() && cont.isEmpty() && seriesRow.isEmpty() && yours.isEmpty() && favorites.isEmpty() && topRated.isEmpty() &&
-        newFilms.isEmpty() && newEpisodes.isEmpty() && because.isEmpty() && sportsNow.isEmpty()
+        newFilms.isEmpty() && newEpisodes.isEmpty() && because.isEmpty() && sportsNow.isEmpty() && pick == null
     ) {
         NoticeAbove(notice) { Centered("Nothing here yet. Your server's films, shows and channels will show up here.") }
         return
@@ -388,6 +389,7 @@ fun HomeScreen() {
                         HomeRowOrder.YOUR_CHANNELS -> "yours".takeIf { yours.isNotEmpty() }
                         HomeRowOrder.SPORTS_NOW -> "sports".takeIf { sportsNow.isNotEmpty() }
                         HomeRowOrder.BECAUSE_YOU_WATCHED -> because.firstOrNull()?.let(becauseKey)
+                        HomeRowOrder.TODAYS_PICK -> "pick".takeIf { pick != null }
                         else -> posters[id]?.takeIf { it.second.isNotEmpty() }?.first
                     }
                 }
@@ -439,6 +441,11 @@ fun HomeScreen() {
                                 row(key, b.title, b.items, { "p-${it.ref}" }) { i, item ->
                                     PosterCard(item, onClick = { nav.open(Route.Detail(item.ref)) }, onFocus = { focused = item }, modifier = entry(key, i))
                                 }
+                            }
+                        }
+                        HomeRowOrder.TODAYS_PICK -> pick?.let { p ->
+                            row("pick", p.title, p.items, { "p-${it.ref}" }) { i, item ->
+                                PosterCard(item, onClick = { nav.open(Route.Detail(item.ref)) }, onFocus = { focused = item }, modifier = entry("pick", i))
                             }
                         }
                         else -> posters[id]?.let { (key, items) ->

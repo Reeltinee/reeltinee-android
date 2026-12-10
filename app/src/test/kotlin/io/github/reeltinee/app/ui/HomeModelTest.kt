@@ -154,6 +154,16 @@ class HomeModelTest {
         assertEquals(listOf("a", "b"), rows[0].items.map { it.ref })
     }
 
+    @Test fun todaysPickIsTheServersRowWithItsTitle() {
+        val h = HomeRows(listOf(HomeRow("todays_pick", "Today's pick: heists", listOf(film("a"), ch("c"), show("s")))))
+        val pick = HomeModel.todaysPick(h)!!
+        assertEquals("Today's pick: heists", pick.title)
+        assertEquals(listOf("a", "s"), pick.items.map { it.ref })
+        assertEquals("Today's pick", HomeModel.todaysPick(HomeRows(listOf(HomeRow("todays_pick", "", listOf(film("a"))))))?.title)
+        assertEquals(null, HomeModel.todaysPick(home("todays_pick" to listOf(ch("c")))))
+        assertEquals(null, HomeModel.todaysPick(null))
+    }
+
     @Test fun becauseRowsAreEmptyWhenTheServerSendsNone() {
         assertTrue(HomeModel.becauseRows(null).isEmpty())
         assertTrue(HomeModel.becauseRows(home("favorites" to listOf(film("f")))).isEmpty())

@@ -5,6 +5,7 @@ import io.github.reeltinee.app.api.Preferences
 import io.github.reeltinee.app.api.ReeltineeClient
 import io.github.reeltinee.app.ui.screens.HomeRowOrder
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Test
 
@@ -82,7 +83,7 @@ class HomeRowOrderTest {
     }
 
     @Test fun becauseYouWatchedIsLastByDefaultAndAnOlderServerStillShowsIt() {
-        assertEquals("because_you_watched", HomeRowOrder.DEFAULT.last())
+        assertEquals(listOf("because_you_watched", "todays_pick"), HomeRowOrder.DEFAULT.takeLast(2))
         assertEquals("Because you watched", HomeRowOrder.label("because_you_watched"))
         // A saved list from a server that predates the row: it lands last, shown.
         val saved = defaultIds.filter { it != "because_you_watched" }.map { HomeRowPref(it) }
@@ -107,6 +108,27 @@ class HomeRowOrderTest {
         val old = HomeRowOrder.resolve(listOf(HomeRowPref("your_channels"), HomeRowPref("favorites", true)))
         assertEquals(listOf("your_channels", "sports_now", "favorites"), ids(old).filter { it in setOf("your_channels", "sports_now", "favorites") })
         assertEquals(false, old.first { it.id == "sports_now" }.hidden)
+    }
+
+    /** Today's pick (server 1.17.0): listed only when the server's list names it, last by default. */
+    @Test fun todaysPickNeedsAServerThatListsIt() {
+        assertEquals("Today's pick", HomeRowOrder.label("todays_pick"))
+        assertFalse("todays_pick" in ids(HomeRowOrder.resolve(null)))
+        assertFalse("todays_pick" in ids(HomeRowOrder.resolve(listOf(HomeRowPref("favorites")))))
+        val listed = HomeRowOrder.resolve(defaultIds.map { HomeRowPref(it) } + HomeRowPref("todays_pick"))
+        assertEquals("todays_pick", listed.last().id)
+        assertEquals(false, "todays_pick" in HomeRowOrder.visible(HomeRowOrder.setHidden(listed, "todays_pick", true)))
+    }
+
+    /** Settings' change goes back with every row the server listed, each in its place. */
+    @Test fun mergeKeepsRowsSettingsDoesNotList() {
+        val server = listOf(HomeRowPref("continue_watching"), HomeRowPref("future_row", true), HomeRowPref("favorites"), HomeRowPref("todays_pick", true))
+        val shown = HomeRowOrder.resolve(server)
+        val moved = HomeRowOrder.move(shown, "favorites", -1)
+        val sent = HomeRowOrder.merge(moved, server)
+        assertEquals(HomeRowPref("future_row", true), sent[1])
+        assertEquals(moved, sent.filter { it.id != "future_row" })
+        assertEquals(setOf("future_row", "todays_pick"), sent.filter { it.hidden }.map { it.id }.toSet())
     }
 
     @Test fun readyForYouIsSecondByDefaultAndHideableAndMovableLikeAnyRow() {

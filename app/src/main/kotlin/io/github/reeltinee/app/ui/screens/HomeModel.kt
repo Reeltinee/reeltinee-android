@@ -152,6 +152,16 @@ object HomeModel {
             }
 
     /**
+     * Today's pick: the server's todays_pick row, titled as the server titled it (the day's theme;
+     * "Today's pick" when empty), channels dropped; null when it sent none or no titles.
+     */
+    fun todaysPick(home: HomeRows?): BecauseRow? =
+        home?.rows.orEmpty().firstOrNull { it.id == HomeRowOrder.TODAYS_PICK }?.let { r ->
+            val items = r.items.filter { !it.isChannel }
+            if (items.isEmpty()) null else BecauseRow(r.id, r.title.ifBlank { HomeRowOrder.label(HomeRowOrder.TODAYS_PICK) }, items)
+        }
+
+    /**
      * Ready for you: the server's ready_for_you row, in its order. Only items that carry their
      * notice (ready) count, and channels never do; [dismissed] notices are left out at once.
      */
