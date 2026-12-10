@@ -55,6 +55,15 @@ data class Me(
     val kids: Boolean = false,
     /** Whether the person has a PIN; absent (false) on servers before PINs. */
     val pinSet: Boolean = false,
+    /** The server's admin. */
+    val isAdmin: Boolean = false,
+    /**
+     * The person's media server library: "connected" or "not_connected" (live TV only, until the
+     * admin links their account); absent when the server has no per-person library.
+     */
+    val library: String? = null,
+    /** Nothing watched yet: Home offers the first run. Absent (false) on older servers. */
+    val newMember: Boolean = false,
 ) {
     val shownName: String get() = displayName?.takeIf { it.isNotBlank() } ?: username
 }
@@ -277,6 +286,10 @@ data class GuideCategoryPref(val id: String, val hidden: Boolean = false)
 data class Preferences(
     val homeRows: List<HomeRowPref>? = null,
     val subtitleLanguage: String = "",
+    /** "on" or "off": whether subtitles start on, in [subtitleLanguage]. */
+    val subtitles: String? = null,
+    /** The first run was finished or skipped, on any device. */
+    val firstRunDone: Boolean = false,
     val autoSkipIntros: String? = null,
     val autoSkipIntrosDefault: Boolean? = null,
     val guideCategories: List<GuideCategoryPref>? = null,

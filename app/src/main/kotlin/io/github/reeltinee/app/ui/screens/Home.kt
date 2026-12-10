@@ -68,6 +68,7 @@ import io.github.reeltinee.app.api.scheduledBy
 import io.github.reeltinee.app.api.HomeRowPref
 import io.github.reeltinee.app.api.HomeRows
 import io.github.reeltinee.app.api.LibraryItem
+import io.github.reeltinee.app.api.Me
 import io.github.reeltinee.app.api.NowNext
 import io.github.reeltinee.app.api.SportsGame
 import io.github.reeltinee.app.api.SportsView
@@ -148,19 +149,36 @@ fun HomeScreen() {
     var dismissed by remember { mutableStateOf(emptySet<String>()) }
     // A Ready for you card the remote's long press asked to dismiss (TV).
     var askDismiss by remember { mutableStateOf<LibraryItem?>(null) }
+    // Who's watching, asked with Home: the library notice and the first run read it.
+    var me by remember { mutableStateOf<Me?>(null) }
+    // The first run, once offered; it stays until it closes itself (saving changes the preferences under it).
+    var firstRun by remember { mutableStateOf<FirstRunState?>(null) }
+    var firstRunOffered by remember { mutableStateOf(false) }
+    // Bumped to load Home again (after the first run).
+    var reloads by remember { androidx.compose.runtime.mutableIntStateOf(0) }
+    val phone = LocalPhone.current
+    // Bumped to put the remote back on Home's first card (after a dialog).
+    var refocus by remember { androidx.compose.runtime.mutableIntStateOf(0) }
 
     // The shown rows, in order. A failed preferences read leaves the default order (Home still loads).
     val shown = remember(rowPrefs) { HomeRowOrder.visible(rowPrefs) }
-    LaunchedEffect(client, returns) {
+    LaunchedEffect(client, returns, reloads) {
         coroutineScope {
             val prefs = async { try { client.preferences() } catch (e: CancellationException) { throw e } catch (_: Exception) { null } }
+            val who = async { try { client.me() } catch (e: CancellationException) { throw e } catch (_: Exception) { null } }
             val loaded = nav.load { client.home() }
             val p = prefs.await()
             rowPrefs = p?.homeRows
             hideScores = p?.sportsHideScores ?: false
+            me = who.await() ?: me
             loaded
                 .onSuccess { home = it; message = null }
                 .onFailure { message = it.message ?: "Couldn't reach your server." }
+            val got = loaded.getOrNull()
+            if (!firstRunOffered && got != null && p != null && FirstRunModel.wants(p, me, FirstRunModel.favoriteChannels(got))) {
+                firstRunOffered = true
+                firstRun = FirstRunState(client.firstRunApi(), p)
+            }
         }
         // Home is on screen with its rows: what's ready is seen, and the tab's badge clears.
         if (home != null) notices?.markSeen()
@@ -200,6 +218,14 @@ fun HomeScreen() {
         Centered(message ?: "Loading…")
         return
     }
+    firstRun?.let { st ->
+        FirstRunDialog(st, onClosed = {
+            firstRun = null
+            reloads++
+            if (!phone) refocus++
+        })
+    }
+    val notice = remember(me) { FirstRunModel.notice(me) }
     // A hidden row is left empty, so nothing is built or asked for it.
     fun on(id: String) = id in shown
     val cont = remember(h, nn, now, shown) { if (on(HomeRowOrder.CONTINUE_WATCHING)) HomeModel.continueCards(h, nn, now) else emptyList() }
@@ -216,13 +242,13 @@ fun HomeScreen() {
     val sportsNow = remember(games, shown) { if (on(HomeRowOrder.SPORTS_NOW)) games?.games.orEmpty().filter { it.live && it.channels.isNotEmpty() } else emptyList() }
     val ready = remember(h, shown, dismissed) { if (on(HomeRowOrder.READY_FOR_YOU)) HomeModel.readyForYou(h, dismissed) else emptyList() }
     if (shown.isEmpty()) {
-        Centered("You've hidden every row on Home. Show them again in Settings.")
+        NoticeAbove(notice) { Centered("You've hidden every row on Home. Show them again in Settings.") }
         return
     }
     if (ready.isEmpty() && cont.isEmpty() && seriesRow.isEmpty() && yours.isEmpty() && favorites.isEmpty() && topRated.isEmpty() &&
         newFilms.isEmpty() && newEpisodes.isEmpty() && because.isEmpty() && sportsNow.isEmpty()
     ) {
-        Centered("Nothing here yet. Your server's films, shows and channels will show up here.")
+        NoticeAbove(notice) { Centered("Nothing here yet. Your server's films, shows and channels will show up here.") }
         return
     }
     val lineup = remember(cont, yours) { (cont.filterIsInstance<Card.Live>() + yours).map { it.channel }.distinctBy { it.ref } }
@@ -290,8 +316,6 @@ fun HomeScreen() {
     }
 
     // Hides the card at once and tells the server; on a TV, focus goes back to Home's first card.
-    val phone = LocalPhone.current
-    var refocus by remember { androidx.compose.runtime.mutableIntStateOf(0) }
     fun dismiss(item: LibraryItem) {
         val id = item.ready?.id ?: return
         dismissed = dismissed + id
@@ -348,6 +372,7 @@ fun HomeScreen() {
                 contentPadding = PaddingValues(top = 44.dp, bottom = 48.dp),
                 verticalArrangement = Arrangement.spacedBy(8.dp),
             ) {
+                notice?.let { n -> item(key = "library-notice") { LibraryNotice(n) } }
                 // The first row with something in it takes focus coming down from the tabs.
                 val posters: Map<String, Pair<String, List<LibraryItem>>> = mapOf(
                     HomeRowOrder.FAVORITES to ("favorites" to favorites), HomeRowOrder.TOP_RATED to ("top_rated" to topRated),
@@ -432,6 +457,16 @@ fun HomeScreen() {
             ChoiceButton("Dismiss") { askDismiss = null; dismiss(item) }
             ChoiceButton("Cancel", cancel) { askDismiss = null }
         }
+    }
+}
+
+/** Home's [notice], when there is one, above [content]. */
+@Composable
+private fun NoticeAbove(notice: FirstRunModel.Notice?, content: @Composable () -> Unit) {
+    if (notice == null) return content()
+    Column(Modifier.fillMaxSize().padding(top = 16.dp)) {
+        LibraryNotice(notice)
+        Box(Modifier.weight(1f)) { content() }
     }
 }
 

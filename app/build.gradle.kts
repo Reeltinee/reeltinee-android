@@ -15,8 +15,8 @@ android {
         applicationId = "io.github.reeltinee.app"
         minSdk = 26
         targetSdk = 37
-        versionCode = 17
-        versionName = "0.12.1"
+        versionCode = 18
+        versionName = "0.13.0"
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }
 

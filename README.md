@@ -10,7 +10,7 @@ phone, for touch).
 
 *Every day's a matinee.*
 
-> **Early build (0.12.1).** It has been tested on the Google TV and phone
+> **Early build (0.13.0).** It has been tested on the Google TV and phone
 > emulators and against a real Reeltinee server, but not yet on real TV hardware: a box's own
 > decoders, HDR, Dolby Vision, surround sound and performance are untested.
 > There is no store listing yet: install the signed APK from
@@ -30,6 +30,12 @@ phone, for touch).
   you asked for is in the library, your recording finished, or a series you
   favorited has a new episode. The Home tab shows how many are new. Dismiss a
   card with its close button on a phone, or by holding OK on the remote.
+- **A welcome for new members**: the first time someone new opens Home, a
+  short setup picks their favorite channels (every channel reachable with the
+  D-pad) and a subtitle language, or Skip setup. Done or skipped on any
+  device, it doesn't come back. Someone whose media server account isn't
+  linked yet sees a note on Home that live TV works now and films and series
+  follow once the server's admin links it.
 - **Live TV**: a full-screen guide made for the D-pad. Up and down change
   channel, left and right move through programs and through time, and
   channel categories sit in a row of chips. A program on now plays live; a

@@ -304,6 +304,18 @@ class ReeltineeClient(
         return send("PATCH", "/api/v1/me/preferences", json.encodeToString(JsonObject.serializer(), JsonObject(mapOf("home_rows" to value))))
     }
 
+    /** Skip setup: marks the first run done and changes nothing else. */
+    suspend fun skipFirstRun(): Preferences =
+        send("PATCH", "/api/v1/me/preferences", json.encodeToString(JsonObject.serializer(), JsonObject(mapOf("first_run_done" to JsonPrimitive(true)))))
+
+    /** Finishes the first run: subtitles on in [subtitleLanguage] (an ISO 639-2 code), or off when it is empty. */
+    suspend fun finishFirstRun(subtitleLanguage: String): Preferences =
+        send("PATCH", "/api/v1/me/preferences", json.encodeToString(JsonObject.serializer(), JsonObject(mapOf(
+            "subtitles" to JsonPrimitive(if (subtitleLanguage.isEmpty()) "off" else "on"),
+            "subtitle_language" to JsonPrimitive(subtitleLanguage),
+            "first_run_done" to JsonPrimitive(true),
+        ))))
+
     /** Saves whether intros skip by themselves: "default" (the server's setting), "on" or "off" (server 1.16.0). */
     suspend fun setAutoSkipIntros(value: String): Preferences {
         require(value in AutoSkip.CHOICES) { "not an auto-skip choice: $value" }
