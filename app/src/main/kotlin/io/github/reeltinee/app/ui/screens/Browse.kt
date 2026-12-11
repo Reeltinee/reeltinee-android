@@ -268,11 +268,12 @@ fun fraction(a: Instant, b: Instant, now: Instant): Float {
 }
 
 /**
- * The landing's Stream now shelves (Top rated to stream, one per Discover source, then
- * by genre) as Library rows, empty ones left out. Each title's poster says STREAM.
+ * The landing's Stream now shelves (Top rated to stream, then by genre) as Library rows, empty
+ * ones left out. Each title's poster says STREAM. The curated lists (stream_source_) are Home's
+ * Featured lists (owner, 2026-12-11: collections and lists belong on Home, not in the library).
  */
 fun streamRows(landing: LibraryLanding?): List<BrowseRow> =
-    landing?.streamNow.orEmpty().filter { it.items.isNotEmpty() }
+    landing?.streamNow.orEmpty().filter { it.items.isNotEmpty() && !it.id.startsWith("stream_source_") }
         .map { BrowseRow("stream-${it.id}", it.title, it.items, RowStyle.Posters) }
 
 /**
@@ -296,6 +297,12 @@ fun kindShelves(home: HomeRows?, kind: String, topRated: List<LibraryItem>): Lis
     return out
 }
 
+/** Movies' or Shows' Favorites shelf: every favorite of the kind, with its count; none when there are none. */
+fun favoritesShelf(favorites: List<LibraryItem>): List<BrowseRow> {
+    val items = favorites.distinctBy { it.ref }
+    return if (items.isEmpty()) emptyList() else listOf(BrowseRow("favorites", "Favorites", items, RowStyle.Posters, items.size))
+}
+
 /**
  * Films or series as Google TV shows a catalog: Trending now, Top rated and Because you
  * watched (kindShelves), recently added, what streams (the web's and iOS's Stream now
@@ -313,10 +320,16 @@ fun LibraryScreen(path: String, key: String) {
         // watched (kindShelves), then Recently added, Stream now and the genres' shelves.
         var home: HomeRows? = null
         var topRated = emptyList<LibraryItem>()
+        // Every favorite of this kind, first (owner, 2026-12-11: not Home's twenty).
+        var favorites = emptyList<LibraryItem>()
         val rest = mutableListOf<BrowseRow>()
         // All on the main thread, so the asks below never write these at once.
-        fun show() { rows = kindShelves(home, kind, topRated) + rest }
+        fun show() { rows = favoritesShelf(favorites) + kindShelves(home, kind, topRated) + rest }
         coroutineScope {
+            launch {
+                favorites = try { client.allFavorites(kind) } catch (e: CancellationException) { throw e } catch (_: Exception) { emptyList() }
+                if (favorites.isNotEmpty()) show()
+            }
             val added = async { nav.load { client.titles(path, "added") } }
             val rated = async { nav.load { client.titles(path, "rating") } }
             val landingAsk = async { nav.load { client.landing(kind) } }

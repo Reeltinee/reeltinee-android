@@ -96,6 +96,12 @@ class Session(private val context: Context, demo: Demo.Mode?) {
     )
         private set
 
+    /** Subtitle brightness over HDR video on this device, in percent (HdrSubtitles). */
+    var hdrSubtitleBrightness by mutableStateOf(
+        io.github.reeltinee.app.playback.HdrSubtitles.choice(prefs.getInt("hdr_subtitle_brightness", -1).takeIf { it >= 0 }),
+    )
+        private set
+
     /** For work that outlives a screen: the last stop of a playback. */
     val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main)
 
@@ -412,6 +418,12 @@ class Session(private val context: Context, demo: Demo.Mode?) {
     fun chooseTheme(choice: ThemeChoice) {
         theme = choice
         prefs.edit().putString("theme", choice.name).apply()
+    }
+
+    fun chooseHdrSubtitleBrightness(percent: Int) {
+        if (percent !in io.github.reeltinee.app.playback.HdrSubtitles.CHOICES) return
+        hdrSubtitleBrightness = percent
+        prefs.edit().putInt("hdr_subtitle_brightness", percent).apply()
     }
 
     val deviceName: String

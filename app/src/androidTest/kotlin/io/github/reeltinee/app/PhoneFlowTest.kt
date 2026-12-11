@@ -57,19 +57,42 @@ class PhoneFlowTest {
     /** A finger on the first node showing [text]. */
     private fun tap(text: String) = tapNode(compose.onAllNodes(hasText(text), useUnmergedTree = true).onFirst())
 
+    /**
+     * Movies is up: its Favorites shelf heads it and Home's Continue Watching is gone. (Its later rows, such
+     * as Trending now, sit below a landscape screen and aren't composed until scrolled to.)
+     */
+    private fun waitForMovies() {
+        waitFor("Favorites")
+        compose.waitUntil(15_000) { compose.onAllNodes(hasText("Continue Watching")).fetchSemanticsNodes().isEmpty() }
+    }
+
+    /** A finger on the first node named [label] for TalkBack (the header's icons). */
+    private fun tapLabel(label: String) = tapNode(compose.onAllNodes(hasContentDescription(label), useUnmergedTree = true).onFirst())
+
     private fun tapNode(node: SemanticsNodeInteraction) {
         node.performTouchInput { click() }
         compose.waitForIdle()
     }
 
+    /**
+     * The phone's tabs (owner, 2026-12-11, reeltinee-ios issue 212): Home, Live TV, Movies and Shows along the
+     * bottom; search, who's watching and the gear in the header.
+     */
     @Test fun theTabsAreAlongTheBottomAndOpenOnATap() {
         launch()
         waitFor("Continue Watching")
-        tap("Library")
-        waitFor("Trending now")
+        for (gone in listOf("Library", "Sports", "My Library")) {
+            check(compose.onAllNodes(hasText(gone), useUnmergedTree = true).fetchSemanticsNodes().isEmpty()) { "'$gone' is a tab" }
+        }
+        tap("Movies")
+        waitForMovies()
+        tap("Shows")
+        waitFor("Harbor Lights")
         tap("Live TV")
         waitFor("All channels")
-        tap("Settings")
+        tapLabel("Search")
+        waitFor("Films and shows")
+        tapLabel("Settings")
         waitFor("Theme")
         // The version line is near the list's end; scroll down to it. The list is found by its tag:
         // a selector on one of its rows stops matching once that row scrolls away.
@@ -109,7 +132,7 @@ class PhoneFlowTest {
     @Test fun aFilmOpensFromItsPosterAndPlaysFromItsDetail() {
         launch()
         waitFor("Continue Watching")
-        tap("Library")
+        tap("Movies")
         waitFor("Saltmarsh")
         tap("Saltmarsh")
         waitFor("Mark watched")
@@ -144,13 +167,13 @@ class PhoneFlowTest {
     @Test fun turningThePhoneKeepsTheTabAndTheScreen() {
         launch()
         waitFor("Continue Watching")
-        tap("Library")
-        waitFor("Trending now")
+        tap("Movies")
+        waitForMovies()
         scenario!!.onActivity { it.requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_PORTRAIT }
         Thread.sleep(1500)
-        waitFor("Trending now")
+        waitForMovies()
         scenario!!.onActivity { it.requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_LANDSCAPE }
         Thread.sleep(1500)
-        waitFor("Trending now")
+        waitForMovies()
     }
 }

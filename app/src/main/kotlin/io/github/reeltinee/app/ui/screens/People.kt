@@ -138,7 +138,10 @@ private fun InitialFocus(focus: FocusRequester, key: Any? = Unit) {
     }
 }
 
-/** The top bar's Switch person: the person watching's circle, then the words. */
+/**
+ * The top bar's who's watching: the person's circle and first name, on its own at the right
+ * between Search and Settings (owner, 2026-12-11, reeltinee-ios issue 212). OK opens Switch person.
+ */
 @Composable
 fun SwitchPersonButton(session: Session, modifier: Modifier = Modifier) {
     val brand = LocalBrand.current
@@ -154,7 +157,7 @@ fun SwitchPersonButton(session: Session, modifier: Modifier = Modifier) {
     ) {
         Avatar(person, 28.dp)
         Spacer(Modifier.width(8.dp))
-        Text("Switch person", style = MaterialTheme.typography.labelLarge, color = if (focused) brand.background else brand.textMuted)
+        Text(firstName(person.shownName), style = MaterialTheme.typography.labelLarge, color = if (focused) brand.background else brand.text, maxLines = 1)
     }
 }
 
@@ -668,3 +671,6 @@ private fun PinChangeScreen(session: Session, person: Person, mode: PinChange, o
 }
 
 private enum class Stage { Current, New, Confirm }
+
+/** A person's first name, for the top bar ("Alex" of "Alex Morgan"). */
+internal fun firstName(name: String): String = name.trim().split(Regex("\\s+")).firstOrNull()?.ifBlank { null } ?: name

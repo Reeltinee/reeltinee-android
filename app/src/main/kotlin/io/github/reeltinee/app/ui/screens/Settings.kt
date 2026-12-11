@@ -37,6 +37,7 @@ import io.github.reeltinee.app.api.ClientError
 import io.github.reeltinee.app.api.HomeRowPref
 import io.github.reeltinee.app.api.ServerCompat
 import io.github.reeltinee.app.playback.AutoSkip
+import io.github.reeltinee.app.playback.HdrSubtitles
 import io.github.reeltinee.app.ui.Gutter
 import io.github.reeltinee.app.ui.LocalPhone
 import io.github.reeltinee.app.ui.LocalServices
@@ -63,8 +64,11 @@ fun SettingsScreen(session: Session) {
     // The server's whole list, rows this app doesn't list included: what a change is merged into (HomeRowOrder.merge).
     var serverRows by remember { mutableStateOf<List<HomeRowPref>>(emptyList()) }
     var rowsError by remember { mutableStateOf<String?>(null) }
-    // Games on now is listed only for a server with the sports view.
-    val known = HomeRowOrder.forServer(io.github.reeltinee.app.ui.LocalSportsAvailable.current)
+    // Games on now is listed only for a server with the sports view; Featured lists and Collections
+    // only once the server's list names them (an older one couldn't keep a choice of them).
+    val sports = io.github.reeltinee.app.ui.LocalSportsAvailable.current
+    val known = HomeRowOrder.forServer(sports)
+    fun knownBy(server: List<HomeRowPref>) = HomeRowOrder.forServer(sports, server.map { it.id })
     // Skip intros automatically: "default", "on" or "off"; null from a server before 1.16.0 (the section stays out).
     var autoSkip by remember { mutableStateOf<String?>(null) }
     var autoSkipDefault by remember { mutableStateOf<Boolean?>(null) }
@@ -77,7 +81,7 @@ fun SettingsScreen(session: Session) {
     val signedOut = { e: Exception -> if (e is ClientError.SignedOut) nav.onError(e) }
     LaunchedEffect(client, known) {
         val prefs = try { client.preferences() } catch (e: CancellationException) { throw e } catch (e: Exception) { signedOut(e); null }
-        rows = prefs?.homeRows?.let { HomeRowOrder.resolve(it, known) }
+        rows = prefs?.homeRows?.let { HomeRowOrder.resolve(it, knownBy(it)) }
         serverRows = prefs?.homeRows.orEmpty()
         autoSkip = prefs?.autoSkipIntros?.takeIf { it in AutoSkip.CHOICES }
         autoSkipDefault = prefs?.autoSkipIntrosDefault
@@ -104,7 +108,7 @@ fun SettingsScreen(session: Session) {
         if (next != null && next == before) return
         // The default, with the rows only a newer server has when this one listed them.
         val shown = next ?: HomeRowOrder.resolve(
-            HomeRowOrder.DEFAULT.filter { it !in HomeRowOrder.NEED_SERVER || serverRows.any { s -> s.id == it } }.map { HomeRowPref(it) }, known,
+            HomeRowOrder.DEFAULT.filter { it !in HomeRowOrder.NEED_SERVER || serverRows.any { s -> s.id == it } }.map { HomeRowPref(it) }, knownBy(serverRows),
         )
         rows = shown
         rowsError = null
@@ -145,6 +149,19 @@ fun SettingsScreen(session: Session) {
                         selected = session.theme == t, onClick = { session.chooseTheme(t) }, colors = colors, modifier = Modifier.tap { session.chooseTheme(t) },
                         headlineContent = { Text(t.label) },
                         trailingContent = { RadioButton(selected = session.theme == t, onClick = null) },
+                    )
+                }
+            }
+            // Subtitles: how bright they draw over HDR video on an HDR screen (HdrSubtitles).
+            item { Header("Subtitle brightness in HDR") }
+            item { Text("White subtitles can glare over an HDR picture. While HDR video plays on an HDR screen, subtitle text is dimmed to this.", style = MaterialTheme.typography.bodySmall, color = brand.textMuted) }
+            HdrSubtitles.CHOICES.forEach { percent ->
+                item(key = "hdr-subtitles-$percent") {
+                    val choose = { session.chooseHdrSubtitleBrightness(percent) }
+                    ListItem(
+                        selected = session.hdrSubtitleBrightness == percent, onClick = choose, colors = colors, modifier = Modifier.tap(choose).testTag("settings.hdr-subtitles.$percent"),
+                        headlineContent = { Text(if (percent == HdrSubtitles.DEFAULT) "$percent% (default)" else "$percent%") },
+                        trailingContent = { RadioButton(selected = session.hdrSubtitleBrightness == percent, onClick = null) },
                     )
                 }
             }

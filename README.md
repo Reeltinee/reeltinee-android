@@ -10,7 +10,7 @@ phone, for touch).
 
 *Every day's a matinee.*
 
-> **Early build (0.15.0).** It has been tested on the Google TV and phone
+> **Early build (0.16.0).** It has been tested on the Google TV and phone
 > emulators and against a real Reeltinee server, but not yet on real TV hardware: a box's own
 > decoders, HDR, Dolby Vision, surround sound and performance are untested.
 > There is no store listing yet: install the signed APK from
@@ -19,12 +19,18 @@ phone, for touch).
 
 ## What it does
 
-- **Home** in Google TV's own style: tabs across the top, the focused title's
-  art and story filling the screen, rows of cards beneath: Continue Watching
-  (titles to resume, next episodes, then up to three channels live now),
-  Unfinished series (then series to start), Your channels (favorites first, then
-  the ones you watch), Favorites, Top rated you haven't seen, New films, New
-  episodes, Because you watched, and Today's pick (server 1.17.0 or newer).
+- **A top bar** with Home, Live TV, Movies and Shows, then Search, who's
+  watching (their first name; select it to switch person) and the Settings gear.
+  A tab opens on OK, so moving along the bar loads nothing.
+- **Home** in Google TV's own style: the focused title's art and story filling
+  the screen, rows of cards beneath: Continue Watching (titles to resume, next
+  episodes, then up to three channels live now), Favorites (about eight, then
+  **See all**, a page of every favorite film and show), Games on now, Recent
+  and Favorite channels, New films, New episodes, Because you watched, the
+  library's featured lists (each its own row, such as a holiday list), Trending
+  movies and shows, Unfinished series (then series to start), Your channels,
+  Collections (each opens its own page), Top rated you haven't seen, and
+  Today's pick (server 1.17.0 or newer).
   Settings → Home rows reorders or hides them (server 1.11.0 or newer); the
   server keeps the order for your account, and a row hidden on the web, or one
   this app doesn't know yet, stays hidden when you change them here.
@@ -46,16 +52,19 @@ phone, for touch).
 - **Recordings** (with a server that records): Record a program or the whole
   series from the guide; Recordings and Series Rules sit beside the guide, and a
   finished recording plays like any title.
-- **Sports** (with a server that has the sports view, 1.17.0 or newer): the
-  games on your own channels, live now and later today, filtered by sport or
+- **Sports**, part of Live TV beside the guide (with a server that has the
+  sports view, 1.17.0 or newer): the games on your own channels, live now,
+  later today and finished (a final plays from its start where a channel kept
+  it), with team logos, filtered by sport or
   by the teams you follow. Each game shows its score and clock when your
   server has a scores source, and the channels that carry it; the focused
   game's quick stats and channels sit beside the grid, and Select plays one.
   **Hide scores** keeps every score and result out of sight on every device
   (hold a game to reveal just that one), and Home gains a **Games on now** row.
-- **Films and shows**: rows by recently added, top rated, Stream now (titles a
-  library streams, marked STREAM) and genre; detail
-  pages with Resume, My list and Mark watched; seasons and episodes; More like
+- **Movies and Shows**: every favorite of that kind first, then rows by recently
+  added, top rated, Stream now (titles a library streams, marked STREAM) and
+  genre; detail
+  pages with Resume, Favorite and Mark watched; seasons and episodes; More like
   this; search with the TV's keyboard or voice.
 - **Player**: AndroidX Media3 (ExoPlayer) with HLS. With the controls hidden,
   left and right skip, and on live TV up and down (or the remote's channel
@@ -63,6 +72,11 @@ phone, for touch).
   If the server restarts mid-play, the picture holds with "Reconnecting…" and
   playback carries on where it was (a channel at its live edge) once the server
   is back, for up to five minutes; a play the server ended on purpose says why.
+- **Subtitles** follow the device's Caption preferences (size, colors, edge and
+  font), or the app's own look. White text can glare over an HDR picture, so
+  **Subtitle brightness in HDR** (Settings: 100%, 85%, 70% or 55%; 70% by
+  default) dims the subtitle text, not its background, while HDR10 or HLG video
+  plays on a screen that shows HDR. Each TV or phone keeps its own choice.
 - **Continue watching on the home screen**: what you stopped part-way through
   appears in Google TV's own Continue watching row, and opens where you left it.
 - **Sign-in without typing a password**: type your server's address once, then
@@ -85,8 +99,8 @@ has them, so the server converts only what the box can't play.
 ## On a phone
 
 The same app installs on Android phones and tablets and opens with its touch
-layout: the five tabs along the bottom, the same Home, guide, library and
-player, in portrait or landscape. Tap a card to open it, a program on now to
+layout: Home, Live TV, Movies and Shows along the bottom, search, who's
+watching and the gear at the top, the same Home, guide, library and player, in portrait or landscape. Tap a card to open it, a program on now to
 watch it, the guide's ‹ and › to move through time, and the picture to show or
 hide the player's controls; drag along the bar to seek. Sports is the part of
 Live TV after Guide: tap a game for its score, stats and channels, or a channel

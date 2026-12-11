@@ -1,6 +1,7 @@
 package io.github.reeltinee.app.ui
 
 import io.github.reeltinee.app.api.FollowedTeam
+import io.github.reeltinee.app.api.SportsChannel
 import io.github.reeltinee.app.api.SportsGame
 import io.github.reeltinee.app.api.SportsTeam
 import io.github.reeltinee.app.api.SportsView
@@ -139,5 +140,53 @@ class SportsModelTest {
         assertTrue(view.games[0].away.followed)
         assertFalse(view.games[0].home.followed)
         assertEquals(listOf("g1"), SportsModel.live(view, Filter.MyTeams).map { it.id })
+    }
+
+    @Test fun finalsKeepTheServersOrderUnderTheFilterAndFollowsMarkThem() {
+        val f1 = game("f1", sport = "hockey", state = "post")
+        val f2 = game("f2", sport = "football", state = "post")
+        val v = SportsView(games = listOf(game("g1")), finals = listOf(f1, f2))
+        assertEquals(listOf("f1", "f2"), SportsModel.finals(v, Filter.LiveNow).map { it.id })
+        assertEquals(listOf("f2"), SportsModel.finals(v, Filter.Sport("football")).map { it.id })
+        // Finals never show as live or later games.
+        assertEquals(listOf("g1"), SportsModel.live(v, Filter.LiveNow).map { it.id })
+        assertEquals(emptyList<String>(), SportsModel.later(v, Filter.LiveNow).map { it.id })
+        // A server before 1.18.0: no finals.
+        assertEquals(emptyList<SportsGame>(), SportsModel.finals(SportsView(games = listOf(game("g1"))), Filter.LiveNow))
+        val followed = SportsModel.withFollowed(v, listOf(FollowedTeam("Harbor City Gulls")))
+        assertEquals(listOf("f1", "f2"), SportsModel.finals(followed, Filter.MyTeams).map { it.id })
+    }
+
+    @Test fun aFinalPlaysOnlyWhereAChannelKeptItAndHidesItsResult() {
+        val ch = { title: String, catchup: Boolean? ->
+            SportsChannel(io.github.reeltinee.app.api.LibraryItem(ref = title, kind = "channel", title = title), title = "Game", catchup = catchup)
+        }
+        val g = game("f1", state = "post").copy(detail = "Final/OT", channels = listOf(ch("Rink Two", null), ch("Ice Net", true)))
+        assertEquals(listOf("Ice Net"), SportsModel.replayable(g).map { it.channel.title })
+        assertEquals("From the start on Ice Net", SportsModel.replayLine(g))
+        assertEquals("No replay on your channels", SportsModel.replayLine(g.copy(channels = listOf(ch("Rink Two", false)))))
+        val now = Instant.parse("2026-12-09T15:00:00Z")
+        // Shown: the source's result. Hidden: only when it started, which gives nothing away.
+        assertEquals("Final/OT", SportsModel.finalStatus(g, shown = true, now = now, zone = zone, is24 = true, locale = Locale.US))
+        assertEquals("Ended · Tue 19:30", SportsModel.finalStatus(g, shown = false, now = now, zone = zone, is24 = true, locale = Locale.US))
+        assertEquals("Ended · Tue 19:30", SportsModel.finalStatus(g.copy(detail = null), shown = true, now = now, zone = zone, is24 = true, locale = Locale.US))
+    }
+
+    @Test fun logosAreAskedForAtTheSmallestSizeThatCoversTheBadge() {
+        assertEquals(64, SportsModel.logoPixels(40))
+        assertEquals(64, SportsModel.logoPixels(64))
+        assertEquals(128, SportsModel.logoPixels(65))
+        assertEquals(128, SportsModel.logoPixels(112))
+        assertEquals(256, SportsModel.logoPixels(129))
+        assertEquals(256, SportsModel.logoPixels(900))
+        assertEquals("/api/v1/sports/logos/nhl/sme.png?size=128", SportsModel.logoPath("/api/v1/sports/logos/nhl/sme.png", 100))
+        assertEquals("/x.png?v=2&size=64", SportsModel.logoPath("/x.png?v=2", 40))
+        assertNull(SportsModel.logoPath(null, 40))
+        assertNull(SportsModel.logoPath(" ", 40))
+        val a = SportsTeam("Summit Elks", logo = "/l/sme.png")
+        val b = SportsTeam("Bayside Herons")
+        val games = listOf(game("g1", away = a, home = b), game("g2", away = b, home = a))
+        // Each logo once per size, teams without one skipped.
+        assertEquals(listOf("/l/sme.png?size=64", "/l/sme.png?size=128"), SportsModel.logoPaths(games, listOf(60, 120, 100)))
     }
 }

@@ -70,6 +70,17 @@ object Profiles {
         if (android.os.Build.VERSION.SDK_INT >= 29) info.isHardwareAccelerated
         else !info.name.startsWith("OMX.google.") && !info.name.startsWith("c2.android.")
 
+    /**
+     * Whether the screen shows HDR10 or HLG now (what [read] offers the server). False when it
+     * can't be read: the server then tone-maps, so the picture is SDR.
+     */
+    @Suppress("DEPRECATION")
+    fun screenHdr(context: Context): Boolean = runCatching {
+        val display = context.getSystemService(DisplayManager::class.java)?.getDisplay(Display.DEFAULT_DISPLAY)
+        val types = display?.hdrCapabilities?.supportedHdrTypes ?: IntArray(0)
+        Display.HdrCapabilities.HDR_TYPE_HDR10 in types || Display.HdrCapabilities.HDR_TYPE_HLG in types
+    }.getOrDefault(false)
+
     @Suppress("DEPRECATION")
     fun read(context: Context): Capabilities {
         val list = MediaCodecList(MediaCodecList.REGULAR_CODECS)

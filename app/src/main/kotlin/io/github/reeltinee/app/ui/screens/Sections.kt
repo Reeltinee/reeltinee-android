@@ -71,22 +71,26 @@ private fun Segments(labels: List<String>, selected: Int, onSelect: (Int) -> Uni
 }
 
 /**
- * Live TV: on a TV, the channels screen (three panes with a live preview) and the guide, then
- * recordings and series rules; Settings › Live TV picks which of the first two it opens on. On a
- * phone, the guide first, and with a server that has the sports view, Sports after it (a TV has
- * it as its own tab).
+ * Live TV's parts on a TV (the channels screen with its live preview, the guide) or a phone (the
+ * guide), then Sports with a server that has the sports view (the owner's decision: Sports lives in
+ * Live TV everywhere), then recordings and series rules.
+ */
+internal fun liveParts(phone: Boolean, sports: Boolean): List<String> =
+    (if (phone) listOf("Guide") else listOf("Channels", "Guide")) + (if (sports) listOf("Sports") else emptyList()) + listOf("Recordings", "Series Rules")
+
+/**
+ * Live TV: its parts as chips (liveParts); Settings › Live TV picks whether a TV opens on the
+ * channels screen or the guide. [request] opens a part from outside (the old Sports tab's address).
  */
 @Composable
-fun LiveScreen() {
+fun LiveScreen(request: String? = null, onRequestTaken: () -> Unit = {}) {
     val phone = LocalPhone.current
-    val sports = phone && LocalSportsAvailable.current
-    val parts = when {
-        sports -> listOf("Guide", "Sports", "Recordings", "Series Rules")
-        phone -> listOf("Guide", "Recordings", "Series Rules")
-        else -> listOf("Channels", "Guide", "Recordings", "Series Rules")
-    }
+    val parts = liveParts(phone, LocalSportsAvailable.current)
     val start = LocalLiveTvPrefs.current?.start ?: LiveTvPrefs.CHANNELS
     var chosen by rememberSaveable { mutableStateOf(if (phone) "Guide" else start) }
+    LaunchedEffect(request, parts) {
+        if (request != null && request in parts) { chosen = request; onRequestTaken() }
+    }
     val part = parts.indexOf(chosen).coerceAtLeast(0)
     Column(Modifier.fillMaxSize()) {
         Segments(parts, part) { chosen = parts[it] }
@@ -102,17 +106,13 @@ fun LiveScreen() {
     }
 }
 
-/** Library: one tab, with films and shows as chips (web and Apple call it Library too). */
+/** Movies: the library's films (a section of its own since the top bar modeled on Fjord). */
 @Composable
-fun LibraryTab() {
-    var part by rememberSaveable { mutableIntStateOf(0) }
-    Column(Modifier.fillMaxSize()) {
-        Segments(listOf("Films", "Shows"), part) { part = it }
-        Box(Modifier.fillMaxSize()) {
-            if (part == 0) LibraryScreen("movies", key = "movies") else LibraryScreen("series", key = "series")
-        }
-    }
-}
+fun MoviesTab() = LibraryScreen("movies", key = "movies")
+
+/** Shows: the library's series. */
+@Composable
+fun ShowsTab() = LibraryScreen("series", key = "series")
 
 /** The badge on a recording's card: REC only while it records, otherwise its state as the guide names it. */
 internal fun recordingBadge(state: String?): String? =

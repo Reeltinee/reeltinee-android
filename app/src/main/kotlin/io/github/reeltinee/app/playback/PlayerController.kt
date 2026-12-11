@@ -111,6 +111,9 @@ class PlayerController(
         private set
     var videoAspect by mutableStateOf(16f / 9f)
         private set
+    /** The playing video's color transfer (Media3's `C.COLOR_TRANSFER_*`), null before it is known: HDR dims subtitles (HdrSubtitles). */
+    var videoColorTransfer by mutableStateOf<Int?>(null)
+        private set
     /** The server lost the ticket (a restart): the last picture stays while a new one is asked for. */
     var reconnecting by mutableStateOf(false)
         private set
@@ -230,9 +233,13 @@ class PlayerController(
             override fun onRenderedFirstFrame() { hadPicture = true; ticketPicture = true }
             override fun onVideoSizeChanged(size: VideoSize) {
                 if (size.width > 0 && size.height > 0) videoAspect = size.width * size.pixelWidthHeightRatio / size.height
+                videoColorTransfer = player.videoFormat?.colorInfo?.colorTransfer
             }
             override fun onCues(cueGroup: androidx.media3.common.text.CueGroup) { cues = cueGroup.cues }
-            override fun onTracksChanged(t: Tracks) { tracks = t }
+            override fun onTracksChanged(t: Tracks) {
+                tracks = t
+                videoColorTransfer = selectedVideoTransfer(t) ?: player.videoFormat?.colorInfo?.colorTransfer
+            }
             override fun onPlayerError(error: PlaybackException) {
                 // Paused or rewound past what the server keeps of a live channel: back to the live edge.
                 if (error.errorCode == PlaybackException.ERROR_CODE_BEHIND_LIVE_WINDOW) {
@@ -682,6 +689,11 @@ class PlayerController(
     }
 
     /** The picture heights the stream offers, largest first. */
+    /** The selected video track's color transfer in [t], null when none is selected or it isn't known. */
+    private fun selectedVideoTransfer(t: Tracks): Int? = t.groups.asSequence().filter { it.type == C.TRACK_TYPE_VIDEO }
+        .flatMap { g -> (0 until g.length).asSequence().filter { g.isTrackSelected(it) }.map { g.getTrackFormat(it) } }
+        .firstNotNullOfOrNull { it.colorInfo?.colorTransfer?.takeIf { c -> c != androidx.media3.common.Format.NO_VALUE } }
+
     fun heights(): List<Int> = tracks.groups.filter { it.type == C.TRACK_TYPE_VIDEO }
         .flatMap { g -> (0 until g.length).map { g.getTrackFormat(it).height } }.filter { it > 0 }.distinct().sortedDescending()
 

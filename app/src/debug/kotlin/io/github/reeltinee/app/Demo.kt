@@ -96,6 +96,16 @@ object Demo {
         "because_you_watched", "todays_pick",
     )
 
+    /** The person's favorite films and shows (GET /favorites): more than Home's row shows, so it ends in See all. */
+    private val favoriteFilms get() = listOf(films[2], films[0], films[4], films[5], films[6], films[1], films[7])
+    private val favoriteShows get() = listOf(shows[0], shows[2])
+
+    /** The library's collections, by ref: a name and its titles. */
+    private val collections get() = mapOf(
+        "col-lights" to ("Lighthouse Stories" to listOf(films[0], films[1], shows[0])),
+        "col-night" to ("Night Shift" to listOf(shows[2], films[3])),
+    )
+
     private val stations = listOf(
         Station("ch-harbor", "Harbor 4 News", "H4", 4, "news", listOf("The Evening Report", "Late Headlines", "Overnight News", "Morning Desk"), 11),
         Station("ch-northside", "Northside Sports", "NS", 7, "sports", listOf("Match of the Week", "Highlights", "Replay", "Sports Desk"), 3),
@@ -153,6 +163,15 @@ object Demo {
 
         private fun answer(method: String, path: String, q: (String) -> String?, sent: String?): Triple<Int, String, ByteArray> {
             if (path.startsWith("/fixture-art/")) return Triple(200, "image/png", art(path))
+            // Team logos (server 1.18.0): drawn for every team but the Rattlers, whose logo the server
+            // "can't get" (404, a transparent placeholder), so the card shows their letters.
+            if (path.startsWith("/api/v1/sports/logos/")) {
+                val abbr = path.substringAfterLast('/').substringBefore(".png").uppercase()
+                val team = teams.firstOrNull { it.abbr == abbr }
+                val size = q("size")?.toIntOrNull() ?: 128
+                if (team == null || team.abbr == "MSR") return Triple(404, "image/png", png(Bitmap.createBitmap(size, size, Bitmap.Config.ARGB_8888)))
+                return Triple(200, "image/png", png(teamLogo(team, size)))
+            }
             val parts = path.split('/').filter { it.isNotEmpty() }
             if (method == "DELETE" && path.startsWith("/api/v1/recordings/")) return Triple(204, "application/json", ByteArray(0))
             if (method == "POST" && path.startsWith("/api/v1/recordings/") && path.endsWith("/stop")) {
@@ -182,9 +201,9 @@ object Demo {
                 "GET /api/v1/me" -> return ok(JSONObject(mapOf("id" to "u1", "username" to "demo", "display_name" to "Morgan", "pin_set" to false)))
                 "POST /api/v1/me/pin/verify", "PUT /api/v1/me/pin" -> return Triple(204, "application/json", ByteArray(0))
                 "GET /api/v1/home" -> return ok(home())
-                "GET /api/v1/sports" -> return ok(sports(q("live") == "1"))
+                "GET /api/v1/sports" -> return ok(sports(q("live") == "1", q("finals") == "1"))
                 "GET /api/v1/sports/teams" -> return ok(JSONObject(mapOf("teams" to JSONArray(teams.map { t ->
-                    JSONObject(mapOf("name" to t.name, "abbr" to t.abbr, "color" to t.color, "sport" to t.sport, "league" to league(t.sport), "followed" to (t.name in followed)))
+                    JSONObject(mapOf("name" to t.name, "abbr" to t.abbr, "color" to t.color, "sport" to t.sport, "league" to league(t.sport), "followed" to (t.name in followed), "logo" to logoPath(t)))
                 }))))
                 "GET /api/v1/sports/stats" -> return ok(JSONObject(mapOf("event" to (q("event") ?: ""), "stats" to JSONArray(listOf(
                     stat("Total yards", "312", "268", 0.54), stat("Possession", "58%", "42%", 0.58),
@@ -242,11 +261,34 @@ object Demo {
                     return ok(JSONObject(mapOf("from" to stamp(halfHour()), "to" to stamp(halfHour() + 8 * 3600), "channels" to JSONArray(rows.map { JSONObject(mapOf("channel" to channel(it), "programmes" to JSONArray(programmes(it)), "recordable" to true)) }))))
                 }
                 "GET /api/v1/library/landing" -> {
-                    val pool = if (q("kind") == "series") shows else films
+                    val pool = when (q("kind")) { "series" -> shows; "movie" -> films; else -> all }
                     val genres = pool.groupBy { it.genre }.toSortedMap()
-                    return ok(JSONObject(mapOf("genres" to JSONArray(genres.map { (g, list) -> JSONObject(mapOf("name" to g, "count" to list.size, "image" to poster(list[0]))) }), "favorites_count" to 3)))
+                    // Stream now: Top rated to stream (the library's) and one curated list (Home's Featured lists);
+                    // two collections (Home's Collections row).
+                    val streamNow = listOf(
+                        JSONObject(mapOf("id" to "stream_top_rated", "title" to "Top rated to stream", "items" to JSONArray(pool.take(3).map(::item)))),
+                        JSONObject(mapOf("id" to "stream_source_1", "title" to "Holiday Classics", "items" to JSONArray(listOf(films[2], films[0], films[5]).map(::item)))),
+                    )
+                    return ok(JSONObject(mapOf(
+                        "genres" to JSONArray(genres.map { (g, list) -> JSONObject(mapOf("name" to g, "count" to list.size, "image" to poster(list[0]))) }),
+                        "favorites_count" to favoriteFilms.size + favoriteShows.size,
+                        "stream_now" to JSONArray(streamNow),
+                        "collections" to JSONArray(collections.map { (ref, c) -> JSONObject(mapOf("ref" to ref, "name" to c.first, "count" to c.second.size, "owned_count" to c.second.size, "images" to JSONArray(c.second.take(3).map(::poster)))) }),
+                    )))
+                }
+                "GET /api/v1/favorites" -> {
+                    val list = when (q("kind")) { "movie" -> favoriteFilms; "series" -> favoriteShows; else -> favoriteFilms + favoriteShows }
+                    return ok(JSONObject(mapOf("items" to JSONArray(list.map(::item)))))
                 }
                 "GET /api/v1/movies" -> return ok(page(filtered(films, q("genre"))))
+                "GET /api/v1/collections/col-lights", "GET /api/v1/collections/col-night" -> {
+                    val ref = path.substringAfterLast('/')
+                    val (name, titles) = collections.getValue(ref)
+                    return ok(JSONObject(mapOf(
+                        "ref" to ref, "name" to name, "count" to titles.size, "owned_count" to titles.size, "images" to JSONArray(titles.take(3).map(::poster)),
+                        "backdrop" to wide(titles[0].art), "overview" to "Every ${name.lowercase()} title on this server, in order.", "items" to JSONArray(titles.map(::item)),
+                    )))
+                }
                 "GET /api/v1/series" -> return ok(page(filtered(shows, q("genre"))))
                 "GET /api/v1/search" -> {
                     val text = (q("q") ?: "").lowercase()
@@ -339,14 +381,15 @@ object Demo {
          * The sports view: four games live (three with scores, one the guide alone found) and three
          * later, on the demo's channels. The teams are made up, as in the design's pictures.
          */
-        private fun sports(liveOnly: Boolean): JSONObject {
+        private fun sports(liveOnly: Boolean, finals: Boolean = false): JSONObject {
             val now = Instant.now().epochSecond / 60 * 60
-            fun side(i: Int, score: String?) = JSONObject(mapOf("name" to teams[i].name, "short" to teams[i].short, "abbr" to teams[i].abbr, "color" to teams[i].color, "followed" to (teams[i].name in followed))).apply {
+            fun side(i: Int, score: String?, winner: Boolean = false) = JSONObject(mapOf("name" to teams[i].name, "short" to teams[i].short, "abbr" to teams[i].abbr, "color" to teams[i].color, "followed" to (teams[i].name in followed), "logo" to logoPath(teams[i]))).apply {
                 if (score != null) put("score", score)
+                if (winner) put("winner", true)
             }
-            fun on(station: Int, title: String, start: Long) = JSONObject(mapOf(
+            fun on(station: Int, title: String, start: Long, catchup: Boolean = false) = JSONObject(mapOf(
                 "channel" to channel(stations[station]), "title" to title, "start" to stamp(start), "stop" to stamp(start + 3 * 3600), "live" to (start <= now),
-            ))
+            )).apply { if (catchup) put("catchup", true) }
             fun game(id: String, a: Int, b: Int, start: Long, state: String, scores: Pair<String, String>?, detail: String?, clock: String?, period: Int, channels: List<JSONObject>) =
                 JSONObject(mapOf(
                     "id" to id, "sport" to teams[a].sport, "league" to league(teams[a].sport), "start" to stamp(start), "stop" to stamp(start + 3 * 3600),
@@ -373,7 +416,21 @@ object Demo {
             val games = if (liveOnly) live else live + later
             return JSONObject(mapOf(
                 "scores_source" to "demo", "sports" to JSONArray(listOf("football", "basketball", "hockey", "soccer")), "games" to JSONArray(games),
-            ))
+            )).apply {
+                if (!finals) return@apply
+                // Finals: the games over, most recent first; the first replays from the start, the second wasn't kept.
+                fun final(id: String, a: Int, b: Int, start: Long, scores: Pair<String, String>, detail: String, channels: List<JSONObject>) =
+                    JSONObject(mapOf(
+                        "id" to id, "sport" to teams[a].sport, "league" to league(teams[a].sport), "start" to stamp(start), "stop" to stamp(start + 3 * 3600),
+                        "state" to "post", "detail" to detail, "home_known" to true, "scored" to true, "event" to "demo/$id",
+                        "teams" to JSONArray(listOf(side(a, scores.first, scores.first.toInt() > scores.second.toInt()), side(b, scores.second, scores.second.toInt() > scores.first.toInt()))),
+                        "followed" to (teams[a].name in followed || teams[b].name in followed), "channels" to JSONArray(channels),
+                    ))
+                put("finals", JSONArray(listOf(
+                    final("f1", 5, 4, now - 6 * 3600, "3" to "2", "Final/OT", listOf(on(7, "Elks at Pilots", now - 6 * 3600, catchup = true), on(3, "Hockey Tonight", now - 6 * 3600))),
+                    final("f2", 7, 6, now - 20 * 3600, "0" to "2", "FT", listOf(on(4, "Rattlers at Owls", now - 20 * 3600))),
+                )))
+            }
         }
 
         private fun filtered(list: List<Title>, genre: String?) = if (genre.isNullOrEmpty()) list else list.filter { it.genre == genre }
@@ -472,7 +529,7 @@ object Demo {
                 JSONObject(mapOf("id" to "shelf_demo_trending_series", "title" to "Trending series", "items" to JSONArray(shows.map(::item)))),
                 JSONObject(mapOf("id" to "recently_added", "title" to "Recently added", "items" to JSONArray(listOf(films[7], shows[1], films[2], shows[0], films[6], shows[2]).map(::item)))),
                 JSONObject(mapOf("id" to "because_you_watched", "title" to "Because you watched The Long Light", "because" to item(films[0]), "items" to JSONArray(listOf(films[1], films[4], films[6], films[2]).map(::item)))),
-                JSONObject(mapOf("id" to "favorites", "title" to "Favorites", "items" to JSONArray(listOf(chans[0], chans[3], chans[4], item(films[2]), item(shows[0]))))),
+                JSONObject(mapOf("id" to "favorites", "title" to "Favorites", "items" to JSONArray(listOf(chans[0], chans[3], chans[4]) + (favoriteFilms + favoriteShows).map(::item)))),
                 JSONObject(mapOf("id" to "top_rated", "title" to "Top rated you haven't seen", "items" to JSONArray(listOf(films[6], films[1], films[4]).map { item(it).put("rating", 8.7) }))),
                 JSONObject(mapOf("id" to "recent_channels", "title" to "Recently watched", "items" to JSONArray(chans.take(2)))),
                 // Home's rows since 2026-12-01: series to start, and recently added split by kind.
@@ -532,6 +589,30 @@ object Demo {
                 else -> scene(parts.getOrNull(2)?.toIntOrNull() ?: 0, 1280, 720, null)
             }
             return ByteArrayOutputStream().also { bmp.compress(Bitmap.CompressFormat.PNG, 100, it) }.toByteArray()
+        }
+
+        private fun logoPath(t: Team) = "/api/v1/sports/logos/demo/${t.abbr.lowercase()}.png"
+
+        private fun png(bmp: Bitmap): ByteArray = ByteArrayOutputStream().also { bmp.compress(Bitmap.CompressFormat.PNG, 100, it) }.toByteArray()
+
+        /** A made-up team logo: a shield in the team's color with its letters, on transparency. */
+        private fun teamLogo(t: Team, size: Int): Bitmap {
+            val bmp = Bitmap.createBitmap(size, size, Bitmap.Config.ARGB_8888)
+            val c = Canvas(bmp)
+            val p = Paint(Paint.ANTI_ALIAS_FLAG)
+            val col = Color.parseColor(t.color)
+            val path = Path().apply {
+                moveTo(size * 0.5f, size * 0.04f); lineTo(size * 0.92f, size * 0.18f); lineTo(size * 0.86f, size * 0.62f)
+                lineTo(size * 0.5f, size * 0.96f); lineTo(size * 0.14f, size * 0.62f); lineTo(size * 0.08f, size * 0.18f); close()
+            }
+            p.color = col
+            c.drawPath(path, p)
+            p.color = Color.WHITE
+            p.textAlign = Paint.Align.CENTER
+            p.textSize = size * 0.3f
+            p.isFakeBoldText = true
+            c.drawText(t.abbr, size * 0.5f, size * 0.56f, p)
+            return bmp
         }
 
         private fun rgb(hex: Int, alpha: Int = 255) = Color.argb(alpha, (hex shr 16) and 0xFF, (hex shr 8) and 0xFF, hex and 0xFF)

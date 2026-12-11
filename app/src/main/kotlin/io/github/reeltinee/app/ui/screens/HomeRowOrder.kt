@@ -31,12 +31,50 @@ object HomeRowOrder {
     const val FAVORITE_CHANNELS = "favorite_channels"
     const val TRENDING_MOVIES = "trending_movies"
     const val TRENDING_SHOWS = "trending_shows"
+    /**
+     * The library's curated lists (server PR 514): each media server collection tagged as a shelf
+     * (an MDBList list such as Christmas), from GET /library/landing's stream_source_ rows, each
+     * its own shelf (owner, 2026-12-11: collections belong on Home, not in the library).
+     */
+    const val FEATURED_LISTS = "featured_lists"
+    /** The library's collections (box sets, franchises): one row of cards that open the collection's page. */
+    const val COLLECTIONS = "collections"
 
-    /** Every row Home has, in the order it shows them when the person chose nothing. */
+    /**
+     * Every row Home has, in the order it shows them when the person chose nothing: what you were
+     * in the middle of and your favorites, then what's new and picked for you, then the rest
+     * (owner, 2026-12-11: favorites right after Continue watching, reeltinee-ios issue 212).
+     */
     val DEFAULT: List<String> = listOf(
-        CONTINUE_WATCHING, RECENT_CHANNELS, FAVORITE_CHANNELS, TRENDING_MOVIES, TRENDING_SHOWS, READY_FOR_YOU, UNFINISHED_SERIES, YOUR_CHANNELS, SPORTS_NOW, FAVORITES, TOP_RATED, NEW_FILMS, NEW_EPISODES,
-        BECAUSE_YOU_WATCHED, TODAYS_PICK,
+        CONTINUE_WATCHING, FAVORITES, READY_FOR_YOU, SPORTS_NOW, RECENT_CHANNELS, FAVORITE_CHANNELS, NEW_FILMS, NEW_EPISODES,
+        BECAUSE_YOU_WATCHED, FEATURED_LISTS, TRENDING_MOVIES, TRENDING_SHOWS, UNFINISHED_SERIES, YOUR_CHANNELS, COLLECTIONS, TOP_RATED, TODAYS_PICK,
     )
+
+    /**
+     * The servers' earlier default orders: 1.18.0 and older, and PR 514's (featured lists and
+     * collections, Favorites still low). A list exactly one of these with nothing hidden is a
+     * person who never chose, sent by a server that hasn't the newest default yet: it gets [DEFAULT].
+     */
+    val PREVIOUS_DEFAULTS: List<List<String>> = listOf(
+        listOf(
+            CONTINUE_WATCHING, RECENT_CHANNELS, FAVORITE_CHANNELS, TRENDING_MOVIES, TRENDING_SHOWS, READY_FOR_YOU, UNFINISHED_SERIES, YOUR_CHANNELS, SPORTS_NOW, FAVORITES,
+            TOP_RATED, NEW_FILMS, NEW_EPISODES, BECAUSE_YOU_WATCHED, TODAYS_PICK,
+        ),
+        listOf(
+            CONTINUE_WATCHING, READY_FOR_YOU, SPORTS_NOW, RECENT_CHANNELS, FAVORITE_CHANNELS, NEW_FILMS, NEW_EPISODES, BECAUSE_YOU_WATCHED, FEATURED_LISTS,
+            TRENDING_MOVIES, TRENDING_SHOWS, UNFINISHED_SERIES, YOUR_CHANNELS, FAVORITES, COLLECTIONS, TOP_RATED, TODAYS_PICK,
+        ),
+    )
+
+    /** How many rows a server's list may leave out of a previous default and still count as it. */
+    private const val PREVIOUS_DEFAULT_SLACK = 3
+
+    /**
+     * Rows Home shows whatever the server's list says (in their default place when it doesn't name
+     * them), but that Settings offers only once the server names them: one before them couldn't
+     * keep a choice of them.
+     */
+    val NEWER: Set<String> = setOf(FEATURED_LISTS, COLLECTIONS)
 
     /**
      * Rows a server must know to keep a person's choice of them: used only when its list names
@@ -61,6 +99,8 @@ object HomeRowOrder {
         FAVORITE_CHANNELS -> "Favorite channels"
         TRENDING_MOVIES -> "Trending movies"
         TRENDING_SHOWS -> "Trending shows"
+        FEATURED_LISTS -> "Featured lists"
+        COLLECTIONS -> "Collections"
         else -> "New episodes"
     }
 
@@ -72,9 +112,14 @@ object HomeRowOrder {
      * without the sports view. A row in [NEED_SERVER] is added only when [saved] names it.
      */
     fun resolve(saved: List<HomeRowPref>?, known: List<String> = DEFAULT): List<HomeRowPref> {
-        val out = mutableListOf<HomeRowPref>()
+        var out = mutableListOf<HomeRowPref>()
         for (row in saved.orEmpty()) {
             if (row.id in known && out.none { it.id == row.id }) out += row
+        }
+        // A person who never chose, on a server whose default is an older one: today's order.
+        if (isPreviousDefault(out)) {
+            val named = out.map { it.id }.toSet()
+            out = DEFAULT.filter { it in named }.map { HomeRowPref(it, hidden = false) }.toMutableList()
         }
         for ((i, id) in DEFAULT.withIndex()) {
             if (id !in known) continue
@@ -89,8 +134,25 @@ object HomeRowOrder {
         return out
     }
 
-    /** The rows a server has: every row, less Games on now without the sports view. */
-    fun forServer(sports: Boolean): List<String> = if (sports) DEFAULT else DEFAULT - SPORTS_NOW
+    /**
+     * Whether [rows] are one of [PREVIOUS_DEFAULTS] with nothing hidden: the rows named, in that
+     * order, none moved or hidden. A server leaves out the few rows it doesn't know (Games on now
+     * without the sports view, Today's pick before it), so up to [PREVIOUS_DEFAULT_SLACK] may be missing.
+     */
+    fun isPreviousDefault(rows: List<HomeRowPref>): Boolean {
+        if (rows.any { it.hidden }) return false
+        val ids = rows.map { it.id }
+        return PREVIOUS_DEFAULTS.any { d ->
+            ids.size >= d.size - PREVIOUS_DEFAULT_SLACK && ids == d.filter { it in ids } && ids.all { it in d }
+        }
+    }
+
+    /**
+     * The rows a server has: every row, less Games on now without the sports view. For Settings
+     * ([named], the server's own list), the newer rows only when that list names them.
+     */
+    fun forServer(sports: Boolean, named: Collection<String>? = null): List<String> =
+        DEFAULT.filter { (sports || it != SPORTS_NOW) && (named == null || it !in NEWER || it in named) }
 
     /** The ids of the rows Home shows, in order. */
     fun visible(saved: List<HomeRowPref>?): List<String> = resolve(saved).filter { !it.hidden }.map { it.id }

@@ -71,6 +71,8 @@ import androidx.compose.ui.platform.LocalConfiguration
 import io.github.reeltinee.app.ui.LocalPhone
 import io.github.reeltinee.app.ui.tap
 import io.github.reeltinee.app.playback.SubtitleTiming
+import io.github.reeltinee.app.playback.HdrSubtitles
+import io.github.reeltinee.app.playback.Profiles
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -580,7 +582,12 @@ fun PlayerScreen(requested: Play, session: Session) {
         // Text subtitles, drawn here from the cues Media3 reports (after the viewer's timing shift).
         val cueText = controller.cues.mapNotNull { it.text?.toString()?.trim()?.takeIf { t -> t.isNotEmpty() } }.joinToString("\n")
         // They follow the device's Caption preferences (CaptionLook); the app's own look otherwise.
-        val (captionLook, captionTypeface) = rememberCaptionLook()
+        val (systemLook, captionTypeface) = rememberCaptionLook()
+        // Over HDR video on an HDR screen the text is dimmed to the viewer's choice (Settings).
+        val screenHdr = remember { Profiles.screenHdr(context) }
+        val captionLook = remember(systemLook, session.hdrSubtitleBrightness, controller.videoColorTransfer, screenHdr) {
+            HdrSubtitles.apply(systemLook, HdrSubtitles.brightness(session.hdrSubtitleBrightness, controller.videoColorTransfer, screenHdr))
+        }
         if (cueText.isNotEmpty()) {
             CaptionText(
                 cueText, captionLook, captionTypeface, MaterialTheme.typography.titleMedium,

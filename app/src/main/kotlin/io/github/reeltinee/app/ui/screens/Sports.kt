@@ -102,6 +102,11 @@ import io.github.reeltinee.app.ui.Nav
 import io.github.reeltinee.app.ui.Play
 import io.github.reeltinee.app.ui.Route
 import io.github.reeltinee.app.ui.load
+import io.github.reeltinee.app.ui.prefetchSquare
+import io.github.reeltinee.app.ui.squareRequest
+import androidx.compose.runtime.collectAsState
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.testTag
 import io.github.reeltinee.app.ui.tap
 import io.github.reeltinee.app.ui.screens.SportsModel.Filter
 import kotlinx.coroutines.CancellationException
@@ -143,7 +148,7 @@ internal class SportsState(private val client: ReeltineeClient, private val nav:
     }
 
     suspend fun load() {
-        nav.load { client.sports() }
+        nav.load { client.sports(finals = true) }
             .onSuccess { v ->
                 view = v
                 message = if (v == null) "This server has no sports view." else null
@@ -211,6 +216,16 @@ fun SportsScreen() {
             delay(SportsModel.refreshMs(st.view))
         }
     }
+    // Every game's logos at the sizes the badges draw them, as the games come: a card draws its
+    // logo in its first frame, nothing pops in as the remote moves (the smoothness rules).
+    val services = LocalServices.current
+    val context = LocalContext.current
+    val density = LocalDensity.current.density
+    LaunchedEffect(st.view) {
+        val v = st.view ?: return@LaunchedEffect
+        val px = SportsModel.BADGE_DP.map { (it * density).toInt() }
+        prefetchSquare(context, services, SportsModel.logoPaths(v.games + v.finals.orEmpty(), px).map { it to SportsModel.logoSize(it) })
+    }
     if (st.teamsOpen) TeamsDialog(st)
     val v = st.view
     if (v == null) {
@@ -224,9 +239,17 @@ fun SportsScreen() {
 @Composable
 private fun is24(): Boolean = android.text.format.DateFormat.is24HourFormat(LocalContext.current)
 
+/** Plays [c]: live with the game's other channels to zap through, or a game that's over from its start (catch-up). */
 internal fun play(nav: Nav, c: SportsChannel, game: SportsGame) {
+    if (game.state == "post") {
+        if (c.catchup == true) nav.open(Route.Player(Play.Catchup(c.channel.asChannel(), c.programme())))
+        return
+    }
     nav.open(Route.Player(Play.Live(c.channel.asChannel(), game.channels.map { it.channel.asChannel() })))
 }
+
+/** The channels a game plays on: all of them, or for a game that's over those whose archive kept it. */
+internal fun playable(g: SportsGame): List<SportsChannel> = if (g.state == "post") SportsModel.replayable(g) else g.channels
 
 // TV
 
@@ -236,8 +259,9 @@ private fun TvSports(st: SportsState, v: SportsView) {
     val nav = LocalNav.current
     val live = remember(v, st.filter) { SportsModel.live(v, st.filter) }
     val later = remember(v, st.filter) { SportsModel.later(v, st.filter) }
+    val finals = remember(v, st.filter) { SportsModel.finals(v, st.filter) }
     var selectedId by remember { mutableStateOf<String?>(null) }
-    val selected = (live + later).firstOrNull { it.id == selectedId } ?: live.firstOrNull() ?: later.firstOrNull()
+    val selected = (live + later + finals).firstOrNull { it.id == selectedId } ?: live.firstOrNull() ?: later.firstOrNull() ?: finals.firstOrNull()
     val zone = ZoneId.systemDefault()
     val h24 = is24()
     Column(Modifier.fillMaxSize()) {
@@ -290,6 +314,28 @@ private fun TvSports(st: SportsState, v: SportsView) {
                                     Modifier.width(220.dp),
                                     onFocus = { selectedId = g.id },
                                     onClick = { g.channels.firstOrNull()?.let { play(nav, it, g) } },
+                                )
+                            }
+                        }
+                    }
+                }
+                if (finals.isNotEmpty()) {
+                    item(key = "finals-heading") {
+                        Text("Finals", style = MaterialTheme.typography.headlineSmall, color = brand.text, modifier = Modifier.padding(top = 4.dp))
+                    }
+                    item(key = "finals-row") {
+                        LazyRow(
+                            Modifier.focusRestorer().focusProperties {
+                                onExit = { if (requestedFocusDirection == FocusDirection.Left) cancelFocusChange() }
+                            },
+                            horizontalArrangement = Arrangement.spacedBy(14.dp),
+                            contentPadding = PaddingValues(vertical = 4.dp),
+                        ) {
+                            items(finals.distinctBy { it.id }, key = { "final-" + it.id }) { g ->
+                                FinalCard(
+                                    g, st, Modifier.width(260.dp),
+                                    onFocus = { selectedId = g.id },
+                                    onClick = { SportsModel.replayable(g).firstOrNull()?.let { play(nav, it, g) } },
                                 )
                             }
                         }
@@ -403,6 +449,7 @@ internal fun GameCardBody(g: SportsGame, v: SportsView?, shown: Boolean, onChann
                     }
                 }
                 g.live -> Text(SportsModel.guideHeader(g, zone, h24), style = MaterialTheme.typography.bodySmall, color = brand.textMuted, maxLines = 1)
+                g.state == "post" -> Text(SportsModel.finalStatus(g, shown, Instant.now(), zone, h24), style = MaterialTheme.typography.bodySmall, color = brand.textMuted, maxLines = 1)
                 else -> Text(SportsModel.laterLabel(g.startAt, Instant.now(), zone, h24), style = MaterialTheme.typography.bodySmall, color = brand.textMuted, maxLines = 1)
             }
         }
@@ -418,7 +465,7 @@ internal fun GameCardBody(g: SportsGame, v: SportsView?, shown: Boolean, onChann
             Box(Modifier.fillMaxWidth().padding(vertical = 6.dp).height(1.dp).background(brand.textMuted.copy(alpha = 0.25f)))
         }
         val note = SportsModel.noScoreNote(v, g)
-        val channels = if (compact) g.channels.take(1) else g.channels.take(3)
+        val channels = playable(g).let { if (compact) it.take(1) else it.take(3) }
         val text = buildAnnotatedString {
             note?.let { append(it); if (channels.isNotEmpty()) append(" · ") }
             channels.forEachIndexed { i, c ->
@@ -451,7 +498,7 @@ private fun LeagueLabel(text: String, modifier: Modifier = Modifier) {
 private fun TeamLine(t: SportsTeam, score: String?, badge: Dp) {
     val brand = LocalBrand.current
     Row(verticalAlignment = Alignment.CenterVertically) {
-        TeamBadge(t.name, t.abbr, t.color, badge)
+        TeamBadge(t.name, t.abbr, t.color, badge, t.logo)
         Spacer(Modifier.width(10.dp))
         Text(t.name, style = MaterialTheme.typography.titleMedium, color = brand.text, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f, fill = false))
         if (t.followed) Text(" ★", style = MaterialTheme.typography.titleMedium, color = brand.highlight)
@@ -462,20 +509,42 @@ private fun TeamLine(t: SportsTeam, score: String?, badge: Dp) {
     }
 }
 
-/** A team's round badge: its letters in cream on its color (the server's, else one from its name). */
+/**
+ * A team's round badge: its logo on a light disc when the server has one (server 1.18.0, asked
+ * for at the smallest size that covers the badge and prefetched with the games, so it's there in
+ * the first frame), else its letters in cream on its color (the server's, else one from its name).
+ * A logo the server can't get answers 404 with a transparent placeholder: the letters stay.
+ */
 @Composable
-internal fun TeamBadge(name: String, abbr: String?, color: String?, size: Dp) {
+internal fun TeamBadge(name: String, abbr: String?, color: String?, size: Dp, logo: String? = null) {
     val brand = LocalBrand.current
     val letters = SportsModel.abbr(name, abbr)
+    val px = with(LocalDensity.current) { size.roundToPx() }
+    val path = remember(logo, px) { SportsModel.logoPath(logo, px) }
+    val painter = if (path != null) {
+        val services = LocalServices.current
+        val context = LocalContext.current
+        val request = remember(path) { squareRequest(context, services, path, SportsModel.logoSize(path)) }
+        coil3.compose.rememberAsyncImagePainter(request, services.images, contentScale = ContentScale.Fit)
+    } else null
+    val state = painter?.state?.collectAsState()?.value
+    val loaded = state is coil3.compose.AsyncImagePainter.State.Success
     Box(
-        Modifier.size(size).clip(CircleShape).background(Color(SportsModel.badgeColor(name, color)))
-            .semantics { contentDescription = name },
+        Modifier.size(size).clip(CircleShape).background(if (loaded) LogoDisc else Color(SportsModel.badgeColor(name, color)))
+            .semantics { contentDescription = name }.testTag(if (loaded) "team-logo" else "team-letters"),
         contentAlignment = Alignment.Center,
     ) {
-        val fontSize = (size.value * if (letters.length > 3) 0.26f else 0.32f).sp
-        Text(letters, color = brand.text, fontSize = fontSize, fontWeight = FontWeight.Bold, fontFamily = io.github.reeltinee.app.ui.Barlow, maxLines = 1)
+        if (loaded && painter != null) {
+            androidx.compose.foundation.Image(painter, contentDescription = null, contentScale = ContentScale.Fit, modifier = Modifier.fillMaxSize().padding(size * 0.16f))
+        } else {
+            val fontSize = (size.value * if (letters.length > 3) 0.26f else 0.32f).sp
+            Text(letters, color = brand.text, fontSize = fontSize, fontWeight = FontWeight.Bold, fontFamily = io.github.reeltinee.app.ui.Barlow, maxLines = 1)
+        }
     }
 }
+
+/** The light disc a logo sits on: most logos are drawn for a white page. */
+private val LogoDisc = Color(0xFFF2EFE8)
 
 /** "Score hidden · hold to reveal" in a dashed outline. */
 @Composable
@@ -521,11 +590,11 @@ private fun LaterBody(g: SportsGame, time: String) {
         Text(time, style = MaterialTheme.typography.titleMedium.copy(fontFamily = io.github.reeltinee.app.ui.Barlow, fontWeight = FontWeight.Bold), color = brand.highlight)
         Spacer(Modifier.height(4.dp))
         Row(verticalAlignment = Alignment.CenterVertically) {
-            TeamBadge(g.away.name, g.away.abbr, g.away.color, 20.dp)
+            TeamBadge(g.away.name, g.away.abbr, g.away.color, 20.dp, g.away.logo)
             Spacer(Modifier.width(6.dp))
             Text(g.away.shortName, style = MaterialTheme.typography.bodyMedium, color = brand.text, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f, fill = false))
             Text(if (g.homeKnown) "  at  " else "  vs  ", style = MaterialTheme.typography.bodySmall, color = brand.textMuted)
-            TeamBadge(g.home.name, g.home.abbr, g.home.color, 20.dp)
+            TeamBadge(g.home.name, g.home.abbr, g.home.color, 20.dp, g.home.logo)
             Spacer(Modifier.width(6.dp))
             Text(g.home.shortName, style = MaterialTheme.typography.bodyMedium, color = brand.text, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f, fill = false))
         }
@@ -533,6 +602,62 @@ private fun LaterBody(g: SportsGame, time: String) {
         g.channels.firstOrNull()?.let {
             Text("On ${it.channel.title}", style = MaterialTheme.typography.bodySmall, color = brand.textMuted, maxLines = 1, overflow = TextOverflow.Ellipsis)
         }
+    }
+}
+
+/** A game that's over: Select plays it from the start where a channel kept it, a long press reveals its score. */
+@Composable
+private fun FinalCard(g: SportsGame, st: SportsState, modifier: Modifier, onFocus: () -> Unit, onClick: () -> Unit) {
+    val brand = LocalBrand.current
+    val shape = RoundedCornerShape(12.dp)
+    Surface(
+        onClick = onClick,
+        onLongClick = { st.reveal(g) },
+        modifier = modifier.onFocusChanged { if (it.isFocused) onFocus() },
+        shape = ClickableSurfaceDefaults.shape(shape),
+        scale = ClickableSurfaceDefaults.scale(focusedScale = 1f),
+        border = ClickableSurfaceDefaults.border(focusedBorder = Border(BorderStroke(3.dp, brand.focus), shape = shape)),
+        colors = ClickableSurfaceDefaults.colors(
+            containerColor = brand.surface, contentColor = brand.text,
+            focusedContainerColor = brand.surfaceRaised, focusedContentColor = brand.text,
+        ),
+    ) { FinalBody(g, st.shown(g)) }
+}
+
+/**
+ * A final's insides: the league and its result (or only when it started, while scores are hidden),
+ * both teams with the winner in bold, and where it replays from the start.
+ */
+@Composable
+private fun FinalBody(g: SportsGame, shown: Boolean) {
+    val brand = LocalBrand.current
+    val zone = ZoneId.systemDefault()
+    val h24 = is24()
+    Column(Modifier.padding(horizontal = 14.dp, vertical = 12.dp)) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            LeagueLabel(g.league.ifBlank { SportsModel.sportLabel(g.sport) }, Modifier.weight(1f))
+            Spacer(Modifier.width(6.dp))
+            Text(SportsModel.finalStatus(g, shown, Instant.now(), zone, h24), style = MaterialTheme.typography.bodySmall, color = brand.textMuted, maxLines = 1)
+        }
+        Spacer(Modifier.height(6.dp))
+        for (t in g.teams.take(2)) {
+            val score = SportsModel.score(g, t, shown)
+            val won = shown && t.winner
+            Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.padding(vertical = 2.dp)) {
+                TeamBadge(t.name, t.abbr, t.color, 20.dp, t.logo)
+                Spacer(Modifier.width(8.dp))
+                Text(
+                    t.shortName + if (t.followed) " ★" else "", style = MaterialTheme.typography.bodyMedium.copy(fontWeight = if (won) FontWeight.Bold else FontWeight.Normal),
+                    color = brand.text, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f),
+                )
+                if (score != null) {
+                    Text(score, style = MaterialTheme.typography.bodyMedium.copy(fontWeight = if (won) FontWeight.Bold else FontWeight.Normal), color = if (won) brand.text else brand.textMuted)
+                }
+            }
+        }
+        if (!shown && SportsModel.hasScore(g)) HiddenPill(Modifier.padding(top = 4.dp))
+        Spacer(Modifier.height(4.dp))
+        Text(SportsModel.replayLine(g), style = MaterialTheme.typography.bodySmall, color = brand.textMuted, maxLines = 1, overflow = TextOverflow.Ellipsis)
     }
 }
 
@@ -561,6 +686,7 @@ private fun GamePanel(g: SportsGame, v: SportsView, st: SportsState, onPlay: (Sp
         when {
             g.live && g.scored -> SportsModel.status(g, shown)
             g.live -> "from the guide"
+            g.state == "post" -> SportsModel.finalStatus(g, shown, Instant.now(), zone, h24)
             else -> SportsModel.laterLabel(g.startAt, Instant.now(), zone, h24)
         },
     ).joinToString(" · ")
@@ -586,12 +712,17 @@ private fun GamePanel(g: SportsGame, v: SportsView, st: SportsState, onPlay: (Sp
         for (s in list) StatBar(s.label, s.away, s.home, s.awayShare.toFloat(), Color(SportsModel.badgeColor(g.away)), Color(SportsModel.badgeColor(g.home)))
     }
     Spacer(Modifier.height(16.dp))
-    Text("Watch on your channels", style = MaterialTheme.typography.titleLarge.copy(fontFamily = io.github.reeltinee.app.ui.Barlow), color = brand.text)
+    val over = g.state == "post"
+    val channels = playable(g)
+    Text(if (over) "Watch from the start" else "Watch on your channels", style = MaterialTheme.typography.titleLarge.copy(fontFamily = io.github.reeltinee.app.ui.Barlow), color = brand.text)
     Spacer(Modifier.height(8.dp))
-    if (g.channels.isEmpty()) {
-        Text("None of your channels shows this game.", style = MaterialTheme.typography.bodySmall, color = brand.textMuted)
+    if (channels.isEmpty()) {
+        Text(
+            if (over) "None of your channels kept this game to replay." else "None of your channels shows this game.",
+            style = MaterialTheme.typography.bodySmall, color = brand.textMuted,
+        )
     }
-    for (c in g.channels) {
+    for (c in channels) {
         ChannelRow(c) { onPlay(c) }
         Spacer(Modifier.height(8.dp))
     }
@@ -603,7 +734,7 @@ private fun GamePanel(g: SportsGame, v: SportsView, st: SportsState, onPlay: (Sp
 private fun PanelTeam(t: SportsTeam, modifier: Modifier) {
     val brand = LocalBrand.current
     Column(modifier, horizontalAlignment = Alignment.CenterHorizontally) {
-        TeamBadge(t.name, t.abbr, t.color, 56.dp)
+        TeamBadge(t.name, t.abbr, t.color, 56.dp, t.logo)
         Spacer(Modifier.height(4.dp))
         Text(t.shortName + if (t.followed) " ★" else "", style = MaterialTheme.typography.bodyMedium, color = brand.textMuted, maxLines = 1, overflow = TextOverflow.Ellipsis)
     }
@@ -698,7 +829,7 @@ private fun TeamsDialog(st: SportsState) {
                         ListItem(
                             selected = on, onClick = toggle, colors = colors,
                             modifier = Modifier.tap(toggle).then(if (i == 0) Modifier.focusRequester(first) else Modifier),
-                            leadingContent = { TeamBadge(t.name, t.abbr, t.color, 32.dp) },
+                            leadingContent = { TeamBadge(t.name, t.abbr, t.color, 32.dp, t.logo) },
                             headlineContent = { Text(t.name, maxLines = 1, overflow = TextOverflow.Ellipsis) },
                             supportingContent = { Text(t.league?.takeIf { it.isNotBlank() } ?: SportsModel.sportLabel(t.sport), maxLines = 1) },
                             trailingContent = { Switch(checked = on, onCheckedChange = null, colors = switchColors()) },
@@ -726,6 +857,7 @@ private fun PhoneSports(st: SportsState, v: SportsView) {
     val nav = LocalNav.current
     val live = remember(v, st.filter) { SportsModel.live(v, st.filter) }
     val later = remember(v, st.filter) { SportsModel.later(v, st.filter) }
+    val finals = remember(v, st.filter) { SportsModel.finals(v, st.filter) }
     var sheet by remember { mutableStateOf<String?>(null) }
     // A tablet, or a phone held sideways: two columns of cards.
     val width = with(LocalDensity.current) { LocalWindowInfo.current.containerSize.width.toDp() }
@@ -779,8 +911,22 @@ private fun PhoneSports(st: SportsState, v: SportsView) {
                 }
             }
         }
+        if (finals.isNotEmpty()) {
+            item(key = "finals-heading") { Text("Finals", style = MaterialTheme.typography.headlineSmall, color = brand.text) }
+            items(finals.distinctBy { it.id }.chunked(columns), key = { row -> "finals-" + row.joinToString("|") { it.id } }) { row ->
+                Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                    for (g in row) {
+                        Box(
+                            Modifier.weight(1f).clip(RoundedCornerShape(12.dp)).background(brand.surface)
+                                .press(onTap = { sheet = g.id }, onLongPress = { st.reveal(g) }),
+                        ) { FinalBody(g, st.shown(g)) }
+                    }
+                    if (row.size < columns) Spacer(Modifier.weight(1f))
+                }
+            }
+        }
     }
-    val open = v.games.firstOrNull { it.id == sheet }
+    val open = v.games.firstOrNull { it.id == sheet } ?: v.finals?.firstOrNull { it.id == sheet }
     if (open != null) GameSheet(open, v, st) { sheet = null }
 }
 

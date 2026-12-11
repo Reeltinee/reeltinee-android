@@ -126,6 +126,15 @@ private fun artRequest(context: android.content.Context, s: Services, path: Stri
         if (size != null) size(size.width, size.height).precision(Precision.INEXACT)
     }.build()
 
+/** A request for a square picture [px] pixels a side (a team logo the server already scaled), as [prefetchSquare] makes it. */
+fun squareRequest(context: android.content.Context, s: Services, path: String, px: Int): ImageRequest =
+    ImageRequest.Builder(context).data(s.client.url(path)).size(px, px).precision(Precision.INEXACT).build()
+
+/** Starts loading square pictures (team logos) into the image cache, each at the size its path asks for. */
+fun prefetchSquare(context: android.content.Context, s: Services, paths: List<Pair<String, Int>>) {
+    for ((p, px) in paths) s.images.enqueue(squareRequest(context, s, p, px))
+}
+
 /**
  * Starts loading [paths] at [size] into the image cache before their cards scroll into view,
  * so nothing loads while a held D-pad runs along a row. Coil drops a request already in flight

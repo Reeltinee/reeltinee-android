@@ -77,7 +77,9 @@ import androidx.tv.material3.Text
 import io.github.reeltinee.app.api.scheduledBy
 import io.github.reeltinee.app.api.HomeRowPref
 import io.github.reeltinee.app.api.HomeRows
+import io.github.reeltinee.app.api.LibraryCollection
 import io.github.reeltinee.app.api.LibraryItem
+import io.github.reeltinee.app.api.LibraryLanding
 import io.github.reeltinee.app.api.Me
 import io.github.reeltinee.app.api.NowNext
 import io.github.reeltinee.app.api.SportsGame
@@ -145,6 +147,8 @@ fun HomeScreen() {
     var nn by remember { mutableStateOf<Map<String, NowNext>>(emptyMap()) }
     // Games on now (server 1.17.0): live games on the person's channels; null from an older server.
     var games by remember { mutableStateOf<SportsView?>(null) }
+    // The library's landing (Featured lists and Collections, server PR 514); null until it answers or from a server without it.
+    var landing by remember { mutableStateOf<LibraryLanding?>(null) }
     var hideScores by remember { mutableStateOf(false) }
     // Games revealed by a long press while Home is up; never saved.
     var revealed by remember { mutableStateOf<Set<String>>(emptySet()) }
@@ -222,6 +226,12 @@ fun HomeScreen() {
         }
     }
 
+    // Featured lists and Collections come from the library's landing, asked only while one of them shows.
+    LaunchedEffect(client, returns, reloads, shown) {
+        if (HomeRowOrder.FEATURED_LISTS !in shown && HomeRowOrder.COLLECTIONS !in shown) return@LaunchedEffect
+        landing = try { client.landing(null) } catch (e: CancellationException) { throw e } catch (_: Exception) { landing }
+    }
+
     // The live games, every 30 s while some are on (2 minutes otherwise), not while the player covers Home.
     LaunchedEffect(client, shown, covered, returns) {
         if (HomeRowOrder.SPORTS_NOW !in shown || covered) return@LaunchedEffect
@@ -229,6 +239,15 @@ fun HomeScreen() {
             games = try { client.sports(live = true) } catch (e: CancellationException) { throw e } catch (_: Exception) { games }
             delay(SportsModel.refreshMs(games))
         }
+    }
+    // Games on now's logos at the card's badge size, as the games come (Sports.kt TeamBadge).
+    val logoContext = androidx.compose.ui.platform.LocalContext.current
+    val logoServices = LocalServices.current
+    val logoDensity = androidx.compose.ui.platform.LocalDensity.current.density
+    LaunchedEffect(games) {
+        val g = games?.games ?: return@LaunchedEffect
+        val px = listOf((26 * logoDensity).toInt())
+        io.github.reeltinee.app.ui.prefetchSquare(logoContext, logoServices, SportsModel.logoPaths(g, px).map { it to SportsModel.logoSize(it) })
     }
 
     val h = home
@@ -259,7 +278,13 @@ fun HomeScreen() {
     val favoriteChannels = remember(h, nn, now, shown) { if (on(HomeRowOrder.FAVORITE_CHANNELS)) HomeModel.liveCards(HomeModel.favoriteChannelRefs(h), nn, now) else emptyList() }
     val trendingMovies = remember(h, shown) { if (on(HomeRowOrder.TRENDING_MOVIES)) HomeModel.trending(h, "movie") else emptyList() }
     val trendingShows = remember(h, shown) { if (on(HomeRowOrder.TRENDING_SHOWS)) HomeModel.trending(h, "series") else emptyList() }
-    val favorites = remember(h, shown) { if (on(HomeRowOrder.FAVORITES)) HomeModel.favoriteTitles(h) else emptyList() }
+    // About eight favorites, then a See all tile that opens every one (owner, 2026-12-11, reeltinee-ios issue 212).
+    val favorites: List<Any> = remember(h, shown) {
+        if (!on(HomeRowOrder.FAVORITES)) emptyList()
+        else FavoritesModel.homeRow(HomeModel.favoriteTitles(h)).let { (items, more) -> if (more) items + SeeAll else items }
+    }
+    val featured = remember(landing, shown) { if (on(HomeRowOrder.FEATURED_LISTS)) FavoritesModel.featuredLists(landing) else emptyList() }
+    val collections = remember(landing, shown) { if (on(HomeRowOrder.COLLECTIONS)) FavoritesModel.collections(landing) else emptyList() }
     val topRated = remember(h, shown) { if (on(HomeRowOrder.TOP_RATED)) HomeModel.topRatedUnseen(h) else emptyList() }
     val newFilms = remember(h, shown) { if (on(HomeRowOrder.NEW_FILMS)) HomeModel.newFilms(h) else emptyList() }
     val newEpisodes = remember(h, shown) { if (on(HomeRowOrder.NEW_EPISODES)) HomeModel.newEpisodes(h) else emptyList() }
@@ -273,7 +298,8 @@ fun HomeScreen() {
     }
     if (ready.isEmpty() && cont.isEmpty() && seriesRow.isEmpty() && yours.isEmpty() && favorites.isEmpty() && topRated.isEmpty() &&
         newFilms.isEmpty() && newEpisodes.isEmpty() && because.isEmpty() && sportsNow.isEmpty() && pick == null &&
-        recentChannels.isEmpty() && favoriteChannels.isEmpty() && trendingMovies.isEmpty() && trendingShows.isEmpty()
+        recentChannels.isEmpty() && favoriteChannels.isEmpty() && trendingMovies.isEmpty() && trendingShows.isEmpty() &&
+        featured.isEmpty() && collections.isEmpty()
     ) {
         NoticeAbove(notice) { Centered("Nothing here yet. Your server's films, shows and channels will show up here.") }
         return
@@ -333,6 +359,7 @@ fun HomeScreen() {
             is ReadyCard -> f.item.let { i ->
                 Lead("READY FOR YOU", false, HomeModel.readyName(i), i.ready?.body?.ifBlank { null }, details[i.ref]?.first, null, details[i.ref]?.second)
             }
+            is LibraryCollection -> Lead("COLLECTION", false, f.name, f.count?.let { if (it == 1) "1 title" else "$it titles" }, null, null)
             is LibraryItem -> Lead(if (f.kind == "series") "SHOW" else "FILM", false, f.title,
                 listOfNotNull(f.year?.toString(), f.genres?.firstOrNull(), Format.rating(f.ratings?.imdb)).joinToString("  ·  ").ifEmpty { null },
                 details[f.ref]?.first, null, details[f.ref]?.second)
@@ -382,7 +409,7 @@ fun HomeScreen() {
                 notice?.let { n -> item(key = "library-notice") { LibraryNotice(n) } }
                 // The first row with something in it takes focus coming down from the tabs.
                 val posters: Map<String, Pair<String, List<LibraryItem>>> = mapOf(
-                    HomeRowOrder.FAVORITES to ("favorites" to favorites), HomeRowOrder.TOP_RATED to ("top_rated" to topRated),
+                    HomeRowOrder.TOP_RATED to ("top_rated" to topRated),
                     HomeRowOrder.NEW_FILMS to ("new_films" to newFilms), HomeRowOrder.NEW_EPISODES to ("new_episodes" to newEpisodes),
                     HomeRowOrder.TRENDING_MOVIES to ("trending_movies" to trendingMovies), HomeRowOrder.TRENDING_SHOWS to ("trending_shows" to trendingShows),
                 )
@@ -399,6 +426,9 @@ fun HomeScreen() {
                         HomeRowOrder.SPORTS_NOW -> "sports".takeIf { sportsNow.isNotEmpty() }
                         HomeRowOrder.BECAUSE_YOU_WATCHED -> because.firstOrNull()?.let(becauseKey)
                         HomeRowOrder.TODAYS_PICK -> "pick".takeIf { pick != null }
+                        HomeRowOrder.FAVORITES -> "favorites".takeIf { favorites.isNotEmpty() }
+                        HomeRowOrder.FEATURED_LISTS -> featured.firstOrNull()?.let { "fl-${it.id}" }
+                        HomeRowOrder.COLLECTIONS -> "collections".takeIf { collections.isNotEmpty() }
                         else -> posters[id]?.takeIf { it.second.isNotEmpty() }?.first
                     }
                 }
@@ -476,6 +506,25 @@ fun HomeScreen() {
                                     PosterCard(item, onClick = { nav.open(Route.Detail(item.ref)) }, onFocus = { focus.value = item }, modifier = entry(key, i))
                                 }
                             }
+                        }
+                        HomeRowOrder.FAVORITES -> row(
+                            "favorites", HomeRowOrder.label(id), favorites, { if (it is LibraryItem) "p-${it.ref}" else "see-all" }, art = { (it as? LibraryItem)?.image },
+                        ) { i, x ->
+                            if (x is LibraryItem) {
+                                PosterCard(x, onClick = { nav.open(Route.Detail(x.ref)) }, onFocus = { focus.value = x }, modifier = entry("favorites", i))
+                            } else {
+                                SeeAllCard(null, entry("favorites", i), onFocus = { focus.value = null }) { nav.open(Route.Favorites(null)) }
+                            }
+                        }
+                        // Each curated list its own shelf, under its own name (Christmas, Best Picture Winners).
+                        HomeRowOrder.FEATURED_LISTS -> for (list in featured) {
+                            val key = "fl-${list.id}"
+                            row(key, list.title, list.items, { "p-${it.ref}" }, art = { it.image }) { i, item ->
+                                PosterCard(item, onClick = { nav.open(Route.Detail(item.ref)) }, onFocus = { focus.value = item }, modifier = entry(key, i))
+                            }
+                        }
+                        HomeRowOrder.COLLECTIONS -> row("collections", HomeRowOrder.label(id), collections, { "col-${it.ref}" }, art = { it.poster }) { i, c ->
+                            CollectionCard(c, entry("collections", i), onFocus = { focus.value = c }) { nav.open(Route.Collection(c.ref, c.name)) }
                         }
                         HomeRowOrder.TODAYS_PICK -> pick?.let { p ->
                             row("pick", p.title, p.items, { "p-${it.ref}" }, art = { it.image }) { i, item ->
@@ -782,3 +831,6 @@ private fun open(nav: io.github.reeltinee.app.ui.Nav, c: Card, lineup: List<io.g
         is Card.Live -> nav.open(Route.Player(Play.Live(c.channel, lineup)))
     }
 }
+
+/** The See all tile at the end of Home's Favorites row. */
+private object SeeAll

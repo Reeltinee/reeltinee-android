@@ -334,11 +334,19 @@ class ReeltineeClient(
 
     // Sports (server 1.17.0)
 
-    /** The games on the viewer's channels (only those live with [live]); null from a server without the sports view (404). */
-    suspend fun sports(live: Boolean = false): SportsView? = try {
-        send<SportsView>("GET", if (live) "/api/v1/sports?live=1" else "/api/v1/sports")
+    /**
+     * The games on the viewer's channels (only those live with [live]; with [finals], also the games
+     * over in the last 24 hours, server 1.18.0); null from a server without the sports view (404).
+     */
+    suspend fun sports(live: Boolean = false, finals: Boolean = false): SportsView? = try {
+        send<SportsView>("GET", sportsPath(live, finals))
     } catch (e: ClientError.Server) {
         if (e.status == 404) null else throw e
+    }
+
+    internal fun sportsPath(live: Boolean, finals: Boolean): String {
+        val q = listOfNotNull("live=1".takeIf { live }, "finals=1".takeIf { finals })
+        return if (q.isEmpty()) "/api/v1/sports" else "/api/v1/sports?" + q.joinToString("&")
     }
 
     suspend fun sportsTeams(): List<SportsTeamEntry> = send<SportsTeamsList>("GET", "/api/v1/sports/teams").teams
@@ -377,7 +385,30 @@ class ReeltineeClient(
     suspend fun dismissNotice(id: String) =
         sendUnit("DELETE", "/api/v1/me/notifications/${q(id)}")
 
-    suspend fun landing(kind: String): LibraryLanding = send("GET", "/api/v1/library/landing?kind=$kind")
+    /** The library's landing: genres, Stream now shelves and collections, of [kind] or (null) both. */
+    suspend fun landing(kind: String?): LibraryLanding = send("GET", if (kind == null) "/api/v1/library/landing" else "/api/v1/library/landing?kind=$kind")
+
+    /** A collection's titles and hero band (server 1.18.0). */
+    suspend fun collection(ref: String): CollectionDetail = send("GET", "/api/v1/collections/${q(ref)}")
+
+    /** One page of the person's favorites of [kind] ("movie", "series"), all of them rather than Home's twenty. */
+    suspend fun favorites(kind: String, cursor: String? = null, limit: Int = FAVORITES_PAGE): ItemPage {
+        var p = "/api/v1/favorites?kind=$kind&limit=$limit"
+        if (!cursor.isNullOrEmpty()) p += "&cursor=${qv(cursor)}"
+        return send("GET", p)
+    }
+
+    /** Every favorite of [kind], page after page, up to [max]. */
+    suspend fun allFavorites(kind: String, max: Int = FAVORITES_MAX): List<LibraryItem> {
+        val out = LinkedHashMap<String, LibraryItem>()
+        var cursor: String? = null
+        do {
+            val page = favorites(kind, cursor, minOf(FAVORITES_PAGE, max - out.size))
+            for (item in page.items) if (out.size < max) out.putIfAbsent(item.ref, item)
+            cursor = page.next?.takeIf { it.isNotEmpty() }
+        } while (cursor != null && out.size < max)
+        return out.values.toList()
+    }
 
     /** One page of films (`movies`) or series (`series`); sort is title, added, year or rating. */
     suspend fun titles(path: String, sort: String, genre: String? = null, cursor: String? = null, limit: Int = 40): ItemPage {
@@ -570,6 +601,9 @@ class ReeltineeClient(
 
     companion object {
         private const val NO_AUTH = "X-Reeltinee-No-Auth"
+        /** Favorites asked for a page at a time (the server allows up to 500), and the most a list holds. */
+        const val FAVORITES_PAGE = 200
+        const val FAVORITES_MAX = 500
         private val JSON_TYPE = "application/json".toMediaType()
 
         @OptIn(ExperimentalSerializationApi::class)

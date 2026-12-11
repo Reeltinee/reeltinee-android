@@ -1,6 +1,7 @@
 package io.github.reeltinee.app.ui.screens
 
 import io.github.reeltinee.app.api.FollowedTeam
+import io.github.reeltinee.app.api.SportsChannel
 import io.github.reeltinee.app.api.SportsGame
 import io.github.reeltinee.app.api.SportsTeam
 import io.github.reeltinee.app.api.SportsView
@@ -56,6 +57,48 @@ object SportsModel {
     /** The games still to come (Later today and tomorrow's), under [f], soonest first. */
     fun later(view: SportsView?, f: Filter): List<SportsGame> =
         view?.games.orEmpty().filter { it.state == "pre" && matches(it, f) }.sortedBy { it.startAt }
+
+    /** The games over (Finals) under [f], most recent first as the server sends them; none from a server before 1.18.0. */
+    fun finals(view: SportsView?, f: Filter): List<SportsGame> = view?.finals.orEmpty().filter { matches(it, f) }
+
+    /** The channels a game that's over plays on from its start: those whose archive holds it. */
+    fun replayable(g: SportsGame): List<SportsChannel> = g.channels.filter { it.catchup == true }
+
+    /** A final's channel line: where it plays from the start, or that none of the person's channels kept it. */
+    fun replayLine(g: SportsGame): String =
+        replayable(g).firstOrNull()?.let { "From the start on ${it.channel.title}" } ?: "No replay on your channels"
+
+    /**
+     * A final's status: the source's result ("Final/OT") when scores show, else when it started, so
+     * the day shows and nothing gives the result away: "Ended · 19:30", "Ended · Tue 19:30".
+     */
+    fun finalStatus(g: SportsGame, shown: Boolean, now: Instant, zone: ZoneId, is24: Boolean, locale: Locale = Locale.getDefault()): String =
+        g.detail?.takeIf { shown && g.scored && it.isNotBlank() } ?: "Ended · ${laterLabel(g.startAt, now, zone, is24, locale)}"
+
+    // Team logos (server 1.18.0)
+
+    /** The sizes the server scales a logo to. */
+    val LOGO_SIZES = intArrayOf(64, 128, 256)
+
+    /** The server's logo size for a badge [px] pixels across: the smallest that covers it. */
+    fun logoPixels(px: Int): Int = LOGO_SIZES.firstOrNull { it >= px } ?: LOGO_SIZES.last()
+
+    /** A team's logo path at the size for a badge [px] pixels across; null when the team has none. */
+    fun logoPath(logo: String?, px: Int): String? {
+        if (logo.isNullOrBlank()) return null
+        return logo + (if ('?' in logo) "&" else "?") + "size=" + logoPixels(px)
+    }
+
+    /** Every logo path [games] draw at the badge sizes [px], once each: what the screen prefetches. */
+    fun logoPaths(games: List<SportsGame>, px: List<Int>): List<String> =
+        games.asSequence().flatMap { it.teams.asSequence() }.mapNotNull { it.logo }.distinct()
+            .flatMap { l -> px.asSequence().mapNotNull { logoPath(l, it) } }.distinct().toList()
+
+    /** The size a logo path asks for ("…?size=128"), which is the size it's decoded at. */
+    fun logoSize(path: String): Int = path.substringAfterLast("size=").toIntOrNull() ?: LOGO_SIZES[1]
+
+    /** Badge sizes in dp, as the screens draw them: the panel, a card, a phone card, a later card, the teams list. */
+    val BADGE_DP = listOf(56, 30, 26, 20, 32)
 
     /** "Live now · 4 games on your channels". */
     fun liveHeading(count: Int): String = "Live now · $count ${if (count == 1) "game" else "games"} on your channels"
@@ -181,10 +224,11 @@ object SportsModel {
         if (isFollowed(followed, team.name)) followed.filterNot { key(it.name) == key(team.name) } else followed + team
 
     /** [view] with each team's and game's followed mark as [followed] says, so a change shows before the next load. */
-    fun withFollowed(view: SportsView, followed: List<FollowedTeam>): SportsView = view.copy(
-        games = view.games.map { g ->
+    fun withFollowed(view: SportsView, followed: List<FollowedTeam>): SportsView {
+        fun mark(g: SportsGame): SportsGame {
             val teams = g.teams.map { it.copy(followed = isFollowed(followed, it.name)) }
-            g.copy(teams = teams, followed = teams.any { it.followed })
-        },
-    )
+            return g.copy(teams = teams, followed = teams.any { it.followed })
+        }
+        return view.copy(games = view.games.map(::mark), finals = view.finals?.map(::mark))
+    }
 }

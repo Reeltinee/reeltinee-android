@@ -13,6 +13,8 @@ data class SportsView(
     val sports: List<String> = emptyList(),
     val games: List<SportsGame> = emptyList(),
     val incomplete: Boolean = false,
+    /** Asked for with finals=1 (server 1.18.0): the games over in the last 24 hours, most recent first; null from an older server. */
+    val finals: List<SportsGame>? = null,
 )
 
 /**
@@ -54,6 +56,8 @@ data class SportsTeam(
     val score: String? = null,
     val winner: Boolean = false,
     val followed: Boolean = false,
+    /** The team's logo, an API path (GET /api/v1/sports/logos/…, server 1.18.0), when the scores source names one. */
+    val logo: String? = null,
 ) {
     val shortName: String get() = short?.takeIf { it.isNotBlank() } ?: name
 }
@@ -67,7 +71,12 @@ data class SportsChannel(
     val start: String = "",
     val stop: String = "",
     val live: Boolean = false,
-)
+    /** The channel's archive holds the program from its start: a game that's over plays from there. */
+    val catchup: Boolean? = null,
+) {
+    /** The game's airing, as the guide has it, for catch-up from its start. */
+    fun programme(): Programme = Programme(start = start, stop = stop, title = title, subtitle = subtitle, catchup = catchup)
+}
 
 /** GET /api/v1/sports/stats: up to four quick stats, away then home. */
 @Serializable
@@ -89,6 +98,7 @@ data class SportsTeamEntry(
     val sport: String = "other",
     val league: String? = null,
     val followed: Boolean = false,
+    val logo: String? = null,
 ) {
     fun toFollowed() = FollowedTeam(name, abbr.ifBlank { null }, color?.ifBlank { null }, sport)
 }

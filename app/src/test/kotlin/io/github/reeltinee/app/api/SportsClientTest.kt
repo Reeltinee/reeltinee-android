@@ -40,6 +40,18 @@ class SportsClientTest {
         ],"incomplete":true,"new_field":1}
     """.trimIndent()
 
+    // Server 1.18.0: logos on the teams, and finals=1's finished games with each channel's catch-up.
+    private val finalsView = """
+        {"scores_source":"espn","sports":["hockey"],"games":[],"finals":[
+          {"id":"f1","sport":"hockey","league":"NHL","start":"2026-12-08T00:00:00Z","stop":"2026-12-08T02:45:00Z","state":"post","detail":"Final/OT",
+           "home_known":true,"scored":true,
+           "teams":[{"name":"Summit Elks","abbr":"SME","logo":"/api/v1/sports/logos/nhl/sme.png","score":"3","winner":true},
+                    {"name":"Bayside Herons","abbr":"BAY","score":"2"}],
+           "channels":[{"channel":{"ref":"ch30","kind":"channel","title":"Ice Net"},"title":"Elks at Herons","start":"2026-12-08T00:00:00Z","stop":"2026-12-08T03:00:00Z","catchup":true},
+                       {"channel":{"ref":"ch31","kind":"channel","title":"Rink Two"},"title":"Elks at Herons","start":"2026-12-08T00:00:00Z","stop":"2026-12-08T03:00:00Z"}]}
+        ]}
+    """.trimIndent()
+
     @Before fun start() {
         server.dispatcher = object : Dispatcher() {
             override fun dispatch(request: RecordedRequest): MockResponse {
@@ -48,6 +60,7 @@ class SportsClientTest {
                 return when {
                     path == "/api/v1/auth/refresh" -> json(200, """{"access_token":"a","refresh_token":"r","expires_in":900}""")
                     path.startsWith("/api/v1/sports") && older -> json(404, """{"error":{"code":"not_found","message":"Not found."}}""")
+                    path == "/api/v1/sports" && request.url.queryParameter("finals") == "1" -> json(200, finalsView)
                     path == "/api/v1/sports" -> json(200, view)
                     path == "/api/v1/sports/teams" -> json(200, """{"teams":[{"name":"Harbor City Gulls","abbr":"HCG","color":"#2e6f8e","sport":"football","league":"Pro Football","followed":true},{"name":"Summit Elks","abbr":"SME","sport":"hockey"}]}""")
                     path == "/api/v1/sports/stats" -> json(200, """{"event":"nfl/401","stats":[{"label":"Total yards","away":"312","home":"268","away_share":0.538},{"label":"Turnovers","away":"1","home":"2","away_share":0.333}]}""")
@@ -91,6 +104,26 @@ class SportsClientTest {
         assertNull(guide.away.score)
         assertEquals("Northgate Owls", guide.away.shortName)
         assertFalse(guide.channels[0].live)
+    }
+
+    @Test fun readsFinalsLogosAndCatchup() = runBlocking {
+        val c = client()
+        // A server before 1.18.0 sends neither: no finals, no logos.
+        val before = c.sports()!!
+        assertNull(before.finals)
+        assertNull(before.games[0].away.logo)
+        val v = c.sports(finals = true)!!
+        val f = v.finals!!.single()
+        assertEquals("post", f.state)
+        assertEquals("/api/v1/sports/logos/nhl/sme.png", f.away.logo)
+        assertNull(f.home.logo)
+        assertTrue(f.away.winner)
+        assertEquals(listOf(true, null), f.channels.map { it.catchup })
+        val p = f.channels[0].programme()
+        assertEquals("Elks at Herons", p.title)
+        assertEquals(Instant.parse("2026-12-08T00:00:00Z"), p.startAt)
+        assertEquals(listOf("/api/v1/sports", "/api/v1/sports?live=1", "/api/v1/sports?finals=1", "/api/v1/sports?live=1&finals=1"),
+            listOf(c.sportsPath(false, false), c.sportsPath(true, false), c.sportsPath(false, true), c.sportsPath(true, true)))
     }
 
     @Test fun anOlderServerHasNoSportsView() = runBlocking {

@@ -71,9 +71,21 @@ class DemoFlowTest {
         }
     }
 
-    /** The Sports tab comes once the server answered that it has the sports view (the demo has). */
-    private fun waitForSportsTab() {
+    /**
+     * Live TV's Sports (owner, 2026-12-11: Sports is part of Live TV): OK on Live TV, then Down to its
+     * Channels | Guide | Sports chips (Sports comes once the server answered that it has the sports view).
+     */
+    private fun openSports() {
+        press("right", "center")
+        waitFor("CATEGORIES")
         compose.waitUntilAtLeastOneExists(hasText("Sports"), 15_000)
+        press("down", "right", "right", "center")
+    }
+
+    /** Movies, the third tab: its Favorites shelf first (reeltinee-ios issue 212). */
+    private fun openMovies() {
+        press("right", "right", "center")
+        waitFor("Trending now")
     }
 
     private fun press(vararg keys: String) {
@@ -105,19 +117,20 @@ class DemoFlowTest {
     }
 
     /**
-     * Home's rows in the owner's order (2026-12-01; Because you watched last, 2026-12-08; Games on now after
-     * Your channels; the channel and trending rows after Continue Watching, 2026-12-10), labels in American
-     * English, Start a series after the unfinished ones, and none of the rows Home leaves out.
+     * Home's rows in the owner's order (2026-12-11, reeltinee-ios issue 212: Favorites right after Continue
+     * Watching; the demo still sends 1.18.0's default order, which a person never changed, so Home shows
+     * today's), labels in American English, Start a series after the unfinished ones, Top rated last, and
+     * none of the rows Home leaves out.
      */
     @Test fun homeHasTheOwnersRowsInOrder() {
         launch()
         waitFor("Continue Watching")
-        // The channel rows are in once the now-and-nexts have come.
+        // The channel rows are in once the now-and-nexts have come, Games on now with the sports answer.
         waitFor("LIVE ·")
-        // Down moves a row at a time: from the tabs to Continue Watching, the channel and trending rows,
-        // Unfinished series, then Your channels and the rows after it, in order.
+        // Games on now comes in with the sports answer, after Home's (below the first screen, so not yet composed).
+        Thread.sleep(1_500)
         press("down")
-        for (row in NEW_ROWS + "Unfinished series") {
+        for (row in HOME_ROWS.takeWhile { it != "Unfinished series" } + "Unfinished series") {
             press("down")
             waitFor(row)
         }
@@ -130,11 +143,15 @@ class DemoFlowTest {
             }
         }
         check(start) { "Start S1 E1 · ★ 8.5 never showed along Unfinished series" }
-        for (row in listOf("Your channels", "Games on now", "Favorites", "Top rated you haven't seen", "New films", "New episodes", "Because you watched The Long Light")) {
+        for (row in HOME_ROWS.dropWhile { it != "Unfinished series" }.drop(1)) {
             press("down")
             waitFor(row)
         }
-        for (gone in listOf("Pick up", "On now", "Up next", "Recently added", "Favourite", "Trending series")) {
+        // Top rated is the last row: Down from it goes nowhere.
+        val last = focusedText()
+        press("down", "down")
+        check(focusedText() == last) { "Down from Top rated moved focus to '${focusedText()}': a row follows it" }
+        for (gone in listOf("Pick up", "On now", "Up next", "Recently added", "Favourite", "Trending series", "My Library")) {
             check(compose.onAllNodes(hasText(gone, substring = true)).fetchSemanticsNodes().isEmpty()) { "$gone is on Home" }
         }
     }
@@ -229,11 +246,9 @@ class DemoFlowTest {
     @Test fun aFilmOpensAndPlaysFromItsDetail() {
         launch()
         waitFor("Continue Watching")
-        waitForSportsTab()
-        press("right", "right", "right", "center")
-        waitFor("Trending now")
-        // Down past Library's Films | Shows chips to the first poster: Trending now's Starfall Drive-In.
-        press("down", "down", "center")
+        openMovies()
+        // Down to the first poster: the Favorites shelf's Starfall Drive-In.
+        press("down", "center")
         waitFor("Mark watched")
         press("center")
         // The player's controls: the title and the time left.
@@ -246,12 +261,12 @@ class DemoFlowTest {
     @Test fun tabsOpenOnSelectNotOnFocus() {
         launch()
         waitFor("Continue Watching")
-        waitForSportsTab()
-        // Passing along the bar leaves Home in place; OK opens the tab.
+        // Passing along the bar to Shows leaves Home in place; OK opens the tab.
         press("right", "right", "right")
         waitFor("Continue Watching")
         press("center")
-        waitFor("Films")
+        waitFor("Trending now")
+        check(compose.onAllNodes(hasText("Continue Watching")).fetchSemanticsNodes().isEmpty()) { "Home is still up" }
     }
 
     @Test fun recordingsPlayFromLiveTv() {
@@ -259,10 +274,11 @@ class DemoFlowTest {
         waitFor("Continue Watching")
         press("right", "center")
         waitFor("CATEGORIES")
-        // Down lands on the selected chip (Channels); Right twice then OK opens Recordings.
-        press("down", "right", "right", "center")
+        // Down lands on the selected chip (Channels); Right past Guide and Sports, then OK opens Recordings.
+        press("down", "right", "right", "right", "center")
         waitFor("Tidewater Live", 20_000)
-        press("down", "center")
+        // Down lands on the card under the chip (the second); Left reaches the first.
+        press("down", "left", "center")
         // The player's controls (the tabs under it are hidden from the test): the title and the total time.
         waitFor("Tidewater Live")
         waitFor("1:41:00")
@@ -372,9 +388,7 @@ class DemoFlowTest {
     @Test fun backReturnsToTheTabsThenHome() {
         launch()
         waitFor("Continue Watching")
-        waitForSportsTab()
-        press("right", "right", "right", "center")
-        waitFor("Trending now")
+        openMovies()
         press("down", "back", "back")
         waitFor("Continue Watching")
     }
@@ -416,58 +430,83 @@ class DemoFlowTest {
 
     private val film = "reeltinee://play?ref=m-long-light&t=1500000&title=The%20Long%20Light"
 
-    /** The tabs, left to right: Home, Live TV, Sports (a server with the sports view), Library, Search, then the Settings gear (owner decision). */
-    @Test fun tabsAreHomeLiveTvLibrarySearchAndASettingsGear() {
+    /**
+     * The top bar (owner, 2026-12-11, reeltinee-ios issue 212): the pill holds Home, Live TV, Movies and
+     * Shows; on their own at the right, Search (an icon), who's watching (avatar and first name) and the
+     * Settings gear. No Sports or Library tab, and no My Library.
+     */
+    @Test fun theBarIsTheFourTabPillThenSearchThePersonAndSettings() {
         launch()
         waitFor("Continue Watching")
-        waitForSportsTab()
-        val tabs = listOf(
-            hasText("Home") to "Home", hasText("Live TV") to "Live TV", hasText("Sports") to "Sports", hasText("Library") to "Library",
-            hasContentDescription("Search") to "Search", hasContentDescription("Settings") to "Settings",
+        val items = listOf(
+            hasText("Home") to "Home", hasText("Live TV") to "Live TV", hasText("Movies") to "Movies", hasText("Shows") to "Shows",
+            hasContentDescription("Search") to "Search", hasTestTag("topbar.person") to "Person", hasContentDescription("Settings") to "Settings",
         ).map { (matcher, name) ->
             val nodes = compose.onAllNodes(matcher, useUnmergedTree = true).fetchSemanticsNodes()
-            check(nodes.size == 1) { "expected one $name tab, found ${nodes.size}" }
-            name to nodes.single().boundsInRoot
+            check(nodes.isNotEmpty()) { "no $name in the bar" }
+            name to nodes.minBy { it.boundsInRoot.top }.boundsInRoot
         }
-        val row = tabs.first().second
-        for ((name, b) in tabs) check(kotlin.math.abs(b.center.y - row.center.y) < row.height) { "$name is not on the tab row" }
-        assertEquals(listOf("Home", "Live TV", "Sports", "Library", "Search", "Settings"), tabs.sortedBy { it.second.left }.map { it.first })
-        // Search and Settings are icons; the gear is the last tab.
-        check(compose.onAllNodes(hasText("Settings"), useUnmergedTree = true).fetchSemanticsNodes().isEmpty()) { "Settings is a label, not a gear" }
+        val row = items.first().second
+        for ((name, b) in items) check(kotlin.math.abs(b.center.y - row.center.y) < row.height) { "$name is not on the bar" }
+        assertEquals(listOf("Home", "Live TV", "Movies", "Shows", "Search", "Person", "Settings"), items.sortedBy { it.second.left }.map { it.first })
+        // The four are in the pill; Search, the person and the gear are not.
+        val pill = compose.onNode(hasTestTag("topbar.pill")).fetchSemanticsNode().boundsInRoot
+        for ((name, b) in items) check((b.right <= pill.right) == (name in setOf("Home", "Live TV", "Movies", "Shows"))) { "$name is on the wrong side of the pill" }
+        // The person by first name (the demo's Morgan); Search and Settings are icons.
+        waitFor("Morgan")
+        for (gone in listOf("Sports", "Library", "My Library", "Settings", "Switch person")) {
+            check(compose.onAllNodes(hasText(gone), useUnmergedTree = true).fetchSemanticsNodes().isEmpty()) { "'$gone' is a label in the bar" }
+        }
     }
 
     /**
-     * Because you watched follows New episodes and is Home's last row (owner, 2026-12-08): Down from
-     * New episodes reaches its first poster, and Down from there goes nowhere.
+     * Favorites follow Continue Watching (reeltinee-ios issue 212): about eight, then a See all tile that opens
+     * the Favorites page with every favorite film and show behind Films and Shows chips.
      */
-    @Test fun becauseYouWatchedIsTheLastHomeRow() {
+    @Test fun favoritesFollowContinueWatchingAndSeeAllOpensEveryFavorite() {
         launch()
         waitFor("Continue Watching")
-        // The live cards (and so Your channels) are in once the now-and-nexts have come.
+        press("down")
+        checkTopToBottom(listOf("Continue Watching", "Favorites"))
+        press("down")
+        waitFor("Favorites")
+        // The demo's nine favorite titles: eight on Home, then See all.
+        repeat(9) { press("right") }
+        compose.waitUntilAtLeastOneExists(hasTestTag("favorites.seeAll") and isFocused(), 5_000)
+        press("center")
+        compose.waitUntilAtLeastOneExists(hasTestTag("favorites.grid"), 10_000)
+        waitFor("Films · 7")
+        waitFor("Shows · 2")
+        waitFor("The Ninth Signal")
+        // Shows: the chip right of Films.
+        press("right", "center")
+        waitFor("Harbor Lights")
+        compose.waitUntil(5_000) { compose.onAllNodes(hasText("The Ninth Signal", substring = true)).fetchSemanticsNodes().isEmpty() }
+        press("back")
+        waitFor("Continue Watching")
+    }
+
+    /** Collections (server PR 514) on Home: a collection's card opens its page, a hero band over its titles. */
+    @Test fun aCollectionOpensItsPageWithAHeroBand() {
+        launch()
+        waitFor("Continue Watching")
         waitFor("LIVE ·")
-        // Continue Watching, the channel and trending rows, Unfinished series, Your channels, Games on now, Favorites,
-        // Top rated, New films, then New episodes, a row at a time: Games on now comes in with the sports answer, after Home's.
-        press("down", "down", "down", "down", "down", "down")
-        for (row in listOf("Your channels", "Games on now", "Favorites", "Top rated you haven't seen", "New films", "New episodes")) {
+        // Games on now comes in with the sports answer, after Home's (below the first screen, so not yet composed).
+        Thread.sleep(1_500)
+        press("down")
+        for (row in HOME_ROWS.takeWhile { it != "Collections" } + "Collections") {
             press("down")
             waitFor(row)
         }
-        // Down keeps to the same place across the screen, and Games on now's wider cards move it along a poster or
-        // two, so any of a row's posters will do: New episodes' are the demo's three series.
-        val poster = focusedText()
-        check(listOf("Marigold Lane", "Harbor Lights", "The Night Shift Diner").any { poster.contains(it) }) {
-            "Down to New episodes focused '$poster', not one of its posters"
-        }
-        press("down")
-        waitFor("Because you watched The Long Light")
-        val because = focusedText()
-        // The demo's Because you watched row: Saltmarsh, The Quiet Year, A Kite for Clara, Starfall Drive-In.
-        check(listOf("Saltmarsh", "The Quiet Year", "A Kite for Clara", "Starfall Drive-In").any { because.contains(it) }) {
-            "Down from New episodes focused '$because', not one of Because you watched's posters"
-        }
-        press("down", "down", "down")
-        val after = focusedText()
-        check(after == because) { "Down from Because you watched moved focus to '$after': a row follows it" }
+        check(focusedText().contains("Lighthouse Stories")) { "Down to Collections focused '${focusedText()}'" }
+        press("center")
+        compose.waitUntilAtLeastOneExists(hasTestTag("collection.grid"), 10_000)
+        waitFor("COLLECTION")
+        waitFor("3 titles")
+        waitFor("Every lighthouse stories title on this server, in order.")
+        waitFor("Saltmarsh")
+        press("back")
+        waitFor("Collections")
     }
 
     /** No Reeltinee wordmark or mark over the picture, controls up or hidden (owner decision). */
@@ -563,15 +602,12 @@ class DemoFlowTest {
     @Test fun sportsShowsTheLiveGamesAndPlaysAGamesChannel() {
         launch()
         waitFor("Continue Watching")
-        // Games on now is below the first screen of Home: homeHasTheOwnersNineRows walks down to it.
-        waitForSportsTab()
-        press("right", "right", "center")
+        openSports()
         waitFor("Live now · 4 games on your channels")
-        waitFor("Later today")
         waitFor("Started ")
         waitFor("No score: no data source covers this league")
-        // Down from the tabs reaches the chips, Down again the first game.
-        press("down", "down")
+        // Down from Live TV's chips reaches Sports' chips, Down again the game under the chip; Left the first.
+        press("down", "down", "left")
         waitFor("Watch on your channels")
         waitFor("24 – 17")
         waitFor("Total yards")
@@ -579,12 +615,36 @@ class DemoFlowTest {
         waitFor("CH +")
     }
 
+    /**
+     * Team logos and Finals (reeltinee-ios issue 188's Android follow-ups): badges draw the server's logo,
+     * a team whose logo the server can't get (the demo's Rattlers, a 404) keeps its letters, and the Finals
+     * row under the games plays a final from its start on the channel that kept it.
+     */
+    @Test fun sportsShowsLogosAndAFinalPlaysFromTheStart() {
+        launch()
+        waitFor("Continue Watching")
+        openSports()
+        waitFor("Live now · 4 games on your channels")
+        // The badges are inside the cards' merged nodes: look in the unmerged tree.
+        compose.waitUntil(10_000) { compose.onAllNodes(hasContentDescription("Ridgeback Foxes") and hasTestTag("team-logo"), useUnmergedTree = true).fetchSemanticsNodes().isNotEmpty() }
+        compose.waitUntil(10_000) { compose.onAllNodes(hasContentDescription("Mesa Rattlers") and hasTestTag("team-letters"), useUnmergedTree = true).fetchSemanticsNodes().isNotEmpty() }
+        check(compose.onAllNodes(hasContentDescription("Mesa Rattlers") and hasTestTag("team-logo"), useUnmergedTree = true).fetchSemanticsNodes().isEmpty()) { "the Rattlers' missing logo drew" }
+        // Down: the chips, the two rows of live games, Later today, then Finals, most recent first.
+        press("down", "down", "down", "down", "down")
+        waitFor("Finals")
+        waitFor("From the start on")
+        waitFor("No replay on your channels")
+        waitFor("Watch from the start")
+        check(focusedText().contains("Final/OT")) { "Down to Finals focused '${focusedText()}'" }
+        press("center")
+        compose.waitUntilAtLeastOneExists(hasContentDescription("Forward 30 seconds"), 15_000)
+    }
+
     /** Hide scores (the switch right of the chips) hides every score at once, with a hold-to-reveal pill on each game. */
     @Test fun hideScoresHidesTheScoresAndSelectRevealsNothing() {
         launch()
         waitFor("Continue Watching")
-        waitForSportsTab()
-        press("right", "right", "center")
+        openSports()
         waitFor("Live now · 4 games on your channels")
         waitFor("24 – 17")
         // Down to the chips, then Right past Live now, My teams, the four sports and All teams… to the switch.
@@ -605,43 +665,32 @@ class DemoFlowTest {
     }
 
     /**
-     * The channel and trending rows (issue 176, owner 2026-12-10) come straight after Continue Watching, in
-     * order: Recent channels, Favorite channels (logo tiles, named for TalkBack), Trending movies and Trending
-     * shows, then Unfinished series (Ready for you would follow them; the demo has none).
+     * The channel rows (issue 176) follow Games on now: Recent channels, then Favorite channels as logo tiles
+     * named for TalkBack; the trending rows come after the featured lists.
      */
-    @Test fun homeShowsTheChannelAndTrendingRowsUnderContinueWatching() {
+    @Test fun homeShowsTheChannelRowsAfterGamesOnNow() {
         launch()
         waitFor("Continue Watching")
         waitFor("LIVE ·")
-        press("down")
-        checkTopToBottom(listOf("Continue Watching") + NEW_ROWS)
-        press("down")
+        // Games on now comes in with the sports answer, after Home's (below the first screen, so not yet composed).
+        Thread.sleep(1_500)
+        press("down", "down", "down", "down")
         waitFor("Recent channels")
         press("down")
         waitFor("Favorite channels")
+        checkTopToBottom(listOf("Games on now", "Recent channels", "Favorite channels"))
         // A favorite channel's tile: the demo's favorites are Harbor 4 News, Coastline Weather and Garden & Home.
         val tile = compose.onNode(isFocused()).fetchSemanticsNode().config
             .getOrNull(androidx.compose.ui.semantics.SemanticsProperties.ContentDescription).orEmpty().joinToString()
         check(listOf("Harbor 4 News", "Coastline Weather", "Garden & Home").any { tile.contains(it) }) { "Down to Favorite channels focused '$tile'" }
-        press("down")
-        waitFor("Trending movies")
-        press("down")
-        waitFor("Trending shows")
-        checkTopToBottom(NEW_ROWS + "Unfinished series")
-        val show = focusedText()
-        check(listOf("Harbor Lights", "Marigold Lane", "The Night Shift Diner").any { show.contains(it) }) { "Down to Trending shows focused '$show'" }
-        press("down")
-        waitFor("Unfinished series")
     }
 
-    /** Library's Films tab, then its first poster's title page (Trending now's Starfall Drive-In). */
+    /** Movies, then its first poster's title page (the Favorites shelf's Starfall Drive-In). */
     private fun openFirstFilm() {
         launch()
         waitFor("Continue Watching")
-        waitForSportsTab()
-        press("right", "right", "right", "center")
-        waitFor("Trending now")
-        press("down", "down", "center")
+        openMovies()
+        press("down", "center")
         waitFor("Mark watched")
     }
 
@@ -679,12 +728,9 @@ class DemoFlowTest {
     @Test fun aShowPageListsSeasonsLeftAndEpisodesRightAndSelectPlaysOne() {
         launch()
         waitFor("Continue Watching")
-        waitForSportsTab()
+        // Shows, the fourth tab, then Down to its Favorites shelf's first show: Harbor Lights.
         press("right", "right", "right", "center")
         waitFor("Trending now")
-        // Down to the Films | Shows chips, Right and OK to Shows, then Down to Trending now's first show.
-        press("down", "right", "center")
-        waitFor("The Night Shift Diner")
         press("down", "center")
         waitFor("Resume S1 · E2", 20_000)
         waitFor("Season 1")
@@ -706,6 +752,10 @@ class DemoFlowTest {
 
     private companion object {
         /** The channel and trending rows' headings, in their default order. */
-        val NEW_ROWS = listOf("Recent channels", "Favorite channels", "Trending movies", "Trending shows")
+        /** Home's rows below Continue Watching, as the demo's catalogue fills them (no Ready for you, no Today's pick). */
+        val HOME_ROWS = listOf(
+            "Favorites", "Games on now", "Recent channels", "Favorite channels", "New films", "New episodes", "Because you watched The Long Light",
+            "Holiday Classics", "Trending movies", "Trending shows", "Unfinished series", "Your channels", "Collections", "Top rated you haven't seen",
+        )
     }
 }

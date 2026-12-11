@@ -36,6 +36,9 @@ import androidx.compose.foundation.layout.systemBarsPadding
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.outlined.Home
 import androidx.compose.material.icons.outlined.LiveTv
+import androidx.compose.material.icons.outlined.Movie
+import androidx.compose.foundation.clickable
+import androidx.compose.ui.platform.testTag
 import androidx.compose.material.icons.outlined.VideoLibrary
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
@@ -76,7 +79,10 @@ import io.github.reeltinee.app.ui.screens.GuideCategoriesScreen
 import io.github.reeltinee.app.ui.screens.GuideCategoryEditor
 import io.github.reeltinee.app.ui.screens.LocalGuideCategories
 import io.github.reeltinee.app.ui.screens.HomeScreen
-import io.github.reeltinee.app.ui.screens.LibraryTab
+import io.github.reeltinee.app.ui.screens.CollectionScreen
+import io.github.reeltinee.app.ui.screens.FavoritesScreen
+import io.github.reeltinee.app.ui.screens.MoviesTab
+import io.github.reeltinee.app.ui.screens.ShowsTab
 import io.github.reeltinee.app.ui.screens.LiveScreen
 import io.github.reeltinee.app.ui.screens.PairScreen
 import io.github.reeltinee.app.ui.screens.PeopleSteps
@@ -87,7 +93,6 @@ import io.github.reeltinee.app.ui.screens.PlayerScreen
 import io.github.reeltinee.app.ui.screens.SearchScreen
 import io.github.reeltinee.app.ui.screens.ServerScreen
 import io.github.reeltinee.app.ui.screens.SettingsScreen
-import io.github.reeltinee.app.ui.screens.SportsScreen
 import androidx.lifecycle.repeatOnLifecycle
 import kotlinx.coroutines.launch
 
@@ -112,6 +117,10 @@ sealed interface Route {
     data class Player(val play: Play) : Route
     /** The guide categories editor, from Settings or the guide. */
     data object GuideCategories : Route
+    /** Every favorite film and show (Home's See all), on [kind]'s chip ("movie", "series"; null: films first). */
+    data class Favorites(val kind: String?) : Route
+    /** A collection's page with its hero band (Home's Collections row). */
+    data class Collection(val ref: String, val name: String) : Route
 }
 
 /** What a screen may do beyond itself. */
@@ -134,14 +143,25 @@ val LocalSportsAvailable = androidx.compose.runtime.compositionLocalOf { false }
 val LocalCovered = androidx.compose.runtime.compositionLocalOf { false }
 
 /**
- * The tabs: the same places as web and Apple, then Search and Settings. Sports is a TV tab only
- * with a server that has the sports view (1.17.0); a phone has it as a part of Live TV.
+ * The app's places, as Apple TV has them since the top bar modeled on Fjord (owner, 2026-12-11,
+ * reeltinee-ios issue 212): Home, Live TV, Movies and Shows in the bar's pill (a phone's tabs),
+ * then Search and Settings on their own at the right (a phone's header). Sports and Recordings are
+ * parts of Live TV.
  */
-enum class Section(val label: String) { Home("Home"), Live("Live TV"), Sports("Sports"), Library("Library"), Search("Search"), Settings("Settings") }
+enum class Section(val label: String) { Home("Home"), Live("Live TV"), Movies("Movies"), Shows("Shows"), Search("Search"), Settings("Settings") }
 
-/** The tabs this device shows: Sports only on a TV, and only when the server has the sports view. */
-internal fun sections(phone: Boolean, sports: Boolean): List<Section> =
-    Section.entries.filter { it != Section.Sports || (!phone && sports) }
+/** The pill's places (a phone's tabs). */
+internal val PILL: List<Section> = listOf(Section.Home, Section.Live, Section.Movies, Section.Shows)
+
+/**
+ * The place a stored section name opens, and the Live TV part it asks for: the old Library tab is
+ * Movies, the old Sports tab Live TV with Sports open; anything unknown is Home.
+ */
+internal fun sectionFor(name: String?): Pair<Section, String?> = when (name) {
+    "Library" -> Section.Movies to null
+    "Sports" -> Section.Live to "Sports"
+    else -> (Section.entries.firstOrNull { it.name == name } ?: Section.Home) to null
+}
 
 @Composable
 fun ReeltineeApp(session: Session) {
@@ -168,8 +188,12 @@ fun ReeltineeApp(session: Session) {
 private fun SignedIn(session: Session) {
     val routes = remember { mutableStateListOf<Route>() }
     val returns = remember { androidx.compose.runtime.mutableIntStateOf(0) }
-    // The open tab by name, so it stays put when the Sports tab comes or goes.
-    var section by rememberSaveable { androidx.compose.runtime.mutableStateOf(Section.Home.name) }
+    // The open place by name; an old name (Library, Sports) lands where that place moved.
+    var sectionName by rememberSaveable { androidx.compose.runtime.mutableStateOf(Section.Home.name) }
+    val (section, oldRequest) = sectionFor(sectionName)
+    // A Live TV part asked for from outside (the old Sports address), handed to Live TV once.
+    var liveRequest by remember { androidx.compose.runtime.mutableStateOf<String?>(null) }
+    LaunchedEffect(oldRequest) { if (oldRequest != null) { liveRequest = oldRequest; sectionName = section.name } }
     val activity = androidx.activity.compose.LocalActivity.current
     val nav = remember {
         Nav(
@@ -188,9 +212,7 @@ private fun SignedIn(session: Session) {
     LaunchedEffect(session.client, returns.intValue) {
         if (!sports) sports = runCatching { session.client.sports(live = true) != null }.getOrDefault(false)
     }
-    val shownSections = sections(phone, sports)
-    val tab = shownSections.indexOfFirst { it.name == section }.coerceAtLeast(0)
-    val onTab: (Int) -> Unit = { section = shownSections[it].name }
+    val open: (Section) -> Unit = { sectionName = it.name }
     val tabFocus = remember { FocusRequester() }
     // Down from any tab lands in that tab's screen, on its first control (Live TV: Guide | Recordings),
     // wherever that control sits under the bar.
@@ -210,7 +232,7 @@ private fun SignedIn(session: Session) {
             }
         }
     }
-    val badge = homeBadge(notices.unseen, homeIsOpen = shownSections[tab] == Section.Home)
+    val badge = homeBadge(notices.unseen, homeIsOpen = section == Section.Home)
 
     // Google TV's Continue watching row opens the player where the viewer stopped.
     LaunchedEffect(session.pendingPlay) {
@@ -261,10 +283,10 @@ private fun SignedIn(session: Session) {
         BackHandler(enabled = top == null) {
             when {
                 // A phone: Back goes to Home, then leaves.
-                phone && tab != 0 -> onTab(0)
+                phone && section != Section.Home -> open(Section.Home)
                 phone -> activity?.moveTaskToBack(true)
                 !tabsFocused -> runCatching { tabFocus.requestFocus() }
-                tab != 0 -> onTab(0)
+                section != Section.Home -> open(Section.Home)
                 else -> activity?.moveTaskToBack(true)
             }
         }
@@ -283,19 +305,19 @@ private fun SignedIn(session: Session) {
             androidx.compose.runtime.CompositionLocalProvider(LocalCovered provides (top != null)) {
             Column(Modifier.fillMaxSize().then(covered)) {
                 // A phone: the brand at the top, the tabs at the bottom under a thumb.
-                if (phone) PhoneHeader(session)
-                else TopBar(session, shownSections, tab, onTab = onTab, tabFocus, contentFocus, onFocusChanged = { tabsFocused = it }, badge = badge, unseen = notices.unseen)
+                if (phone) PhoneHeader(session, section, open)
+                else TopBar(session, section, open, tabFocus, contentFocus, onFocusChanged = { tabsFocused = it }, badge = badge, unseen = notices.unseen)
                 Box(Modifier.fillMaxWidth().weight(1f).focusRequester(contentFocus).focusRestorer().focusGroup()) {
-                    when (shownSections[tab]) {
+                    when (section) {
                         Section.Home -> HomeScreen()
-                        Section.Live -> LiveScreen()
-                        Section.Sports -> SportsScreen()
-                        Section.Library -> LibraryTab()
+                        Section.Live -> LiveScreen(liveRequest) { liveRequest = null }
+                        Section.Movies -> MoviesTab()
+                        Section.Shows -> ShowsTab()
                         Section.Search -> SearchScreen()
                         Section.Settings -> SettingsScreen(session)
                     }
                 }
-                if (phone) BottomBar(shownSections, tab, onTab = onTab, badge = badge, unseen = notices.unseen)
+                if (phone) BottomBar(section, open, badge = badge, unseen = notices.unseen)
             }
             }
             if (top != null) {
@@ -308,7 +330,7 @@ private fun SignedIn(session: Session) {
                 // Focus that lands on it goes on into the screen.
                 val focusManager = LocalFocusManager.current
                 // A phone's detail page keeps clear of the status and navigation bars; the player takes the whole screen.
-                val insets = if (phone && (top is Route.Detail || top is Route.GuideCategories)) Modifier.background(LocalBrand.current.background).systemBarsPadding() else Modifier
+                val insets = if (phone && (top is Route.Detail || top is Route.GuideCategories || top is Route.Favorites || top is Route.Collection)) Modifier.background(LocalBrand.current.background).systemBarsPadding() else Modifier
                 // It takes every touch too: the tabs under it are only transparent, so a tap on an empty
                 // part of the screen on top would otherwise reach a hidden card or the bottom bar.
                 Box(
@@ -321,6 +343,8 @@ private fun SignedIn(session: Session) {
                         is Route.Detail -> androidx.compose.runtime.key(top) { DetailScreen(top.ref) }
                         is Route.Player -> androidx.compose.runtime.key(top) { PlayerScreen(top.play, session) }
                         Route.GuideCategories -> GuideCategoriesScreen()
+                        is Route.Favorites -> androidx.compose.runtime.key(top) { FavoritesScreen(top.kind) }
+                        is Route.Collection -> androidx.compose.runtime.key(top) { CollectionScreen(top.ref, top.name) }
                     }
                 }
             }
@@ -330,46 +354,42 @@ private fun SignedIn(session: Session) {
 
 @Composable
 private fun TopBar(
-    session: Session, sections: List<Section>, tab: Int, onTab: (Int) -> Unit, tabFocus: FocusRequester, contentFocus: FocusRequester, onFocusChanged: (Boolean) -> Unit,
+    session: Session, section: Section, open: (Section) -> Unit, tabFocus: FocusRequester, contentFocus: FocusRequester, onFocusChanged: (Boolean) -> Unit,
     badge: String? = null, unseen: Int = 0,
 ) {
     val brand = LocalBrand.current
-    val settingsTab = remember { FocusRequester() }
-    val switchPerson = remember { FocusRequester() }
-    // The tab with the remote's focus: the pill follows it while the row has
-    // focus (on a real TV box).
-    var focusedTab by remember { mutableIntStateOf(tab) }
+    val tab = PILL.indexOf(section)
+    // The pill's tab with the remote's focus: the pill follows it while the row has focus.
+    var focusedTab by remember { mutableIntStateOf(tab.coerceAtLeast(0)) }
     Row(
-        Modifier.fillMaxWidth().padding(start = Gutter, end = Gutter, top = 20.dp, bottom = 4.dp),
+        Modifier.fillMaxWidth().padding(start = Gutter, end = Gutter, top = 20.dp, bottom = 4.dp).onFocusChanged { onFocusChanged(it.hasFocus) },
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Image(painterResource(brand.wordmark), contentDescription = "Reeltinee", modifier = Modifier.height(30.dp))
         Spacer(Modifier.width(28.dp))
         TabRow(
-            selectedTabIndex = tab,
-            modifier = Modifier.focusRequester(tabFocus).focusRestorer().onFocusChanged { onFocusChanged(it.hasFocus) },
+            selectedTabIndex = tab.coerceAtLeast(0),
+            modifier = Modifier.focusRequester(tabFocus).focusRestorer().testTag("topbar.pill"),
             indicator = { positions, focused ->
-                TabRowDefaults.PillIndicator(
-                    currentTabPosition = positions[pillTab(tab, focusedTab, focused).coerceIn(positions.indices)],
-                    doesTabRowHaveFocus = focused,
-                    activeColor = brand.focus,
-                    inactiveColor = brand.surfaceRaised,
-                )
+                // Search or Settings open: no pill under the tabs until the remote is on them.
+                if (focused || tab >= 0) {
+                    TabRowDefaults.PillIndicator(
+                        currentTabPosition = positions[pillTab(tab.coerceAtLeast(0), focusedTab, focused).coerceIn(positions.indices)],
+                        doesTabRowHaveFocus = focused,
+                        activeColor = brand.focus,
+                        inactiveColor = brand.surfaceRaised,
+                    )
+                }
             },
         ) {
-            sections.forEachIndexed { i, t ->
+            PILL.forEachIndexed { i, t ->
                 Tab(
                     selected = i == tab,
                     // Each tab, not the row: a focus search starts from the focused tab.
-                    modifier = Modifier.focusProperties {
-                        down = contentFocus
-                        // Right from the gear: Switch person, next to it.
-                        if (t == Section.Settings) right = switchPerson
-                    }.then(if (t == Section.Settings) Modifier.focusRequester(settingsTab) else Modifier)
-                        .onFocusChanged { if (it.isFocused) focusedTab = i },
+                    modifier = Modifier.focusProperties { down = contentFocus }.onFocusChanged { if (it.isFocused) focusedTab = i },
                     // A tab opens on OK, not on focus, so passing along the bar reloads nothing.
                     onFocus = {},
-                    onClick = { onTab(i) },
+                    onClick = { open(t) },
                     colors = TabDefaults.pillIndicatorTabColors(
                         contentColor = brand.textMuted,
                         selectedContentColor = brand.text,
@@ -377,38 +397,33 @@ private fun TopBar(
                         focusedSelectedContentColor = brand.background,
                     ),
                 ) {
-                    when (t) {
-                        Section.Search -> Icon(Icons.Outlined.Search, "Search", Modifier.padding(horizontal = 12.dp, vertical = 6.dp).size(20.dp))
-                        Section.Settings -> Icon(Icons.Outlined.Settings, "Settings", Modifier.padding(horizontal = 12.dp, vertical = 6.dp).size(20.dp))
-                        Section.Home -> if (badge != null) {
-                            Row(
-                                Modifier.padding(horizontal = 16.dp, vertical = 6.dp).clearAndSetSemantics { contentDescription = homeTabDescription(unseen) },
-                                verticalAlignment = Alignment.CenterVertically,
-                            ) {
-                                Text(t.label, style = MaterialTheme.typography.labelLarge)
-                                Spacer(Modifier.width(6.dp))
-                                CountBadge(badge)
-                            }
-                        } else {
-                            Text(t.label, style = MaterialTheme.typography.labelLarge, modifier = Modifier.padding(horizontal = 16.dp, vertical = 6.dp))
+                    // Words only: the four fit with room for Search, who's watching and Settings.
+                    if (t == Section.Home && badge != null) {
+                        Row(
+                            Modifier.padding(horizontal = 16.dp, vertical = 6.dp).clearAndSetSemantics { contentDescription = homeTabDescription(unseen) },
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Text(t.label, style = MaterialTheme.typography.labelLarge)
+                            Spacer(Modifier.width(6.dp))
+                            CountBadge(badge)
                         }
-                        else -> Text(t.label, style = MaterialTheme.typography.labelLarge, modifier = Modifier.padding(horizontal = 16.dp, vertical = 6.dp))
+                    } else {
+                        Text(t.label, style = MaterialTheme.typography.labelLarge, modifier = Modifier.padding(horizontal = 16.dp, vertical = 6.dp))
                     }
                 }
             }
         }
-        Spacer(Modifier.width(16.dp))
-        SwitchPersonButton(
-            session,
-            Modifier.focusRequester(switchPerson).focusProperties {
-                down = contentFocus
-                left = settingsTab
-            },
-        )
+        Spacer(Modifier.weight(1f))
+        // On their own at the right: Search, who's watching, Settings. They open on OK, not on focus.
+        BarButton("Search", section == Section.Search, Modifier.focusProperties { down = contentFocus }) { open(Section.Search) }
+        Spacer(Modifier.width(12.dp))
+        SwitchPersonButton(session, Modifier.focusProperties { down = contentFocus }.testTag("topbar.person"))
+        Spacer(Modifier.width(12.dp))
+        BarButton("Settings", section == Section.Settings, Modifier.focusProperties { down = contentFocus }) { open(Section.Settings) }
     }
     // The tabs are laid out a frame or so after the bar (TabRow composes them as it measures),
-    // and until then Switch person is the bar's only focusable, so the window's first focus lands
-    // there. Ask again each frame until the tabs take it.
+    // and until then the buttons at the right are the bar's only focusables, so the window's first
+    // focus lands there. Ask again each frame until the tabs take it.
     LaunchedEffect(Unit) {
         repeat(10) {
             if (runCatching { tabFocus.requestFocus() }.getOrDefault(false)) return@LaunchedEffect
@@ -417,37 +432,67 @@ private fun TopBar(
     }
 }
 
-/** A phone's slim header: the wordmark, below the status bar, and the person watching. */
+/** Search or Settings at the right of the TV's bar: a round icon button, filled while its place is open. */
 @Composable
-private fun PhoneHeader(session: Session) {
-    Row(Modifier.fillMaxWidth().statusBarsPadding().padding(start = Gutter, end = Gutter, top = 8.dp, bottom = 4.dp), verticalAlignment = Alignment.CenterVertically) {
-        Image(painterResource(LocalBrand.current.wordmark), contentDescription = "Reeltinee", modifier = Modifier.height(26.dp))
-        Spacer(Modifier.weight(1f))
-        PhonePersonButton(session)
+private fun BarButton(label: String, open: Boolean, modifier: Modifier = Modifier, onClick: () -> Unit) {
+    val brand = LocalBrand.current
+    var focused by remember { androidx.compose.runtime.mutableStateOf(false) }
+    Box(
+        modifier.size(44.dp).clip(RoundedCornerShape(50)).background(if (focused) brand.focus else if (open) brand.surfaceRaised else Color.Transparent)
+            .onFocusChanged { focused = it.isFocused }
+            .clickable(remember { androidx.compose.foundation.interaction.MutableInteractionSource() }, indication = null, role = Role.Button, onClick = onClick)
+            .semantics { contentDescription = label; selected = open }.testTag("topbar.$label"),
+        contentAlignment = Alignment.Center,
+    ) {
+        Icon(
+            if (label == "Search") Icons.Outlined.Search else Icons.Outlined.Settings, contentDescription = null,
+            tint = if (focused) brand.background else if (open) brand.text else brand.textMuted, modifier = Modifier.size(22.dp),
+        )
     }
 }
 
-/** A phone's tabs: the same five places as the TV's top bar, along the bottom. */
+/** A phone's header: the wordmark below the status bar, then search, the person watching and Settings. */
 @Composable
-private fun BottomBar(sections: List<Section>, tab: Int, onTab: (Int) -> Unit, badge: String? = null, unseen: Int = 0) {
+private fun PhoneHeader(session: Session, section: Section, open: (Section) -> Unit) {
+    val brand = LocalBrand.current
+    Row(Modifier.fillMaxWidth().statusBarsPadding().padding(start = Gutter, end = Gutter, top = 8.dp, bottom = 4.dp), verticalAlignment = Alignment.CenterVertically) {
+        Image(painterResource(brand.wordmark), contentDescription = "Reeltinee", modifier = Modifier.height(26.dp))
+        Spacer(Modifier.weight(1f))
+        for (s in listOf(Section.Search, Section.Settings)) {
+            if (s == Section.Settings) { PhonePersonButton(session); Spacer(Modifier.width(12.dp)) }
+            val on = section == s
+            Box(
+                Modifier.size(40.dp).clip(RoundedCornerShape(50)).background(if (on) brand.surfaceRaised else Color.Transparent).tap { open(s) }
+                    .semantics { contentDescription = s.label; role = Role.Button; selected = on },
+                contentAlignment = Alignment.Center,
+            ) {
+                Icon(if (s == Section.Search) Icons.Outlined.Search else Icons.Outlined.Settings, contentDescription = null, tint = if (on) brand.text else brand.textMuted, modifier = Modifier.size(22.dp))
+            }
+            if (s == Section.Search) Spacer(Modifier.width(12.dp))
+        }
+    }
+}
+
+/** A phone's tabs: the pill's four places, along the bottom under a thumb. */
+@Composable
+private fun BottomBar(section: Section, open: (Section) -> Unit, badge: String? = null, unseen: Int = 0) {
     val brand = LocalBrand.current
     Row(
         Modifier.fillMaxWidth().background(brand.surface).navigationBarsPadding().height(64.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        sections.forEachIndexed { i, s ->
-            val on = i == tab
+        PILL.forEach { s ->
+            val on = s == section
             val icon = when (s) {
                 Section.Home -> Icons.Outlined.Home
-                Section.Live, Section.Sports -> Icons.Outlined.LiveTv
-                Section.Library -> Icons.Outlined.VideoLibrary
-                Section.Search -> Icons.Outlined.Search
-                Section.Settings -> Icons.Outlined.Settings
+                Section.Live -> Icons.Outlined.LiveTv
+                Section.Movies -> Icons.Outlined.Movie
+                else -> Icons.Outlined.VideoLibrary
             }
             // The Home tab with a badge reads "Home, 2 new for you" instead of its label and count.
             val badged = s == Section.Home && badge != null
             Column(
-                Modifier.weight(1f).fillMaxHeight().tap { onTab(i) }
+                Modifier.weight(1f).fillMaxHeight().tap { open(s) }
                     .semantics(mergeDescendants = true) {
                         role = Role.Tab; selected = on
                         if (badged) contentDescription = homeTabDescription(unseen)

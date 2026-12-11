@@ -349,6 +349,33 @@ data class LibraryLanding(
      * Discover source, then by genre; absent when the viewer sees nothing streamed.
      */
     val streamNow: List<HomeRow>? = null,
+    /** The library's collections (box sets, franchises; Jellyfin and Emby), absent from a server without them. */
+    val collections: List<LibraryCollection>? = null,
+)
+
+/** A collection as the landing lists it: its own poster, else its first titles' posters. */
+@Serializable
+data class LibraryCollection(
+    val ref: String,
+    val name: String,
+    val count: Int? = null,
+    val image: String? = null,
+    val images: List<String>? = null,
+) {
+    /** The picture its card draws: its own poster, else its first title's. */
+    val poster: String? get() = image?.takeIf { it.isNotBlank() } ?: images?.firstOrNull { it.isNotBlank() }
+}
+
+/** GET /api/v1/collections/{ref}: the collection's titles, with the hero band's art and story (server 1.18.0). */
+@Serializable
+data class CollectionDetail(
+    val ref: String,
+    val name: String,
+    val count: Int? = null,
+    val image: String? = null,
+    val backdrop: String? = null,
+    val overview: String? = null,
+    val items: List<LibraryItem> = emptyList(),
 )
 
 @Serializable

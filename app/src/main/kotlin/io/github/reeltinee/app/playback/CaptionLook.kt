@@ -1,5 +1,9 @@
 package io.github.reeltinee.app.playback
 
+import androidx.annotation.OptIn
+import androidx.media3.common.C
+import androidx.media3.common.util.UnstableApi
+
 /**
  * The device's caption preferences (Settings → Accessibility → Caption preferences), copied out of
  * `CaptioningManager` so the mapping below runs without Android. Colors are ARGB; null is a color
@@ -107,5 +111,47 @@ data class CaptionLook(
             )
             else -> emptyList()
         }
+    }
+}
+
+/**
+ * Subtitle brightness over HDR video (Settings → Subtitle brightness in HDR): white text at full brightness on an
+ * HDR picture glares, so while HDR video plays on an HDR screen the text is dimmed to the chosen
+ * share. The background and window stay as they are. On a screen without HDR the server
+ * tone-maps the picture to SDR, so nothing changes there.
+ */
+object HdrSubtitles {
+    /** The choices, in percent. */
+    val CHOICES = listOf(100, 85, 70, 55)
+    const val DEFAULT = 70
+
+    /** A stored choice, or [DEFAULT] when it is missing or not one of [CHOICES]. */
+    fun choice(stored: Int?): Int = stored?.takeIf { it in CHOICES } ?: DEFAULT
+
+    /** Whether a video format's color transfer (Media3's `C.COLOR_TRANSFER_*`) is HDR: PQ or HLG. */
+    @OptIn(UnstableApi::class)
+    fun isHdr(colorTransfer: Int?): Boolean =
+        colorTransfer == C.COLOR_TRANSFER_ST2084 || colorTransfer == C.COLOR_TRANSFER_HLG
+
+    /** How bright subtitles draw, 0..1: [percent] while HDR video plays on an HDR screen, else full. */
+    fun brightness(percent: Int, colorTransfer: Int?, screenHdr: Boolean): Float =
+        if (screenHdr && isHdr(colorTransfer)) choice(percent) / 100f else 1f
+
+    /** [color] (ARGB) with its red, green and blue scaled by [fraction]; alpha kept. */
+    fun dim(color: Int, fraction: Float): Int {
+        val f = fraction.takeIf { it.isFinite() }?.coerceIn(0f, 1f) ?: 1f
+        if (f == 1f) return color
+        fun ch(shift: Int) = Math.round(((color ushr shift) and 0xFF) * f) shl shift
+        return (color and 0xFF000000.toInt()) or ch(16) or ch(8) or ch(0)
+    }
+
+    /**
+     * [look] at [fraction] brightness: the text and the outline or shadow layers drawn with it
+     * (raised and depressed edges have a white highlight that would glare as well). The line
+     * background and box stay as they are.
+     */
+    fun apply(look: CaptionLook, fraction: Float): CaptionLook {
+        if (fraction >= 1f || !fraction.isFinite()) return look
+        return look.copy(text = dim(look.text, fraction), layers = look.layers.map { it.copy(color = dim(it.color, fraction)) })
     }
 }

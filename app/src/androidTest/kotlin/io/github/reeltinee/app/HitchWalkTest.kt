@@ -121,17 +121,45 @@ class HitchWalkTest {
         m.stop("Live TV channels, hold down")
     }
 
+    @Test fun walkAcrossTheGuide() {
+        launch()
+        waitFor("Continue Watching")
+        press(KeyEvent.KEYCODE_DPAD_RIGHT)
+        press(KeyEvent.KEYCODE_DPAD_CENTER)
+        waitFor("CATEGORIES")
+        Thread.sleep(1_500)
+        // The Guide chip next to Channels, then Down past the category chips and the bar to row 0.
+        press(KeyEvent.KEYCODE_DPAD_DOWN)
+        press(KeyEvent.KEYCODE_DPAD_RIGHT)
+        press(KeyEvent.KEYCODE_DPAD_CENTER)
+        // The guide's category chips; "min left" shows only once a program has focus.
+        waitFor("All channels")
+        Thread.sleep(2_000)
+        press(KeyEvent.KEYCODE_DPAD_DOWN, 3)
+        waitFor("min left")
+        val m = meter!!
+        Thread.sleep(800)
+        m.start()
+        press(KeyEvent.KEYCODE_DPAD_DOWN, 20, gapMs = 250)
+        m.stop("Guide, 20 presses down")
+        m.start()
+        hold(KeyEvent.KEYCODE_DPAD_DOWN, 3_000)
+        m.stop("Guide, hold down")
+        m.start()
+        press(KeyEvent.KEYCODE_DPAD_RIGHT, 12, gapMs = 250)
+        m.stop("Guide, 12 presses right")
+    }
+
     @Test fun walkAlongLibraryRows() {
         launch()
         waitFor("Continue Watching")
-        // The Library tab: right along the bar from Home past Live TV and Sports, then OK.
-        compose.waitUntilAtLeastOneExists(hasText("Sports"), 20_000)
-        press(KeyEvent.KEYCODE_DPAD_RIGHT, 3)
+        // Movies: right along the bar from Home past Live TV, then OK.
+        press(KeyEvent.KEYCODE_DPAD_RIGHT, 2)
         press(KeyEvent.KEYCODE_DPAD_CENTER)
         waitFor("Trending now")
         Thread.sleep(1_500)
-        // Down past the Films | Shows chips to the first row.
-        press(KeyEvent.KEYCODE_DPAD_DOWN, 2)
+        // Down to the first row (its Favorites).
+        press(KeyEvent.KEYCODE_DPAD_DOWN)
         for (row in 1..4) {
             walkRow("Library row $row")
             press(KeyEvent.KEYCODE_DPAD_DOWN)
