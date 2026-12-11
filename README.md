@@ -10,7 +10,7 @@ phone, for touch).
 
 *Every day's a matinee.*
 
-> **Early build (0.14.0).** It has been tested on the Google TV and phone
+> **Early build (0.15.0).** It has been tested on the Google TV and phone
 > emulators and against a real Reeltinee server, but not yet on real TV hardware: a box's own
 > decoders, HDR, Dolby Vision, surround sound and performance are untested.
 > There is no store listing yet: install the signed APK from
@@ -200,10 +200,14 @@ review each other's changes, and nothing merges until the tests pass in CI
 
 The app talks to the server you type in, and fetches artwork from wherever that
 server's answers point (an image host the server uses); it sends your sign-in to
-your server only. It keeps the server's address, your theme, and a sign-in token
-sealed with a key in the Android Keystore, and has no analytics or tracking of
-any kind. Signing out, or choosing another server, also clears what this TV
-put in Google TV's Continue watching row.
+your server only. It keeps the server's address, your theme, the names of the
+people on this TV, and each person's sign-in token sealed with a key in the
+Android Keystore. None of it goes into a backup or moves to a new device: a
+new device is signed in again. It writes no sign-in to the device log, and has
+no analytics or tracking of any kind. A server address you type as `http://`
+(a server on your home network) is used as typed, unencrypted; use `https://`
+for a server reached over the internet. Signing out, or choosing another
+server, also clears what this TV put in Google TV's Continue watching row.
 
 ## License
 

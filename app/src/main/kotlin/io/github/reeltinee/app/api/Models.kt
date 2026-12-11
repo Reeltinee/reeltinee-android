@@ -130,7 +130,14 @@ data class GuideRow(val channel: Channel, val programmes: List<Programme>, val r
  * comes from, to tell two categories of the same name apart.
  */
 @Serializable
-data class Category(val id: String, val name: String, val hidden: Boolean? = null, val source: CategorySource? = null)
+data class Category(
+    val id: String,
+    val name: String,
+    val hidden: Boolean? = null,
+    val source: CategorySource? = null,
+    /** How many channels it holds, from a server that counts them. */
+    val items: Int? = null,
+)
 
 @Serializable
 data class CategorySource(val name: String? = null)
@@ -212,6 +219,15 @@ data class ItemDetail(
     val overview: String? = null,
     val directors: List<String>? = null,
     val cast: List<String>? = null,
+    /**
+     * The cast and directors with their roles and photos (server PR 466); [cast] and [directors]
+     * name them for an older server. [shownPeople] reads both.
+     */
+    val people: List<CastPerson>? = null,
+    /** The title's logo art (transparent), shown as the title page's title; absent when the source has none. */
+    val logo: String? = null,
+    /** An episode's season number, where the source says. */
+    val season: Double? = null,
     val runtimeSeconds: Long? = null,
     /** As [LibraryItem.streams]: the detail says it may take a few seconds to start. */
     val streams: Boolean? = null,
@@ -225,6 +241,30 @@ data class ItemDetail(
     /** Server 1.11.0: the title's source can search subtitle providers. */
     val subtitleSearch: Boolean = false,
 )
+
+/**
+ * The people a title page shows: the directors, then the cast, with photos when the server
+ * sends [ItemDetail.people], else by name alone (an older server).
+ */
+val ItemDetail.shownPeople: List<CastPerson>
+    get() {
+        val list = people?.takeIf { it.isNotEmpty() }
+            ?: (directors.orEmpty().map { CastPerson(it, kind = "director") } + cast.orEmpty().map { CastPerson(it, kind = "actor") })
+        val named = list.filter { it.name.isNotBlank() }
+        return named.filter { it.isDirector } + named.filter { !it.isDirector }
+    }
+
+/** Someone in a title: an actor and the role they play, or a director, and their photo (a server path) when the source has one. */
+@Serializable
+data class CastPerson(val name: String, val role: String? = null, val kind: String? = null, val image: String? = null) {
+    val isDirector: Boolean get() = kind == "director"
+
+    /** Under the name: "Director", or the role played (empty when unknown). */
+    val caption: String get() = if (isDirector) "Director" else role.orEmpty()
+
+    /** Up to two initials, for a round placeholder without a photo. */
+    val initials: String get() = name.split(' ').filter { it.isNotBlank() }.take(2).map { it.first().uppercaseChar() }.joinToString("")
+}
 
 @Serializable
 data class ItemPage(val items: List<LibraryItem>, val next: String? = null, val incomplete: Boolean? = null)

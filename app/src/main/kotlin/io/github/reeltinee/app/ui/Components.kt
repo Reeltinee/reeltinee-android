@@ -50,6 +50,7 @@ import coil3.compose.AsyncImage
 import coil3.network.okhttp.OkHttpNetworkFetcherFactory
 import coil3.request.ImageRequest
 import coil3.request.crossfade
+import coil3.size.Precision
 import io.github.reeltinee.app.api.scheduledBy
 import io.github.reeltinee.app.api.LibraryItem
 import io.github.reeltinee.app.api.ReeltineeClient
@@ -85,13 +86,19 @@ fun RemoteImage(
     contentScale: ContentScale = ContentScale.Crop,
     /** Show it only once it has loaded and measured landscape: a poster stays hidden. */
     landscapeOnly: Boolean = false,
+    /**
+     * The size to decode it at, in pixels (ArtSize): the size it's drawn at, so a card never
+     * holds a backdrop-sized bitmap, and the same request as [prefetchArt]'s, so a prefetched
+     * picture comes from the memory cache as the card scrolls in.
+     */
+    size: ArtSize? = null,
 ) {
     if (path.isNullOrEmpty()) return
     val s = LocalServices.current
     val context = LocalContext.current
     var shown by remember(path, landscapeOnly) { mutableStateOf(!landscapeOnly) }
     AsyncImage(
-        model = remember(path) { ImageRequest.Builder(context).data(s.client.url(path)).build() },
+        model = remember(path, size) { artRequest(context, s, path, size) },
         imageLoader = s.images,
         contentDescription = null,
         contentScale = contentScale,
@@ -100,13 +107,51 @@ fun RemoteImage(
     )
 }
 
-/** The focus treatment every card shares: Google TV's lift, a cream outline and a soft glow. */
+/** Decode sizes in pixels for the art each card draws (cards are a fixed width on a 1080p TV, 2 px a dp). */
+enum class ArtSize(val width: Int, val height: Int) {
+    Poster(300, 450),
+    Wide(480, 270),
+    Logo(160, 100),
+    /** A Favorite channels logo tile's inside (a 160 dp tile less its padding). */
+    Tile(270, 150),
+    /** A round cast photo on a title page. */
+    Face(180, 180),
+    /** A title page's logo art, drawn as its title. */
+    TitleLogo(840, 240),
+    Backdrop(1280, 720),
+}
+
+private fun artRequest(context: android.content.Context, s: Services, path: String, size: ArtSize?): ImageRequest =
+    ImageRequest.Builder(context).data(s.client.url(path)).apply {
+        if (size != null) size(size.width, size.height).precision(Precision.INEXACT)
+    }.build()
+
+/**
+ * Starts loading [paths] at [size] into the image cache before their cards scroll into view,
+ * so nothing loads while a held D-pad runs along a row. Coil drops a request already in flight
+ * or cached for the same picture and size.
+ */
+fun prefetchArt(context: android.content.Context, s: Services, paths: List<String?>, size: ArtSize) {
+    for (p in paths) if (!p.isNullOrEmpty()) s.images.enqueue(artRequest(context, s, p, size))
+}
+
+/**
+ * The focus treatment every card shares (Fjord parity, section C): a thin cream outline only.
+ * Focus never changes a card's size, so a row never lays out again as it moves,
+ * and there is no glow, whose blur redrew the card and its neighbors on every move. No lift
+ * either: a layer's translation moves the card's focus bounds, and Down then picked the
+ * unlifted card beside it instead of the row below.
+ */
 @Composable
 fun cardBorder(shape: RoundedCornerShape) =
-    CardDefaults.border(focusedBorder = Border(BorderStroke(3.dp, LocalBrand.current.focus), shape = shape))
+    CardDefaults.border(focusedBorder = Border(BorderStroke(2.dp, LocalBrand.current.focus), shape = shape))
 
 @Composable
-fun cardGlow() = CardDefaults.glow(focusedGlow = Glow(LocalBrand.current.focus.copy(alpha = 0.35f), 12.dp))
+fun cardGlow() = CardDefaults.glow(focusedGlow = Glow(Color.Transparent, 0.dp))
+
+/** No scale on focus: see [cardBorder]. */
+@Composable
+fun cardScale() = CardDefaults.scale(focusedScale = 1f)
 
 val PosterShape = RoundedCornerShape(12.dp)
 val WideShape = RoundedCornerShape(12.dp)
@@ -118,13 +163,17 @@ fun PosterCard(
     onLongClick: (() -> Unit)? = null,
 ) {
     val brand = LocalBrand.current
+    var focused by remember { mutableStateOf(false) }
     Card(
         onClick = onClick,
         onLongClick = onLongClick,
-        modifier = modifier.width(width).aspectRatio(2f / 3f).tap(onClick).onFocusChanged { if (it.isFocused) onFocus() },
+        modifier = modifier.width(width).aspectRatio(2f / 3f).tap(onClick).onFocusChanged {
+            focused = it.isFocused
+            if (it.isFocused) onFocus()
+        },
         shape = CardDefaults.shape(PosterShape),
         colors = CardDefaults.colors(containerColor = brand.surface),
-        scale = CardDefaults.scale(focusedScale = 1.1f),
+        scale = cardScale(),
         border = cardBorder(PosterShape),
         glow = cardGlow(),
     ) {
@@ -133,7 +182,7 @@ fun PosterCard(
                 item.title, style = MaterialTheme.typography.titleSmall, color = brand.textMuted,
                 modifier = Modifier.align(Alignment.Center).padding(12.dp), maxLines = 3,
             )
-            RemoteImage(item.image, Modifier.fillMaxSize())
+            RemoteImage(item.image, Modifier.fillMaxSize(), size = ArtSize.Poster)
             if (item.streams == true) LiveBadge("STREAM", Modifier.align(Alignment.TopStart).padding(6.dp), live = false)
             scheduledBy(item.owner, item.mine)?.let {
                 Text(
@@ -167,6 +216,11 @@ fun WideCard(
     /** [image] may be a poster: show it only if it measures landscape. */
     imageLandscapeOnly: Boolean = false,
     attribution: String? = null,
+    /**
+     * The title and lines under the card. A row of cards leaves them out and shows the focused
+     * card's once, under the row (RowCaption): text on every card is drawn again as focus moves.
+     */
+    captions: Boolean = true,
 ) {
     val brand = LocalBrand.current
     // A long title or line scrolls on the focused card instead of being cut off
@@ -181,26 +235,46 @@ fun WideCard(
             },
             shape = CardDefaults.shape(WideShape),
             colors = CardDefaults.colors(containerColor = brand.surface),
-            scale = CardDefaults.scale(focusedScale = 1.1f),
+            scale = cardScale(),
             border = cardBorder(WideShape),
             glow = cardGlow(),
         ) {
             Box(Modifier.fillMaxSize()) {
-                RemoteImage(image, Modifier.fillMaxSize(), landscapeOnly = imageLandscapeOnly)
+                RemoteImage(image, Modifier.fillMaxSize(), landscapeOnly = imageLandscapeOnly, size = ArtSize.Wide)
                 if (logo != null) {
                     Box(
                         Modifier.align(Alignment.BottomStart).padding(8.dp).size(56.dp, 36.dp)
                             .clip(RoundedCornerShape(6.dp)).background(brand.background.copy(alpha = 0.85f)),
-                    ) { RemoteImage(logo, Modifier.fillMaxSize().padding(4.dp), ContentScale.Fit) }
+                    ) { RemoteImage(logo, Modifier.fillMaxSize().padding(4.dp), ContentScale.Fit, size = ArtSize.Logo) }
                 }
                 if (badge != null) LiveBadge(badge, Modifier.align(Alignment.TopStart).padding(8.dp), live = badgeLive)
                 progress?.let { ProgressLine(it, Modifier.align(Alignment.BottomCenter), progressColor) }
             }
         }
+        if (!captions) return@Column
         Spacer(Modifier.height(10.dp))
         CardLine(title, focused, MaterialTheme.typography.titleSmall, brand.text)
         if (subtitle != null) CardLine(subtitle, focused, MaterialTheme.typography.bodySmall, brand.textMuted)
         if (attribution != null) CardLine(attribution, focused, MaterialTheme.typography.bodySmall, brand.textMuted)
+    }
+}
+
+/** What a row says once about its focused card: a title and a line. */
+@androidx.compose.runtime.Immutable
+data class Caption(val title: String, val line: String? = null)
+
+/**
+ * The focused card's title and line, once under its row (Fjord parity, section C). It keeps
+ * its height whatever it says, so the rows under it never move; it reads [caption] itself, so
+ * a focus move redraws only this line.
+ */
+@Composable
+fun RowCaption(caption: () -> Caption?, modifier: Modifier = Modifier) {
+    val brand = LocalBrand.current
+    Column(modifier.fillMaxWidth().height(44.dp).padding(start = Gutter, end = Gutter)) {
+        val c = caption() ?: return@Column
+        Text(c.title, style = MaterialTheme.typography.titleSmall, color = brand.text, maxLines = 1, overflow = TextOverflow.Ellipsis)
+        c.line?.let { Text(it, style = MaterialTheme.typography.bodySmall, color = brand.textMuted, maxLines = 1, overflow = TextOverflow.Ellipsis) }
     }
 }
 
@@ -233,19 +307,40 @@ fun ProgressLine(fraction: Float, modifier: Modifier = Modifier, color: Color? =
     }
 }
 
-/** A titled row of cards, Google TV's shelf. */
+/**
+ * A titled row of cards, Google TV's shelf. [caption], when given, is the focused card's line
+ * under the row (RowCaption); [art] and [artSize], the row's pictures to load ahead of the cards.
+ */
 @Composable
-fun Shelf(title: String, modifier: Modifier = Modifier, content: androidx.compose.foundation.lazy.LazyListScope.() -> Unit) {
+fun Shelf(
+    title: String,
+    modifier: Modifier = Modifier,
+    caption: (() -> Caption?)? = null,
+    art: List<String?> = emptyList(),
+    artSize: ArtSize = ArtSize.Poster,
+    /** How many the row holds, beside its title ("Trending now 12"). */
+    count: Int? = null,
+    content: androidx.compose.foundation.lazy.LazyListScope.() -> Unit,
+) {
+    if (art.isNotEmpty()) {
+        val s = LocalServices.current
+        val context = LocalContext.current
+        androidx.compose.runtime.LaunchedEffect(art, artSize) { prefetchArt(context, s, art, artSize) }
+    }
     Column(modifier) {
-        Text(
-            title, style = MaterialTheme.typography.titleMedium, color = LocalBrand.current.text,
-            modifier = Modifier.padding(start = Gutter, bottom = 12.dp),
-        )
+        Row(Modifier.padding(start = Gutter, bottom = 12.dp), verticalAlignment = Alignment.Bottom) {
+            Text(title, style = MaterialTheme.typography.titleMedium, color = LocalBrand.current.text)
+            if (count != null) {
+                Spacer(Modifier.width(10.dp))
+                Text(count.toString(), style = MaterialTheme.typography.titleSmall, color = LocalBrand.current.textMuted)
+            }
+        }
         LazyRow(
             contentPadding = PaddingValues(horizontal = Gutter, vertical = 12.dp),
             horizontalArrangement = Arrangement.spacedBy(20.dp),
             content = content,
         )
+        if (caption != null) RowCaption(caption)
     }
 }
 
@@ -255,7 +350,7 @@ fun Backdrop(image: String?, modifier: Modifier = Modifier, heightFraction: Floa
     val bg = LocalBrand.current.background
     Box(modifier.fillMaxSize()) {
         Box(Modifier.align(Alignment.TopEnd).fillMaxWidth(0.78f).fillMaxHeight(heightFraction)) {
-            RemoteImage(image, Modifier.fillMaxSize())
+            RemoteImage(image, Modifier.fillMaxSize(), size = ArtSize.Backdrop)
             Box(Modifier.fillMaxSize().background(Brush.horizontalGradient(0f to bg, 0.45f to bg.copy(alpha = 0.55f), 1f to Color.Transparent)))
             Box(Modifier.fillMaxSize().background(Brush.verticalGradient(0.5f to Color.Transparent, 1f to bg)))
         }

@@ -372,7 +372,7 @@ private fun TvGameCard(g: SportsGame, v: SportsView, st: SportsState, modifier: 
         onLongClick = { st.reveal(g) },
         modifier = modifier.onFocusChanged { if (it.isFocused) onFocus() },
         shape = ClickableSurfaceDefaults.shape(shape),
-        scale = ClickableSurfaceDefaults.scale(focusedScale = 1.03f),
+        scale = ClickableSurfaceDefaults.scale(focusedScale = 1f),
         border = ClickableSurfaceDefaults.border(focusedBorder = Border(BorderStroke(3.dp, brand.focus), shape = shape)),
         colors = ClickableSurfaceDefaults.colors(
             containerColor = brand.surface, contentColor = brand.text,
@@ -505,7 +505,7 @@ private fun LaterCard(g: SportsGame, time: String, modifier: Modifier, onFocus: 
         onClick = onClick,
         modifier = modifier.tap(onClick).onFocusChanged { if (it.isFocused) onFocus() },
         shape = ClickableSurfaceDefaults.shape(shape),
-        scale = ClickableSurfaceDefaults.scale(focusedScale = 1.03f),
+        scale = ClickableSurfaceDefaults.scale(focusedScale = 1f),
         border = ClickableSurfaceDefaults.border(focusedBorder = Border(BorderStroke(3.dp, brand.focus), shape = shape)),
         colors = ClickableSurfaceDefaults.colors(
             containerColor = brand.surface, contentColor = brand.text,
@@ -864,7 +864,7 @@ internal fun HomeGameCard(g: SportsGame, v: SportsView?, shown: Boolean, modifie
         onLongClick = onReveal,
         modifier = modifier.width(300.dp).press(onTap = onClick, onLongPress = onReveal).onFocusChanged { if (it.isFocused) onFocus() },
         shape = ClickableSurfaceDefaults.shape(shape),
-        scale = ClickableSurfaceDefaults.scale(focusedScale = 1.06f),
+        scale = ClickableSurfaceDefaults.scale(focusedScale = 1f),
         border = ClickableSurfaceDefaults.border(focusedBorder = Border(BorderStroke(3.dp, brand.focus), shape = shape)),
         colors = ClickableSurfaceDefaults.colors(
             containerColor = brand.surface, contentColor = brand.text,

@@ -26,6 +26,12 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.Close
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.withFrameNanos
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.snapshotFlow
+import androidx.compose.ui.focus.onFocusChanged
+import io.github.reeltinee.app.ui.ArtSize
+import io.github.reeltinee.app.ui.Caption
+import kotlinx.coroutines.flow.collectLatest
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
@@ -38,6 +44,10 @@ import io.github.reeltinee.app.ui.ChoiceDialog
 import io.github.reeltinee.app.ui.LocalPhone
 import io.github.reeltinee.app.ui.LocalReadyNotices
 import io.github.reeltinee.app.ui.tap
+import io.github.reeltinee.app.ui.WideShape
+import io.github.reeltinee.app.ui.cardBorder
+import io.github.reeltinee.app.ui.cardGlow
+import io.github.reeltinee.app.ui.cardScale
 import kotlinx.coroutines.launch
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListScope
@@ -118,7 +128,8 @@ private data class Lead(
 
 /**
  * Home: Continue Watching, whose focused card fills the top of the screen with its art and
- * story, then Ready for you (what the person waited for, when there is any), Unfinished series (then Start a series), Your channels, Favorites, Top rated you
+ * story, then (on a server that lists them) Recent channels, Favorite channels as logo tiles,
+ * Trending movies and Trending shows (owner, 2026-12-10), then Ready for you (what the person waited for, when there is any), Unfinished series (then Start a series), Your channels, Favorites, Top rated you
  * haven't seen, New films and New episodes (owner, 2026-12-01). Up and Down move
  * between rows; Left and Right stay in a row.
  */
@@ -186,15 +197,22 @@ fun HomeScreen() {
     // What's on the channels Home shows, asked again just after a program ends.
     LaunchedEffect(client, home, shown) {
         val h = home ?: return@LaunchedEffect
-        // Only what a shown row needs: Continue Watching's live cards, Your channels.
+        // Only what a shown row needs: Continue Watching's live cards, the channel rows; each channel
+        // once, though several rows may show it.
         val refs = ((if (HomeRowOrder.CONTINUE_WATCHING in shown) HomeModel.liveRefs(h) else emptyList()) +
-            (if (HomeRowOrder.YOUR_CHANNELS in shown) HomeModel.yourChannelRefs(h) else emptyList())).distinct()
+            (if (HomeRowOrder.RECENT_CHANNELS in shown) HomeModel.recentChannelRefs(h) else emptyList()) +
+            (if (HomeRowOrder.FAVORITE_CHANNELS in shown) HomeModel.favoriteChannelRefs(h) else emptyList()) +
+            (if (HomeRowOrder.YOUR_CHANNELS in shown) HomeModel.yourChannelRefs(h, HomeModel.channelsTaken(h, shown)) else emptyList())).distinct()
         if (refs.isEmpty()) return@LaunchedEffect
+        // Six asks at a time, so a long channel list doesn't flood the server.
+        val gate = Semaphore(6)
         while (true) {
             val got = coroutineScope {
                 refs.map { r ->
                     async {
-                        try { r to client.nowNext(r) } catch (e: CancellationException) { throw e } catch (_: Exception) { null }
+                        gate.withPermit {
+                            try { r to client.nowNext(r) } catch (e: CancellationException) { throw e } catch (_: Exception) { null }
+                        }
                     }
                 }.awaitAll()
             }.filterNotNull().toMap()
@@ -233,7 +251,14 @@ fun HomeScreen() {
     val seriesRow: List<SeriesRowCard> = remember(h, shown) {
         if (on(HomeRowOrder.UNFINISHED_SERIES)) HomeModel.unfinishedSeries(h).map { SeriesCard(it) } + HomeModel.startSeries(h).map { StartCard(it) } else emptyList()
     }
-    val yours = remember(h, nn, now, shown) { if (on(HomeRowOrder.YOUR_CHANNELS)) HomeModel.yourChannels(h, nn, now) else emptyList() }
+    val yours = remember(h, nn, now, shown) {
+        if (on(HomeRowOrder.YOUR_CHANNELS)) HomeModel.yourChannels(h, nn, now, HomeModel.channelsTaken(h, shown)) else emptyList()
+    }
+    // The channel and trending rows (server PR 467): live now, the favorites as logo tiles, the sources' trending shelves.
+    val recentChannels = remember(h, nn, now, shown) { if (on(HomeRowOrder.RECENT_CHANNELS)) HomeModel.liveCards(HomeModel.recentChannelRefs(h), nn, now) else emptyList() }
+    val favoriteChannels = remember(h, nn, now, shown) { if (on(HomeRowOrder.FAVORITE_CHANNELS)) HomeModel.liveCards(HomeModel.favoriteChannelRefs(h), nn, now) else emptyList() }
+    val trendingMovies = remember(h, shown) { if (on(HomeRowOrder.TRENDING_MOVIES)) HomeModel.trending(h, "movie") else emptyList() }
+    val trendingShows = remember(h, shown) { if (on(HomeRowOrder.TRENDING_SHOWS)) HomeModel.trending(h, "series") else emptyList() }
     val favorites = remember(h, shown) { if (on(HomeRowOrder.FAVORITES)) HomeModel.favoriteTitles(h) else emptyList() }
     val topRated = remember(h, shown) { if (on(HomeRowOrder.TOP_RATED)) HomeModel.topRatedUnseen(h) else emptyList() }
     val newFilms = remember(h, shown) { if (on(HomeRowOrder.NEW_FILMS)) HomeModel.newFilms(h) else emptyList() }
@@ -247,12 +272,16 @@ fun HomeScreen() {
         return
     }
     if (ready.isEmpty() && cont.isEmpty() && seriesRow.isEmpty() && yours.isEmpty() && favorites.isEmpty() && topRated.isEmpty() &&
-        newFilms.isEmpty() && newEpisodes.isEmpty() && because.isEmpty() && sportsNow.isEmpty() && pick == null
+        newFilms.isEmpty() && newEpisodes.isEmpty() && because.isEmpty() && sportsNow.isEmpty() && pick == null &&
+        recentChannels.isEmpty() && favoriteChannels.isEmpty() && trendingMovies.isEmpty() && trendingShows.isEmpty()
     ) {
         NoticeAbove(notice) { Centered("Nothing here yet. Your server's films, shows and channels will show up here.") }
         return
     }
-    val lineup = remember(cont, yours) { (cont.filterIsInstance<Card.Live>() + yours).map { it.channel }.distinctBy { it.ref } }
+    // Every live card on Home, for channel up and down in the player.
+    val lineup = remember(cont, yours, recentChannels, favoriteChannels) {
+        (cont.filterIsInstance<Card.Live>() + recentChannels + favoriteChannels + yours).map { it.channel }.distinctBy { it.ref }
+    }
 
     // Titles' backdrops for the 16:9 cards and the lead: Continue Watching and Unfinished series.
     LaunchedEffect(h, shown) {
@@ -268,7 +297,10 @@ fun HomeScreen() {
         }
     }
 
-    var focused by remember { mutableStateOf<Any?>(null) }
+    // The focused card, kept apart from this screen's own state: a focus move redraws the lead
+    // and the row's caption, never the rows (Fjord parity, section C).
+    val focus = remember { FocusedCard() }
+    LaunchedEffect(focus) { focus.settle() }
     val leadOf: (Any?) -> Lead? = { f ->
         when (f) {
             is Card.Resume -> f.item.let { i ->
@@ -307,58 +339,32 @@ fun HomeScreen() {
             else -> null
         }
     }
-    val lead = leadOf(focused ?: cont.firstOrNull() ?: seriesRow.firstOrNull())
-    // A poster focused below: ask for its backdrop after a short pause, so a fast scroll doesn't ask for every card.
-    LaunchedEffect(focused) {
-        val f = focused as? LibraryItem ?: (focused as? ReadyCard)?.item ?: return@LaunchedEffect
-        if (details.containsKey(f.ref)) return@LaunchedEffect
-        delay(250)
-        nav.load { client.item(f.ref) }.onSuccess { details[f.ref] = it.backdrop to it.overview }
+    val fallback = cont.firstOrNull() ?: seriesRow.firstOrNull()
+    // A poster focused below: ask for its backdrop once focus rests on it, so a fast scroll doesn't ask for every card.
+    LaunchedEffect(focus) {
+        snapshotFlow { focus.rested }.collectLatest { rested ->
+            val f = rested as? LibraryItem ?: (rested as? ReadyCard)?.item ?: return@collectLatest
+            if (details.containsKey(f.ref)) return@collectLatest
+            delay(100)
+            nav.load { client.item(f.ref) }.onSuccess { details[f.ref] = it.backdrop to it.overview }
+        }
     }
 
     // Hides the card at once and tells the server; on a TV, focus goes back to Home's first card.
     fun dismiss(item: LibraryItem) {
         val id = item.ready?.id ?: return
         dismissed = dismissed + id
-        if ((focused as? ReadyCard)?.item == item) focused = null
+        if ((focus.value as? ReadyCard)?.item == item) focus.value = null
         if (!phone) refocus++
         scope.launch { nav.load { client.dismissNotice(id) } }
     }
 
     val brand = LocalBrand.current
     Box(Modifier.fillMaxSize()) {
-        // The full-width backdrop of the focused card, fading into the background downwards and to the left.
-        Crossfade(lead?.let { l -> l.image?.let { HomeModel.Art(it, l.imageLandscapeOnly) } }, label = "backdrop") { art ->
-            // Upright on a phone the art keeps its 16:9 instead of being cropped to a tall strip.
-            Box(Modifier.fillMaxWidth().then(if (Portrait) Modifier.aspectRatio(16f / 9f) else Modifier.fillMaxHeight(0.7f))) {
-                if (art != null) {
-                    RemoteImage(art.path, Modifier.fillMaxSize(), landscapeOnly = art.landscapeOnly)
-                    Box(Modifier.fillMaxSize().background(Brush.horizontalGradient(0f to brand.background, 0.5f to brand.background.copy(alpha = 0.4f), 1f to Color.Transparent)))
-                    Box(Modifier.fillMaxSize().background(Brush.verticalGradient(0.45f to Color.Transparent, 1f to brand.background)))
-                }
-            }
-        }
+        HomeBackdrop { leadOf(focus.rested ?: fallback) }
         Column(Modifier.fillMaxSize()) {
-            AnimatedContent(lead, transitionSpec = { fadeIn() togetherWith fadeOut() }, label = "lead") { l ->
-                Column(Modifier.fillMaxWidth().height(180.dp).padding(start = Gutter, top = 12.dp, end = sideRoom(520.dp))) {
-                    if (l == null) return@Column
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        if (l.live) { LiveBadge(); Spacer(Modifier.width(10.dp)) }
-                        Text(l.label, style = MaterialTheme.typography.labelMedium, color = brand.highlight, maxLines = 1)
-                    }
-                    Spacer(Modifier.height(6.dp))
-                    Text(l.title, style = MaterialTheme.typography.displaySmall, color = brand.text, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                    l.meta?.let { Text(it, style = MaterialTheme.typography.titleSmall, color = brand.textMuted, maxLines = 1, overflow = TextOverflow.Ellipsis) }
-                    l.story?.let {
-                        Spacer(Modifier.height(6.dp))
-                        Text(it, style = MaterialTheme.typography.bodyMedium, color = brand.text, maxLines = 2, overflow = TextOverflow.Ellipsis)
-                    }
-                    l.progress?.let { p ->
-                        Spacer(Modifier.height(10.dp))
-                        Box(Modifier.width(320.dp)) { ProgressLine(p, color = if (l.live) brand.highlight else null) }
-                    }
-                }
-            }
+            LeadText { leadOf(focus.rested ?: fallback) }
+
             // Coming down from the tabs lands on Continue Watching's first card; coming back, where it was.
             val first = remember { FocusRequester() }
             LaunchedEffect(refocus) {
@@ -378,6 +384,7 @@ fun HomeScreen() {
                 val posters: Map<String, Pair<String, List<LibraryItem>>> = mapOf(
                     HomeRowOrder.FAVORITES to ("favorites" to favorites), HomeRowOrder.TOP_RATED to ("top_rated" to topRated),
                     HomeRowOrder.NEW_FILMS to ("new_films" to newFilms), HomeRowOrder.NEW_EPISODES to ("new_episodes" to newEpisodes),
+                    HomeRowOrder.TRENDING_MOVIES to ("trending_movies" to trendingMovies), HomeRowOrder.TRENDING_SHOWS to ("trending_shows" to trendingShows),
                 )
                 // Because you watched may be several shelves; each keeps its own key.
                 val becauseKey = { r: HomeModel.BecauseRow -> "because-${r.id}" }
@@ -387,6 +394,8 @@ fun HomeScreen() {
                         HomeRowOrder.CONTINUE_WATCHING -> "cw".takeIf { cont.isNotEmpty() }
                         HomeRowOrder.UNFINISHED_SERIES -> "unfinished".takeIf { seriesRow.isNotEmpty() }
                         HomeRowOrder.YOUR_CHANNELS -> "yours".takeIf { yours.isNotEmpty() }
+                        HomeRowOrder.RECENT_CHANNELS -> "recent_channels".takeIf { recentChannels.isNotEmpty() }
+                        HomeRowOrder.FAVORITE_CHANNELS -> "favorite_channels".takeIf { favoriteChannels.isNotEmpty() }
                         HomeRowOrder.SPORTS_NOW -> "sports".takeIf { sportsNow.isNotEmpty() }
                         HomeRowOrder.BECAUSE_YOU_WATCHED -> because.firstOrNull()?.let(becauseKey)
                         HomeRowOrder.TODAYS_PICK -> "pick".takeIf { pick != null }
@@ -397,40 +406,65 @@ fun HomeScreen() {
                 // The person's order; a hidden row is empty and draws nothing.
                 for (id in shown) {
                     when (id) {
-                        HomeRowOrder.READY_FOR_YOU -> row("ready", HomeRowOrder.label(id), ready, { "rd-${it.ready?.id}" }) { i, item ->
+                        HomeRowOrder.READY_FOR_YOU -> row("ready", HomeRowOrder.label(id), ready, { "rd-${it.ready?.id}" }, art = { it.image }) { i, item ->
                             ReadyPoster(
-                                item, modifier = entry("ready", i), onFocus = { focused = ReadyCard(item) },
+                                item, modifier = entry("ready", i), onFocus = { focus.value = ReadyCard(item) },
                                 onClick = { openReady(nav, item) }, onDismiss = { dismiss(item) }, onLongClick = { askDismiss = item },
                             )
                         }
-                        HomeRowOrder.CONTINUE_WATCHING -> row("cw", HomeRowOrder.label(id), cont, { it.key }) { i, c ->
-                            ContinueCard(c, details, now, entry("cw", i), onFocus = { focused = c }) { open(nav, c, lineup) }
+                        HomeRowOrder.CONTINUE_WATCHING -> row("cw", HomeRowOrder.label(id), cont, { it.key }, ::continueCaption, { continueArt(it, details) }, ArtSize.Wide) { i, c ->
+                            ContinueCard(c, details, now, entry("cw", i), onFocus = { focus.value = c }) { open(nav, c, lineup) }
                         }
-                        HomeRowOrder.UNFINISHED_SERIES -> row("unfinished", HomeRowOrder.label(id), seriesRow, { it.key }) { i, card ->
+                        HomeRowOrder.UNFINISHED_SERIES -> row(
+                            "unfinished", HomeRowOrder.label(id), seriesRow, { it.key },
+                            caption = { card ->
+                                when (card) {
+                                    is SeriesCard -> Caption(card.item.seriesTitle ?: card.item.title, "Next: ${episodeLine(card.item)}")
+                                    is StartCard -> Caption(card.item.title, HomeModel.startLine(card.item))
+                                }
+                            },
+                            art = { card ->
+                                when (card) {
+                                    is SeriesCard -> details[card.item.series]?.first ?: card.item.image
+                                    is StartCard -> details[card.item.ref]?.first ?: card.item.image
+                                }
+                            },
+                            artSize = ArtSize.Wide,
+                        ) { i, card ->
                             when (card) {
                                 is SeriesCard -> card.item.let { item ->
                                     WideCard(
                                         title = item.seriesTitle ?: item.title, subtitle = "Next: ${episodeLine(item)}",
-                                        image = details[item.series]?.first ?: item.image, modifier = entry("unfinished", i),
-                                        onFocus = { focused = card }, onClick = { item.series?.let { nav.open(Route.Detail(it)) } },
+                                        image = details[item.series]?.first ?: item.image, modifier = entry("unfinished", i), captions = LocalPhone.current,
+                                        onFocus = { focus.value = card }, onClick = { item.series?.let { nav.open(Route.Detail(it)) } },
                                     )
                                 }
                                 is StartCard -> card.item.let { item ->
                                     WideCard(
                                         title = item.title, subtitle = HomeModel.startLine(item),
-                                        image = details[item.ref]?.first ?: item.image, modifier = entry("unfinished", i),
-                                        onFocus = { focused = card }, onClick = { nav.open(Route.Detail(item.ref)) },
+                                        image = details[item.ref]?.first ?: item.image, modifier = entry("unfinished", i), captions = LocalPhone.current,
+                                        onFocus = { focus.value = card }, onClick = { nav.open(Route.Detail(item.ref)) },
                                     )
                                 }
                             }
                         }
-                        HomeRowOrder.YOUR_CHANNELS -> row("yours", HomeRowOrder.label(id), yours, { it.key }) { i, c ->
-                            ContinueCard(c, details, now, entry("yours", i), onFocus = { focused = c }) { open(nav, c, lineup) }
+                        HomeRowOrder.YOUR_CHANNELS -> row("yours", HomeRowOrder.label(id), yours, { it.key }, ::continueCaption, { continueArt(it, details) }, ArtSize.Wide) { i, c ->
+                            ContinueCard(c, details, now, entry("yours", i), onFocus = { focus.value = c }) { open(nav, c, lineup) }
+                        }
+                        HomeRowOrder.RECENT_CHANNELS -> row(
+                            "recent_channels", HomeRowOrder.label(id), recentChannels, { "rc-${it.key}" }, ::continueCaption, { continueArt(it, details) }, ArtSize.Wide,
+                        ) { i, c ->
+                            ContinueCard(c, details, now, entry("recent_channels", i), onFocus = { focus.value = c }) { open(nav, c, lineup) }
+                        }
+                        HomeRowOrder.FAVORITE_CHANNELS -> row(
+                            "favorite_channels", HomeRowOrder.label(id), favoriteChannels, { "fc-${it.key}" }, ::continueCaption, { it.channel.image }, ArtSize.Tile,
+                        ) { i, c ->
+                            LogoTile(c, now, entry("favorite_channels", i), onFocus = { focus.value = c }) { open(nav, c, lineup) }
                         }
                         HomeRowOrder.SPORTS_NOW -> row("sports", HomeRowOrder.label(id), sportsNow, { "g-${it.id}" }) { i, g ->
                             HomeGameCard(
                                 g, games, SportsModel.scoresShown(g, hideScores, revealed), entry("sports", i),
-                                onFocus = { focused = g },
+                                onFocus = { focus.value = g },
                                 onReveal = { if (hideScores) revealed = SportsModel.reveal(revealed, g.id) },
                                 onClick = { g.channels.firstOrNull()?.let { play(nav, it, g) } },
                             )
@@ -438,19 +472,19 @@ fun HomeScreen() {
                         HomeRowOrder.BECAUSE_YOU_WATCHED -> {
                             for (b in because) {
                                 val key = becauseKey(b)
-                                row(key, b.title, b.items, { "p-${it.ref}" }) { i, item ->
-                                    PosterCard(item, onClick = { nav.open(Route.Detail(item.ref)) }, onFocus = { focused = item }, modifier = entry(key, i))
+                                row(key, b.title, b.items, { "p-${it.ref}" }, art = { it.image }) { i, item ->
+                                    PosterCard(item, onClick = { nav.open(Route.Detail(item.ref)) }, onFocus = { focus.value = item }, modifier = entry(key, i))
                                 }
                             }
                         }
                         HomeRowOrder.TODAYS_PICK -> pick?.let { p ->
-                            row("pick", p.title, p.items, { "p-${it.ref}" }) { i, item ->
-                                PosterCard(item, onClick = { nav.open(Route.Detail(item.ref)) }, onFocus = { focused = item }, modifier = entry("pick", i))
+                            row("pick", p.title, p.items, { "p-${it.ref}" }, art = { it.image }) { i, item ->
+                                PosterCard(item, onClick = { nav.open(Route.Detail(item.ref)) }, onFocus = { focus.value = item }, modifier = entry("pick", i))
                             }
                         }
                         else -> posters[id]?.let { (key, items) ->
-                            row(key, HomeRowOrder.label(id), items, { "p-${it.ref}" }) { i, item ->
-                                PosterCard(item, onClick = { nav.open(Route.Detail(item.ref)) }, onFocus = { focused = item }, modifier = entry(key, i))
+                            row(key, HomeRowOrder.label(id), items, { "p-${it.ref}" }, art = { it.image }) { i, item ->
+                                PosterCard(item, onClick = { nav.open(Route.Detail(item.ref)) }, onFocus = { focus.value = item }, modifier = entry(key, i))
                             }
                         }
                     }
@@ -463,6 +497,73 @@ fun HomeScreen() {
         ChoiceDialog(HomeModel.readyName(item), onDismiss = { askDismiss = null }) {
             ChoiceButton("Dismiss") { askDismiss = null; dismiss(item) }
             ChoiceButton("Cancel", cancel) { askDismiss = null }
+        }
+    }
+}
+
+/**
+ * The card the remote is on, and the one it rested on. Moves set [value] alone; [rested]
+ * follows once focus has stayed put a moment, and only the lead and the backdrop read it, so
+ * a held D-pad running along a row changes neither the page nor the picture behind it.
+ */
+@androidx.compose.runtime.Stable
+internal class FocusedCard {
+    var value by mutableStateOf<Any?>(null)
+    var rested by mutableStateOf<Any?>(null)
+        private set
+
+    /** Keeps [rested] [REST_MS] behind [value]; runs as long as the screen shows. */
+    suspend fun settle() {
+        snapshotFlow { value }.collectLatest { v ->
+            if (rested != null) delay(REST_MS)
+            rested = v
+        }
+    }
+
+    companion object {
+        const val REST_MS = 150L
+    }
+}
+
+/** The full-width backdrop of the focused card, fading into the background downwards and to the left. */
+@Composable
+private fun HomeBackdrop(lead: () -> Lead?) {
+    val brand = LocalBrand.current
+    val l = lead()
+    Crossfade(l?.let { it.image?.let { img -> HomeModel.Art(img, it.imageLandscapeOnly) } }, label = "backdrop") { art ->
+        // Upright on a phone the art keeps its 16:9 instead of being cropped to a tall strip.
+        Box(Modifier.fillMaxWidth().then(if (Portrait) Modifier.aspectRatio(16f / 9f) else Modifier.fillMaxHeight(0.7f))) {
+            if (art != null) {
+                RemoteImage(art.path, Modifier.fillMaxSize(), landscapeOnly = art.landscapeOnly, size = ArtSize.Backdrop)
+                Box(Modifier.fillMaxSize().background(Brush.horizontalGradient(0f to brand.background, 0.5f to brand.background.copy(alpha = 0.4f), 1f to Color.Transparent)))
+                Box(Modifier.fillMaxSize().background(Brush.verticalGradient(0.45f to Color.Transparent, 1f to brand.background)))
+            }
+        }
+    }
+}
+
+/** What the top of Home says about the focused card: its label, title, line, story and progress. */
+@Composable
+private fun LeadText(lead: () -> Lead?) {
+    val brand = LocalBrand.current
+    AnimatedContent(lead(), transitionSpec = { fadeIn() togetherWith fadeOut() }, label = "lead") { l ->
+        Column(Modifier.fillMaxWidth().height(180.dp).padding(start = Gutter, top = 12.dp, end = sideRoom(520.dp))) {
+            if (l == null) return@Column
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                if (l.live) { LiveBadge(); Spacer(Modifier.width(10.dp)) }
+                Text(l.label, style = MaterialTheme.typography.labelMedium, color = brand.highlight, maxLines = 1)
+            }
+            Spacer(Modifier.height(6.dp))
+            Text(l.title, style = MaterialTheme.typography.displaySmall, color = brand.text, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            l.meta?.let { Text(it, style = MaterialTheme.typography.titleSmall, color = brand.textMuted, maxLines = 1, overflow = TextOverflow.Ellipsis) }
+            l.story?.let {
+                Spacer(Modifier.height(6.dp))
+                Text(it, style = MaterialTheme.typography.bodyMedium, color = brand.text, maxLines = 2, overflow = TextOverflow.Ellipsis)
+            }
+            l.progress?.let { p ->
+                Spacer(Modifier.height(10.dp))
+                Box(Modifier.width(320.dp)) { ProgressLine(p, color = if (l.live) brand.highlight else null) }
+            }
         }
     }
 }
@@ -561,16 +662,86 @@ internal fun episodeLine(i: LibraryItem): String {
  * row or up to the tabs); Up and Down move between rows; coming back lands where it was.
  * Each card is keyed by [itemKey], so focus and state follow a card when the row changes.
  */
-private fun <T> LazyListScope.row(key: String, title: String, items: List<T>, itemKey: (T) -> String, card: @Composable (Int, T) -> Unit) {
+private fun <T> LazyListScope.row(
+    key: String, title: String, items: List<T>, itemKey: (T) -> String,
+    /** The focused card's line under the row, for rows whose cards carry no text (Fjord parity, section C). */
+    caption: ((T) -> Caption)? = null,
+    /** Each card's picture, loaded ahead of the cards at [artSize]. */
+    art: ((T) -> String?)? = null,
+    artSize: ArtSize = ArtSize.Poster,
+    card: @Composable (Int, T) -> Unit,
+) {
     if (items.isEmpty()) return
     item(key = key) {
+        // The row's focused card, read only by its caption.
+        val at = remember { mutableIntStateOf(0) }
+        val pictures = remember(items) { art?.let { a -> items.take(PREFETCH_CARDS).map(a) }.orEmpty() }
         Box(Modifier.focusProperties {
             onExit = { if (requestedFocusDirection == FocusDirection.Left || requestedFocusDirection == FocusDirection.Right) cancelFocusChange() }
         }.focusGroup()) {
-            Shelf(title, Modifier.focusRestorer()) {
+            Shelf(
+                title, Modifier.focusRestorer(),
+                // A phone has no focus: its cards keep their own lines.
+                caption = caption?.takeUnless { LocalPhone.current }?.let { c -> { items.getOrNull(at.intValue)?.let(c) } },
+                art = pictures, artSize = artSize,
+            ) {
                 val keys = uniqueKeys(items.map(itemKey))
-                itemsIndexed(items, key = { i, _ -> keys[i] }) { i, it -> card(i, it) }
+                itemsIndexed(items, key = { i, _ -> keys[i] }) { i, it ->
+                    Box(Modifier.onFocusChanged { f -> if (f.hasFocus && at.intValue != i) at.intValue = i }) { card(i, it) }
+                }
             }
+        }
+    }
+}
+
+/** How many of a row's pictures load ahead: a screen's worth and more, not a long row's every card. */
+private const val PREFETCH_CARDS = 16
+
+/** A Continue Watching or channel card's caption: what its card used to say under it. */
+private fun continueCaption(c: Card): Caption = when (c) {
+    is Card.Resume -> Caption(c.item.seriesTitle ?: c.item.title, listOfNotNull(resumeLine(c.item), scheduledBy(c.item.owner, c.item.mine)).joinToString(" · ").ifEmpty { null })
+    is Card.Next -> Caption(c.item.seriesTitle ?: c.item.title, episodeLine(c.item))
+    is Card.Live -> Caption(c.now.title, listOfNotNull(c.channel.title, "Ends ${Format.time(c.now.stopAt)}", c.next?.let { "next ${it.title}" }).joinToString(" · "))
+}
+
+/** Each continue card's picture, as ContinueCard draws it. */
+private fun continueArt(c: Card, details: Map<String, Pair<String?, String?>>): String? = when (c) {
+    is Card.Resume -> details[c.item.ref]?.first ?: c.item.image.takeIf { c.item.kind == "episode" }
+    is Card.Next -> details[c.item.ref]?.first ?: c.item.image
+    is Card.Live -> HomeModel.liveArt(c.now).path
+}
+
+/**
+ * A Favorite channels tile: the channel's logo on a plain ground (its name when it has none),
+ * the same size focused or not; the row's caption says what's on.
+ */
+@Composable
+private fun LogoTile(c: Card.Live, now: Instant, modifier: Modifier, onFocus: () -> Unit, onClick: () -> Unit) {
+    val brand = LocalBrand.current
+    var focused by remember { mutableStateOf(false) }
+    androidx.tv.material3.Card(
+        onClick = onClick,
+        modifier = modifier.width(160.dp).aspectRatio(16f / 9f).tap(onClick).onFocusChanged {
+            focused = it.isFocused
+            if (it.isFocused) onFocus()
+        }.semantics { contentDescription = c.channel.title },
+        shape = androidx.tv.material3.CardDefaults.shape(WideShape),
+        colors = androidx.tv.material3.CardDefaults.colors(containerColor = brand.surface),
+        scale = cardScale(),
+        border = cardBorder(WideShape),
+        glow = cardGlow(),
+    ) {
+        Box(Modifier.fillMaxSize().padding(14.dp), contentAlignment = Alignment.Center) {
+            val logo = c.channel.image?.takeIf { it.isNotBlank() }
+            if (logo == null) {
+                Text(c.channel.title, style = MaterialTheme.typography.titleSmall, color = brand.text, maxLines = 2, overflow = TextOverflow.Ellipsis)
+            } else {
+                RemoteImage(logo, Modifier.fillMaxSize(), androidx.compose.ui.layout.ContentScale.Fit, size = ArtSize.Tile)
+            }
+        }
+        // How far through what's on it is: the program itself is in the row's caption.
+        Box(Modifier.fillMaxSize(), contentAlignment = Alignment.BottomCenter) {
+            ProgressLine(HomeModel.fraction(c.now, now), color = brand.highlight)
         }
     }
 }
@@ -586,20 +757,20 @@ private fun ContinueCard(c: Card, details: Map<String, Pair<String?, String?>>, 
             attribution = scheduledBy(c.item.owner, c.item.mine),
             image = details[c.item.ref]?.first ?: c.item.image.takeIf { c.item.kind == "episode" },
             badge = "RESUME", badgeLive = false, progress = c.item.watched,
-            onClick = onClick, onFocus = onFocus, modifier = modifier,
+            onClick = onClick, onFocus = onFocus, modifier = modifier, captions = LocalPhone.current,
         )
         is Card.Next -> WideCard(
             title = c.item.seriesTitle ?: c.item.title, subtitle = episodeLine(c.item),
             image = details[c.item.ref]?.first ?: c.item.image,
             badge = "NEXT EPISODE", badgeLive = false,
-            onClick = onClick, onFocus = onFocus, modifier = modifier,
+            onClick = onClick, onFocus = onFocus, modifier = modifier, captions = LocalPhone.current,
         )
         is Card.Live -> WideCard(
             title = c.now.title,
             subtitle = listOfNotNull("Ends ${Format.time(c.now.stopAt)}", c.next?.let { "next ${it.title}" }).joinToString(" · "),
             image = HomeModel.liveArt(c.now).path, imageLandscapeOnly = HomeModel.liveArt(c.now).landscapeOnly, logo = c.channel.image,
             badge = "LIVE · ${c.channel.title}", progress = HomeModel.fraction(c.now, now), progressColor = brand.highlight,
-            onClick = onClick, onFocus = onFocus, modifier = modifier,
+            onClick = onClick, onFocus = onFocus, modifier = modifier, captions = LocalPhone.current,
         )
     }
 }

@@ -22,15 +22,28 @@ object HomeRowOrder {
     const val SPORTS_NOW = "sports_now"
     /** Today's pick (server 1.17.0): the server's todays_pick row, last by default (owner, 2026-12-08). */
     const val TODAYS_PICK = "todays_pick"
+    /**
+     * The channel and trending rows (server PR 467, as on Apple TV): the channels watched last,
+     * the favorite channels as logo tiles, and the sources' trending films and series. After
+     * Continue Watching by default (owner, 2026-12-10).
+     */
+    const val RECENT_CHANNELS = "recent_channels"
+    const val FAVORITE_CHANNELS = "favorite_channels"
+    const val TRENDING_MOVIES = "trending_movies"
+    const val TRENDING_SHOWS = "trending_shows"
 
     /** Every row Home has, in the order it shows them when the person chose nothing. */
     val DEFAULT: List<String> = listOf(
-        CONTINUE_WATCHING, READY_FOR_YOU, UNFINISHED_SERIES, YOUR_CHANNELS, SPORTS_NOW, FAVORITES, TOP_RATED, NEW_FILMS, NEW_EPISODES,
+        CONTINUE_WATCHING, RECENT_CHANNELS, FAVORITE_CHANNELS, TRENDING_MOVIES, TRENDING_SHOWS, READY_FOR_YOU, UNFINISHED_SERIES, YOUR_CHANNELS, SPORTS_NOW, FAVORITES, TOP_RATED, NEW_FILMS, NEW_EPISODES,
         BECAUSE_YOU_WATCHED, TODAYS_PICK,
     )
 
-    /** Rows a server must know to keep a person's choice of them: used only when its list names them. */
-    val NEED_SERVER: Set<String> = setOf(TODAYS_PICK)
+    /**
+     * Rows a server must know to keep a person's choice of them: used only when its list names
+     * them (a server from before them drops ids it doesn't know, so a hidden or moved row would
+     * come back).
+     */
+    val NEED_SERVER: Set<String> = setOf(TODAYS_PICK, RECENT_CHANNELS, FAVORITE_CHANNELS, TRENDING_MOVIES, TRENDING_SHOWS)
 
     /** A row's name, as Home's heading and Settings show it. */
     fun label(id: String): String = when (id) {
@@ -44,6 +57,10 @@ object HomeRowOrder {
         BECAUSE_YOU_WATCHED -> "Because you watched"
         SPORTS_NOW -> "Games on now"
         TODAYS_PICK -> "Today's pick"
+        RECENT_CHANNELS -> "Recent channels"
+        FAVORITE_CHANNELS -> "Favorite channels"
+        TRENDING_MOVIES -> "Trending movies"
+        TRENDING_SHOWS -> "Trending shows"
         else -> "New episodes"
     }
 

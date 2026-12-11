@@ -190,7 +190,8 @@ class ReeltineeClient(
         // A refresh in flight finishes first (it holds the lock), so the token signed
         // out is the newest; the epoch stops any refresh begun later from storing.
         // Once begun it completes: leaving the screen that asked mustn't leave the tokens.
-        val refresh = withContext(NonCancellable) { refreshLock.withLock {
+        // Off the main thread: opening the sealed token is a Keystore call (slow on some boxes).
+        val refresh = withContext(NonCancellable + Dispatchers.IO) { refreshLock.withLock {
             authEpoch++
             synchronized(this) {
                 accessToken = null

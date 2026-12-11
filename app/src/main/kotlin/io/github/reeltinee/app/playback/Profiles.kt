@@ -21,6 +21,20 @@ data class Capabilities(
  * tone-maps), and the screen's height as the cap.
  */
 object Profiles {
+    /** What every Android TV and phone plays: the profile when the device's own can't be read. */
+    val BASIC = Capabilities(setOf("video/avc"), tenBitHevc = false, hdr10 = false, hlg = false, maxHeight = 1080)
+
+    /**
+     * [read], or [BASIC] if it throws: an odd codec list or display on some box mustn't stop the
+     * app (the read runs at start, where an exception would end it). The server converts the rest.
+     */
+    fun readOrBasic(read: () -> Capabilities): Capabilities = try {
+        read()
+    } catch (e: Exception) {
+        android.util.Log.w("ReeltineeProfiles", "Device profile not read; asking for H.264 at 1080p", e)
+        BASIC
+    }
+
     fun from(c: Capabilities): DeviceProfile {
         val video = buildList {
             add(DeviceProfile.VideoSupport("h264"))

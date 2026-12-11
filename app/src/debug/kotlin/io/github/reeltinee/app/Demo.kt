@@ -38,7 +38,8 @@ import kotlin.math.sin
 object Demo {
     const val SERVER = "https://demo.reeltinee.invalid"
 
-    data class Mode(val signedIn: Boolean, val noServer: Boolean, val sunset: Boolean, val pairPolls: Int = 20)
+    /** [longRows]: every Home row and the channel list five times as long, for the frame meter (HitchWalkTest). */
+    data class Mode(val signedIn: Boolean, val noServer: Boolean, val sunset: Boolean, val pairPolls: Int = 20, val longRows: Boolean = false)
 
     fun mode(intent: Intent?): Mode? {
         if (intent?.getBooleanExtra("demo", false) != true) return null
@@ -47,12 +48,13 @@ object Demo {
             noServer = intent.getBooleanExtra("noServer", false),
             sunset = intent.getBooleanExtra("sunset", false),
             pairPolls = intent.getIntExtra("pairPolls", 20),
+            longRows = intent.getBooleanExtra("longRows", false),
         )
     }
 
     fun http(context: Context, mode: Mode?): OkHttpClient {
         if (mode == null) return OkHttpClient()
-        return OkHttpClient.Builder().addInterceptor(Server(context.applicationContext, mode.pairPolls)).build()
+        return OkHttpClient.Builder().addInterceptor(Server(context.applicationContext, mode.pairPolls, mode.longRows)).build()
     }
 
     private class Title(
@@ -84,6 +86,16 @@ object Demo {
 
     private val all get() = films + shows
 
+    /** Every season's episodes, made up like the rest. */
+    private val EPISODES = listOf("Pilot", "High Tide", "The Regatta", "Lamplight", "Fog Bank", "Homecoming")
+
+    /** Home's rows in the server's default order, the channel and trending rows after Continue Watching. */
+    private val DEFAULT_HOME_ROWS = listOf(
+        "continue_watching", "recent_channels", "favorite_channels", "trending_movies", "trending_shows", "ready_for_you",
+        "unfinished_series", "your_channels", "sports_now", "favorites", "top_rated", "new_films", "new_episodes",
+        "because_you_watched", "todays_pick",
+    )
+
     private val stations = listOf(
         Station("ch-harbor", "Harbor 4 News", "H4", 4, "news", listOf("The Evening Report", "Late Headlines", "Overnight News", "Morning Desk"), 11),
         Station("ch-northside", "Northside Sports", "NS", 7, "sports", listOf("Match of the Week", "Highlights", "Replay", "Sports Desk"), 3),
@@ -111,13 +123,21 @@ object Demo {
         Team("Mesa Rattlers", "Rattlers", "MSR", "#b8862b", "soccer"),
     )
 
-    private class Server(private val context: Context, private val approveAfter: Int) : Interceptor {
+    private class Server(private val context: Context, private val approveAfter: Int, private val longRows: Boolean = false) : Interceptor {
         private var pairPolls = 0
+        /** The channels the guide lists: with longRows, five times the demo's (copies numbered a hundred on). */
+        private val lineup: List<Station> by lazy {
+            if (!longRows) stations else (1..5).flatMap { n ->
+                stations.map { s -> if (n == 1) s else Station("${s.ref}~$n", "${s.title} $n", s.mark, s.number + 100 * (n - 1), s.category, s.shows, s.art) }
+            }
+        }
         /** The person's guide categories (id to hidden), in their order; empty until edited, as a real server keeps them. */
         private var guideCategories: List<Pair<String, Boolean>> = emptyList()
         // The sports choices, kept while the app runs, as the server keeps them.
         private var hideScores = false
         private var followed = mutableListOf("Harbor City Gulls", "Summit Elks", "Northgate Owls")
+        /** The person's Home rows, as a server that knows the channel and trending rows resolves them (its default order). */
+        private var homeRows: List<Pair<String, Boolean>> = DEFAULT_HOME_ROWS.map { it to false }
 
         override fun intercept(chain: Interceptor.Chain): Response {
             val req = chain.request()
@@ -189,7 +209,7 @@ object Demo {
                         categories.map { it.first }.filter { id -> guideCategories.none { it.first == id } }
                     val list = order.mapNotNull { id -> categories.firstOrNull { it.first == id } }.filter { all || hidden[it.first] != true }
                     return ok(JSONObject(mapOf("categories" to JSONArray(list.map {
-                        JSONObject(mapOf("id" to it.first, "name" to it.second, "source" to JSONObject(mapOf("id" to "s", "name" to "Demo")))).apply {
+                        JSONObject(mapOf("id" to it.first, "name" to it.second, "items" to lineup.count { s -> s.category == it.first }, "source" to JSONObject(mapOf("id" to "s", "name" to "Demo")))).apply {
                             if (all) put("hidden", hidden[it.first] == true)
                         }
                     }))))
@@ -204,12 +224,21 @@ object Demo {
                             c.getString("id") to c.optBoolean("hidden", false)
                         }.distinctBy { it.first }
                     }
+                    if (ask.has("home_rows")) {
+                        val list = ask.optJSONArray("home_rows")
+                        val saved = if (list == null) emptyList() else (0 until list.length()).map { i ->
+                            val r = list.getJSONObject(i)
+                            r.getString("id") to r.optBoolean("hidden", false)
+                        }.filter { it.first in DEFAULT_HOME_ROWS }.distinctBy { it.first }
+                        // As the server does: a row the list leaves out comes back, shown.
+                        homeRows = saved + DEFAULT_HOME_ROWS.filter { id -> saved.none { it.first == id } }.map { it to false }
+                    }
                     if (ask.has("sports_hide_scores")) hideScores = ask.getBoolean("sports_hide_scores")
                     ask.optJSONArray("sports_teams")?.let { list -> followed = (0 until list.length()).map { list.getJSONObject(it).getString("name") }.toMutableList() }
                     return ok(preferences())
                 }
                 "GET /api/v1/guide" -> {
-                    val rows = q("category")?.let { c -> stations.filter { it.category == c } } ?: stations
+                    val rows = q("category")?.let { c -> lineup.filter { it.category == c } } ?: lineup
                     return ok(JSONObject(mapOf("from" to stamp(halfHour()), "to" to stamp(halfHour() + 8 * 3600), "channels" to JSONArray(rows.map { JSONObject(mapOf("channel" to channel(it), "programmes" to JSONArray(programmes(it)), "recordable" to true)) }))))
                 }
                 "GET /api/v1/library/landing" -> {
@@ -229,7 +258,7 @@ object Demo {
                     val ask = JSONObject(sent ?: "{}")
                     val ref = ask.optString("item")
                     val t = all.firstOrNull { it.ref == ref }
-                    val live = stations.any { it.ref == ref } && !ask.has("catchup")
+                    val live = lineup.any { it.ref == ref } && !ask.has("catchup")
                     val start = ask.optLong("start_ms", 0)
                     return ok(JSONObject(mapOf("id" to "t${System.nanoTime()}", "method" to "direct", "url" to "asset:///demo/clip.mp4", "live" to live)).apply {
                         if (!live) {
@@ -247,9 +276,11 @@ object Demo {
                 }
             }
             if (parts.size >= 4 && parts[2] == "playback") return ok(JSONObject(mapOf("offset_ms" to 0, "restarted" to false)))
+            if (parts.size == 4 && parts[2] == "items") episodeDetail(parts[3])?.let { return ok(it) }
             if (parts.size >= 4 && parts[2] == "items") {
                 val ref = parts[3]
-                val t = all.firstOrNull { it.ref == ref }
+                // A long row's copy ("ref~2") is its title.
+                val t = all.firstOrNull { it.ref == ref.substringBefore('~') }
                 when (parts.getOrNull(4)) {
                     null -> if (t != null) return ok(detail(t))
                     "similar" -> if (t != null) return ok(page(all.filter { it.ref != ref && it.kind == t.kind }.take(6)))
@@ -263,12 +294,14 @@ object Demo {
                     return ok(JSONObject(mapOf("items" to JSONArray((1..2).map { n -> JSONObject(mapOf("ref" to "${show.ref}-s$n", "kind" to "season", "title" to "Season $n", "number" to n, "parent" to show.ref, "image" to poster(show))) }))))
                 }
                 if (show != null && parts.size == 7) {
-                    val names = listOf("Pilot", "High Tide", "The Regatta", "Lamplight", "Fog Bank", "Homecoming")
-                    return ok(JSONObject(mapOf("items" to JSONArray(names.mapIndexed { i, name -> JSONObject(mapOf("ref" to "${parts[5]}-e${i + 1}", "kind" to "episode", "title" to name, "number" to i + 1, "parent" to parts[5], "image" to wide(show.art + i), "duration_ms" to show.minutes * 60_000, "position_ms" to if (i == 0) show.minutes * 60_000 else 0)) }))))
+                    val season = parts[5].substringAfterLast("-s").toIntOrNull() ?: 1
+                    return ok(JSONObject(mapOf("items" to JSONArray(EPISODES.mapIndexed { i, name ->
+                        JSONObject(mapOf("ref" to "${parts[5]}-e${i + 1}", "kind" to "episode", "title" to name, "number" to i + 1, "parent" to parts[5], "image" to wide(show.art + i), "duration_ms" to show.minutes * 60_000, "position_ms" to episodePosition(show, season, i + 1)))
+                    }))))
                 }
             }
             if (parts.size == 5 && parts[2] == "channels" && parts[4] == "now") {
-                val s = stations.firstOrNull { it.ref == parts[3] }
+                val s = lineup.firstOrNull { it.ref == parts[3] }
                 if (s != null) {
                     val list = programmes(s)
                     val now = Instant.now()
@@ -286,6 +319,7 @@ object Demo {
 
         private fun preferences() = JSONObject(mapOf(
             "subtitle_language" to "",
+            "home_rows" to JSONArray(homeRows.map { JSONObject(mapOf("id" to it.first, "hidden" to it.second)) }),
             "guide_categories" to JSONArray(guideCategories.map { JSONObject(mapOf("id" to it.first, "hidden" to it.second)) }),
             "sports_hide_scores" to hideScores,
             "sports_teams" to JSONArray(teams.filter { it.name in followed }.map { JSONObject(mapOf("name" to it.name, "abbr" to it.abbr, "color" to it.color, "sport" to it.sport)) }),
@@ -343,7 +377,7 @@ object Demo {
         }
 
         private fun filtered(list: List<Title>, genre: String?) = if (genre.isNullOrEmpty()) list else list.filter { it.genre == genre }
-        private fun page(list: List<Title>) = JSONObject(mapOf("items" to JSONArray(list.map(::item))))
+        private fun page(list: List<Title>) = JSONObject(mapOf("items" to JSONArray(list.map(::item)).let { if (longRows) longer(it) else it }))
         private fun poster(t: Title) = "/fixture-art/poster/${t.art}/${t.ref}"
         private fun wide(art: Int) = "/fixture-art/wide/$art"
 
@@ -355,11 +389,53 @@ object Demo {
             put("favorite", false)
             put("directors", JSONArray(listOf("Ana Ruiz")))
             put("cast", JSONArray(listOf("Sam Okafor", "Lena Marsh", "Theo Brandt")))
+            // The people with their roles and photos (server PR 466), drawn here; one without a photo shows initials.
+            put("people", JSONArray(listOf(
+                person("Sam Okafor", "Mara's brother", "actor", 0), person("Lena Marsh", "Mara", "actor", 1),
+                person("Ana Ruiz", null, "director", 2), person("Theo Brandt", "The keeper", "actor", null),
+            )))
+            // Logo art on every other title, as the iPhone app's store fixture has it.
+            if (t.art % 2 == 0) put("logo", "/fixture-art/title/${t.ref}")
             if (t.kind == "movie") {
                 put("runtime_seconds", t.minutes * 60)
                 put("played", false)
                 if (t.ref == "m-long-light") put("resume_seconds", t.minutes * 18)
             }
+        }
+
+        private fun person(name: String, role: String?, kind: String, face: Int?) = JSONObject(mapOf("name" to name, "kind" to kind)).apply {
+            role?.let { put("role", it) }
+            face?.let { put("image", "/fixture-art/face/$it") }
+        }
+
+        /**
+         * Where an episode was left: Harbor Lights' first was watched and its second is part-way
+         * (it's Home's Up next), so its page offers "Resume S1 · E2".
+         */
+        private fun episodePosition(show: Title, season: Int, number: Int): Long {
+            if (show.ref != shows[0].ref || season != 1) return 0
+            return when (number) {
+                1 -> show.minutes * 60_000L
+                2 -> show.minutes * 60_000L * 2 / 5
+                else -> 0
+            }
+        }
+
+        /** An episode's details ("<show>-s1-e2"): its story, air date, runtime and where it was left. */
+        private fun episodeDetail(ref: String): JSONObject? {
+            val m = Regex("^(.+)-s(\\d+)-e(\\d+)$").find(ref) ?: return null
+            val show = shows.firstOrNull { it.ref == m.groupValues[1] } ?: return null
+            val season = m.groupValues[2].toInt()
+            val n = m.groupValues[3].toInt()
+            val name = EPISODES.getOrNull(n - 1) ?: return null
+            val at = episodePosition(show, season, n)
+            val aired = java.time.LocalDate.of(show.year, 3, 4).plusYears(season - 1L).plusWeeks(n - 1L)
+            return JSONObject(mapOf(
+                "ref" to ref, "kind" to "episode", "title" to name, "number" to n, "season" to season, "parent" to "${show.ref}-s$season",
+                "image" to wide(show.art + n - 1), "backdrop" to wide(show.art), "runtime_seconds" to show.minutes * 60,
+                "released" to aired.toString(), "overview" to "Episode $n, \"$name\": ${show.overview}",
+                "played" to (at >= show.minutes * 60_000L), "resume_seconds" to if (at < show.minutes * 60_000L) at / 1000 else 0,
+            ))
         }
 
         private fun channel(s: Station) = JSONObject(mapOf("ref" to s.ref, "kind" to "channel", "title" to s.title, "number" to s.number, "image" to "/fixture-art/logo/${s.ref}"))
@@ -391,6 +467,9 @@ object Demo {
                 JSONObject(mapOf("id" to "on_now", "title" to "On now", "items" to JSONArray(chans))),
                 // Recordings are Live TV's: the app leaves this row out of Home.
                 JSONObject(mapOf("id" to "recordings", "title" to "Recordings", "items" to JSONArray(listOf(item(films[4]))))),
+                // A source's trending catalogs, as AIOStreams's shelves come: Home's Trending movies and shows.
+                JSONObject(mapOf("id" to "shelf_demo_trending_movie", "title" to "Trending movies", "items" to JSONArray(listOf(films[2], films[1], films[5], films[7], films[4], films[0]).map(::item)))),
+                JSONObject(mapOf("id" to "shelf_demo_trending_series", "title" to "Trending series", "items" to JSONArray(shows.map(::item)))),
                 JSONObject(mapOf("id" to "recently_added", "title" to "Recently added", "items" to JSONArray(listOf(films[7], shows[1], films[2], shows[0], films[6], shows[2]).map(::item)))),
                 JSONObject(mapOf("id" to "because_you_watched", "title" to "Because you watched The Long Light", "because" to item(films[0]), "items" to JSONArray(listOf(films[1], films[4], films[6], films[2]).map(::item)))),
                 JSONObject(mapOf("id" to "favorites", "title" to "Favorites", "items" to JSONArray(listOf(chans[0], chans[3], chans[4], item(films[2]), item(shows[0]))))),
@@ -401,7 +480,25 @@ object Demo {
                 JSONObject(mapOf("id" to "new_films", "title" to "New films", "items" to JSONArray(listOf(films[7], films[2], films[6]).map(::item)))),
                 JSONObject(mapOf("id" to "new_series", "title" to "New episodes", "items" to JSONArray(listOf(shows[1], shows[0], shows[2]).map(::item)))),
             )
+            if (longRows) rows.forEach { r -> r.put("items", longer(r.getJSONArray("items"))) }
             return JSONObject(mapOf("rows" to JSONArray(rows)))
+        }
+
+        /**
+         * A row five times as long, for the frame meter: the copies get their own refs ("ref~2"), so
+         * each card is its own and draws its own picture, as on a server with a big library.
+         */
+        private fun longer(items: JSONArray): JSONArray {
+            val out = JSONArray()
+            for (n in 1..5) for (i in 0 until items.length()) {
+                val o = JSONObject(items.getJSONObject(i).toString())
+                if (n > 1 && o.optString("kind") != "channel") {
+                    o.put("ref", o.getString("ref") + "~" + n)
+                    o.optString("image").takeIf { it.startsWith("/fixture-art/poster/") }?.let { o.put("image", it + "~" + n) }
+                }
+                out.put(o)
+            }
+            return out
         }
 
         private fun channelNow(s: Station): JSONObject {
@@ -428,8 +525,10 @@ object Demo {
         private fun art(path: String): ByteArray {
             val parts = path.split('/').filter { it.isNotEmpty() }
             val bmp = when (parts.getOrNull(1)) {
-                "poster" -> scene(parts[2].toInt(), 600, 900, all.firstOrNull { it.ref == parts.getOrNull(3) }?.title)
-                "logo" -> logo(stations.firstOrNull { it.ref == parts[2] }?.mark ?: "?")
+                "poster" -> scene(parts[2].toInt(), 600, 900, all.firstOrNull { it.ref == parts.getOrNull(3)?.substringBefore('~') }?.title)
+                "logo" -> logo(stations.firstOrNull { it.ref == parts[2].substringBefore('~') }?.mark ?: "?")
+                "face" -> face(parts.getOrNull(2)?.toIntOrNull() ?: 0)
+                "title" -> titleLogo(all.firstOrNull { it.ref == parts.getOrNull(2)?.substringBefore('~') }?.title ?: "?")
                 else -> scene(parts.getOrNull(2)?.toIntOrNull() ?: 0, 1280, 720, null)
             }
             return ByteArrayOutputStream().also { bmp.compress(Bitmap.CompressFormat.PNG, 100, it) }.toByteArray()
@@ -490,6 +589,37 @@ object Demo {
             val words = text.split(' ')
             val mid = words.size / 2
             return listOf(words.take(mid).joinToString(" "), words.drop(mid).joinToString(" "))
+        }
+
+        /** A cast photo: a head and shoulders in cream on one of the palette's skies, nobody's face. */
+        private fun face(index: Int): Bitmap {
+            val (skyHex, glowHex) = palettes[abs(index * 3 + 1) % palettes.size]
+            val bmp = Bitmap.createBitmap(360, 360, Bitmap.Config.ARGB_8888)
+            val c = Canvas(bmp)
+            val p = Paint(Paint.ANTI_ALIAS_FLAG)
+            p.shader = LinearGradient(0f, 0f, 0f, 360f, rgb(skyHex), rgb(glowHex, 200), Shader.TileMode.CLAMP)
+            c.drawRect(0f, 0f, 360f, 360f, p)
+            p.shader = null
+            p.color = cream
+            c.drawCircle(180f, 150f, 70f, p)
+            c.drawOval(RectF(60f, 240f, 300f, 460f), p)
+            return bmp
+        }
+
+        /** A title's logo art: its name in the display face, cream on a clear ground. */
+        private fun titleLogo(title: String): Bitmap {
+            val bmp = Bitmap.createBitmap(840, 240, Bitmap.Config.ARGB_8888)
+            val c = Canvas(bmp)
+            val p = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                color = cream
+                typeface = display
+                textAlign = Paint.Align.LEFT
+                textSize = 150f
+            }
+            val text = title.uppercase()
+            while (p.measureText(text) > 820f && p.textSize > 40f) p.textSize -= 4f
+            c.drawText(text, 10f, 120f - (p.descent() + p.ascent()) / 2, p)
+            return bmp
         }
 
         /** A channel logo: its short form in cream on a clear ground. */

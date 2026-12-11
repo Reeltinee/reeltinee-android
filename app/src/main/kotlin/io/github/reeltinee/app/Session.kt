@@ -99,7 +99,7 @@ class Session(private val context: Context, demo: Demo.Mode?) {
     /** For work that outlives a screen: the last stop of a playback. */
     val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main)
 
-    val profile: DeviceProfile by lazy { Profiles.from(Profiles.read(context)) }
+    val profile: DeviceProfile by lazy { Profiles.from(Profiles.readOrBasic { Profiles.read(context) }) }
 
     init {
         if (demo != null) {

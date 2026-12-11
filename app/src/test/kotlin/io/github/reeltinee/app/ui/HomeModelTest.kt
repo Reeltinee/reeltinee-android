@@ -208,4 +208,40 @@ class HomeModelTest {
         val justEnded = NowNext(Channel(ref = "x", title = "x"), now = Programme("2026-11-29T17:00:00Z", "2026-11-29T17:41:58Z", "Ended"))
         assertEquals(5_000L, HomeModel.refreshInMs(listOf(justEnded), now))
     }
+
+    /** Trending movies and shows: the sources' trending shelves' items of each kind, once each; other shelves aren't trending. */
+    @Test fun trendingTakesTheSourcesTrendingShelvesByKind() {
+        val h = HomeRows(listOf(
+            HomeRow("shelf_aio_trending_movie", "Trending movies", listOf(film("m1"), film("m2"))),
+            HomeRow("shelf_aio_trending_series", "Trending series", listOf(LibraryItem("s1", "series", "s1"), film("m1"))),
+            HomeRow("shelf_aio_popular", "Popular movies", listOf(film("p1"))),
+            HomeRow("top_rated", "Trending? no, top rated", listOf(film("t1"))),
+        ))
+        assertEquals(listOf("m1", "m2"), HomeModel.trending(h, "movie").map { it.ref })
+        assertEquals(listOf("s1"), HomeModel.trending(h, "series").map { it.ref })
+        assertTrue("no trending shelves, no row", HomeModel.trending(home("top_rated" to listOf(film("t1"))), "movie").isEmpty())
+    }
+
+    /**
+     * Recent channels come from recent_channels, Favorite channels from the favorites row's channels,
+     * and Your channels leaves out what those rows show while they're shown.
+     */
+    @Test fun channelRowsAndYourChannelsShareNoChannel() {
+        val h = home(
+            "favorites" to listOf(ch("f1"), film("a"), ch("f2")),
+            "recent_channels" to listOf(ch("r1"), ch("f1"), ch("r1")),
+            "on_now" to listOf(ch("o1"), ch("r1")),
+        )
+        assertEquals(listOf("r1", "f1"), HomeModel.recentChannelRefs(h))
+        assertEquals(listOf("f1", "f2"), HomeModel.favoriteChannelRefs(h))
+        assertEquals(listOf("f1", "f2", "r1", "o1"), HomeModel.yourChannelRefs(h))
+        val both = HomeModel.channelsTaken(h, listOf("continue_watching", "recent_channels", "favorite_channels", "your_channels"))
+        assertEquals(listOf("o1"), HomeModel.yourChannelRefs(h, both))
+        val recentOnly = HomeModel.channelsTaken(h, listOf("recent_channels", "your_channels"))
+        assertEquals(listOf("f2", "o1"), HomeModel.yourChannelRefs(h, recentOnly))
+        assertEquals(emptySet<String>(), HomeModel.channelsTaken(h, listOf("your_channels")))
+        // Live now only, as every channel row.
+        val live = mapOf(nn("f1"), nn("f2", on = false))
+        assertEquals(listOf("l-f1"), HomeModel.liveCards(HomeModel.favoriteChannelRefs(h), live, now).map { it.key })
+    }
 }

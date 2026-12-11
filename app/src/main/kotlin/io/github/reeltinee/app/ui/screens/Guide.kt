@@ -18,6 +18,7 @@ import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
@@ -37,6 +38,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusProperties
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.focusRestorer
 import androidx.compose.ui.focus.onFocusChanged
@@ -48,6 +50,9 @@ import androidx.compose.ui.input.key.key
 import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.input.key.type
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.layout.layout
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.role
@@ -69,6 +74,7 @@ import io.github.reeltinee.app.api.name
 import io.github.reeltinee.app.api.GuidePage
 import io.github.reeltinee.app.api.GuideRow
 import io.github.reeltinee.app.api.Programme
+import io.github.reeltinee.app.ui.ArtSize
 import io.github.reeltinee.app.ui.Centered
 import io.github.reeltinee.app.ui.ChoiceButton
 import io.github.reeltinee.app.ui.ChoiceDialog
@@ -98,6 +104,7 @@ import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import java.time.Duration
 import java.time.Instant
+import java.time.ZoneId
 
 /** The channel column: number, logo and name on a TV; number and logo on a phone. */
 private val ChannelColumn: Dp
@@ -124,7 +131,10 @@ fun shiftWindow(from: Instant, target: Instant, forward: Boolean, min: Instant):
     return maxOf(next, min)
 }
 
-private data class Focused(val channel: Channel, val programme: Programme?)
+/** What has focus: its row too, so the details read its mark without a search of every row. */
+private data class Focused(val row: GuideRow, val programme: Programme?) {
+    val channel: Channel get() = row.channel
+}
 
 /** A program the Record dialog is open for. */
 private data class RecordChoice(val row: GuideRow, val programme: Programme)
@@ -165,7 +175,8 @@ private data class GuideRemoval(val owner: String?, val verb: String, val perfor
 /**
  * The full-screen guide, the way a TV's own guide works with a remote: up and down
  * change channel, left and right move through the programs and page the time
- * window, and the panel at the top tells the focused program's story.
+ * window. On a TV the bar over the grid pages two hours at a time and the strip
+ * under it tells the focused program's story; a phone has that panel at the top.
  */
 @Composable
 fun GuideScreen() {
@@ -176,13 +187,19 @@ fun GuideScreen() {
     var category by remember { mutableStateOf<String?>(null) }
     var rows by remember { mutableStateOf<List<GuideRow>>(emptyList()) }
     var message by remember { mutableStateOf<String?>("Loading the guide…") }
-    // The time the guide draws from, a minute at a time (the now-line, what's live).
+    // The time the guide draws from, a minute at a time (the now-line, what's live, the bar's
+    // clock): on the minute, so the clock never runs most of a minute behind.
     var now by remember { mutableStateOf(Instant.now()) }
-    LaunchedEffect(Unit) { while (true) { delay(60_000); now = Instant.now() } }
+    LaunchedEffect(Unit) { while (true) { delay(60_000 - System.currentTimeMillis() % 60_000); now = Instant.now() } }
     // The earliest the guide reaches (the archive): moves on with each refresh.
     var minStart by remember { mutableStateOf(floorHalfHour(now).minus(GuidePaging.BACK)) }
     var windowStart by remember { mutableStateOf(floorHalfHour(now)) }
-    var focused by remember { mutableStateOf<Focused?>(null) }
+    // The end of the times last loaded: the bar pages no further.
+    var loadedEnd by remember { mutableStateOf(now.plus(GuidePaging.FORWARD)) }
+    // Read only by the details (the strip, or the panel on a phone): a focus move redraws them,
+    // not the screen and every row.
+    val focusedState = remember { mutableStateOf<Focused?>(null) }
+    var focused by focusedState
     var pending by remember { mutableStateOf<Pair<String, String>?>(null) }
     var dvr by remember { mutableStateOf(DvrInfo()) }
     // Recording marks changed here since the guide was loaded (null: removed), by markKey.
@@ -248,6 +265,7 @@ fun GuideScreen() {
             return@LaunchedEffect
         }
         rows = first.rows
+        loadedEnd = loadedAt.plus(GuidePaging.FORWARD)
         // The rows are the server's again, after a series rule made or cancelled here too.
         marks = emptyMap()
         var next = first.next
@@ -280,6 +298,7 @@ fun GuideScreen() {
                                 // The guide's marks are the server's again.
                                 marks = emptyMap()
                                 loadedAt = at
+                                loadedEnd = at.plus(GuidePaging.FORWARD)
                                 minStart = floorHalfHour(at).minus(GuidePaging.BACK)
                                 if (windowStart.isBefore(minStart)) windowStart = minStart
                             }
@@ -294,18 +313,18 @@ fun GuideScreen() {
     }
     val lineup = remember(rows) { rows.map { it.channel } }
     // The focused program's mark, including one made from this guide before its next refresh.
-    val focusedMark = focused?.let { f ->
-        f.programme?.let { p ->
-            rows.firstOrNull { it.channel.ref == f.channel.ref }?.let { row -> markOf(row, p) }
-        }
-    }
+    val markOfFocused: (Focused) -> ProgrammeRecording? = { f -> f.programme?.let { p -> markOf(f.row, p) } }
+    val readFocused = { focusedState.value }
+    // Up from the first row: the bar's ‹ (it stays focusable at the archive's end, only dimmed).
+    val barFocus = remember { FocusRequester() }
 
     Column(Modifier.fillMaxSize()) {
-        InfoPanel(focused, now, focusedMark)
+        // A phone keeps the panel above; a TV has the bar there and the details under the grid.
+        if (phone) FocusedDetails(readFocused, now, markOfFocused, strip = false)
         if (categories.isNotEmpty() || canEdit) {
             // Edit categories: on a TV right after All channels, never hundreds of presses away; on a
             // phone at the end of the row, outside its scroll so it stays in view.
-            Row(Modifier.padding(bottom = 6.dp), verticalAlignment = Alignment.CenterVertically) {
+            Row(Modifier.padding(top = if (phone) 0.dp else 10.dp, bottom = 6.dp), verticalAlignment = Alignment.CenterVertically) {
                 LazyRow(
                     contentPadding = PaddingValues(start = Gutter, end = if (phone && canEdit) 10.dp else Gutter),
                     horizontalArrangement = Arrangement.spacedBy(10.dp),
@@ -322,23 +341,45 @@ fun GuideScreen() {
             Centered(message!!)
             return@Column
         }
-        BoxWithConstraints(Modifier.fillMaxSize().padding(start = Gutter, end = if (LocalPhone.current) Gutter else 24.dp)) {
+        val latestStart = GuideWindow.latestStart(loadedEnd, Duration.ofMinutes(WINDOW_MINUTES))
+        if (!phone) {
+            val step = Duration.ofMinutes(TV_WINDOW_MINUTES)
+            val end = windowStart.plus(step)
+            // The legend only while a ↺ is on screen: a server without an archive never shows the mark.
+            // Only each row's programs in the window are looked at.
+            val showsReplay = remember(rows, windowStart, now) {
+                rows.any { r -> GuideWindow.overlapping(r.programmes, windowStart, end).any { it.replayable(now) } }
+            }
+            GuideBar(
+                label = GuideWindow.label(windowStart, end, now, ZoneId.systemDefault()),
+                canEarlier = GuideWindow.canPage(windowStart, false, step, minStart, latestStart),
+                canLater = GuideWindow.canPage(windowStart, true, step, minStart, latestStart),
+                showsReplay = showsReplay, now = now, earlier = barFocus,
+                onPage = { later -> windowStart = GuideWindow.page(windowStart, later, step, minStart, latestStart) },
+            )
+        }
+        BoxWithConstraints(
+            Modifier.fillMaxWidth().weight(1f).padding(start = Gutter, end = if (phone) Gutter else 24.dp),
+        ) {
             val gridWidth = maxWidth - ChannelColumn
             val perMinute = gridWidth / WINDOW_MINUTES.toFloat()
             val windowEnd = windowStart.plus(Duration.ofMinutes(WINDOW_MINUTES))
             Column {
                 val page = Duration.ofMinutes(WINDOW_MINUTES / 2)
-                val maxStart = floorHalfHour(now).plus(Duration.ofHours(12)).minus(Duration.ofMinutes(WINDOW_MINUTES))
-                TimeRuler(windowStart, perMinute, now, onPage = if (!LocalPhone.current) null else { forward ->
-                    windowStart = if (forward) minOf(windowStart.plus(page), maxStart) else maxOf(windowStart.minus(page), minStart)
+                TimeRuler(windowStart, perMinute, now, onPage = if (!phone) null else { forward ->
+                    windowStart = GuideWindow.page(windowStart, forward, page, minStart, latestStart)
                 })
-                LazyColumn(Modifier.fillMaxSize().focusRestorer(), state = listState, contentPadding = PaddingValues(bottom = 32.dp)) {
-                    itemsIndexed(rows, key = { _, r -> r.channel.ref }) { _, row ->
+                LazyColumn(
+                    Modifier.fillMaxSize().focusRestorer(), state = listState,
+                    contentPadding = PaddingValues(bottom = if (phone) 32.dp else 8.dp),
+                ) {
+                    itemsIndexed(rows, key = { _, r -> r.channel.ref }) { index, row ->
                         GuideRowView(
                             row = row, windowStart = windowStart, windowEnd = windowEnd, perMinute = perMinute,
                             now = now, minStart = minStart, pending = pending,
+                            upTo = if (index == 0 && !phone) barFocus else null,
                             onPendingDone = { pending = null },
-                            onFocus = { p -> focused = Focused(row.channel, p) },
+                            onFocus = { p -> focused = Focused(row, p) },
                             markOf = { p -> markOf(row, p) },
                             onLongPress = { p -> if (mayRecord(row, p) || markOf(row, p) != null) choice = RecordChoice(row, p) },
                             onShift = { start, focus -> windowStart = start; pending = row.channel.ref to focus },
@@ -357,6 +398,7 @@ fun GuideScreen() {
                 }
             }
         }
+        if (!phone) FocusedDetails(readFocused, now, markOfFocused, strip = true)
     }
 
     choice?.let { c ->
@@ -535,17 +577,34 @@ private fun EditCategoriesChip(requester: FocusRequester, onClick: () -> Unit) {
     Box(Modifier.focusRequester(requester)) { CategoryChip("Edit categories", selected = false, onClick = onClick) }
 }
 
+/** The details strip under a TV's grid: one height whatever is focused, so a focus move never re-lays out the grid. */
+private val StripHeight = 112.dp
+
+/**
+ * The focused program's story: title, time, channel, description, recording state and
+ * what's left of it. Over the grid on a phone ([strip] false), under it on a TV. Reads
+ * [focused] itself, so a focus move recomposes this and not the rows.
+ */
 @Composable
-private fun InfoPanel(f: Focused?, now: Instant, recording: ProgrammeRecording?) {
+private fun FocusedDetails(focused: () -> Focused?, now: Instant, markOf: (Focused) -> ProgrammeRecording?, strip: Boolean) {
     val brand = LocalBrand.current
-    Box(Modifier.fillMaxWidth().height(120.dp)) {
-        val p = f?.programme
-        if (!Portrait) Box(Modifier.align(Alignment.TopEnd).fillMaxHeight().width(sideRoom(380.dp) - 20.dp)) {
-            RemoteImage(p?.backdrop ?: p?.image, Modifier.fillMaxSize())
+    val f = focused()
+    val p = f?.programme
+    val art = p?.backdrop ?: p?.image
+    // The art follows focus once it rests: a fast run along a row doesn't fetch every still.
+    var still by remember { mutableStateOf(art) }
+    LaunchedEffect(art) {
+        if (strip) delay(200)
+        still = art
+    }
+    val artWidth = if (strip) 260.dp else sideRoom(380.dp) - 20.dp
+    Box(Modifier.fillMaxWidth().height(if (strip) StripHeight else 120.dp)) {
+        if (!Portrait) Box(Modifier.align(Alignment.TopEnd).fillMaxHeight().width(artWidth)) {
+            RemoteImage(still, Modifier.fillMaxSize(), size = ArtSize.Wide)
             Box(Modifier.fillMaxSize().background(Brush.horizontalGradient(0f to brand.background, 1f to Color.Transparent)))
-            Box(Modifier.fillMaxSize().background(Brush.verticalGradient(0.6f to Color.Transparent, 1f to brand.background)))
+            if (!strip) Box(Modifier.fillMaxSize().background(Brush.verticalGradient(0.6f to Color.Transparent, 1f to brand.background)))
         }
-        Column(Modifier.padding(start = Gutter, top = 10.dp, end = sideRoom(380.dp))) {
+        Column(Modifier.padding(start = Gutter, top = if (strip) 8.dp else 10.dp, end = if (strip) artWidth else sideRoom(380.dp))) {
             if (f == null) {
                 Text("Live TV", style = MaterialTheme.typography.headlineMedium, color = brand.text)
                 Text("Pick a program on now to watch it, or one in the archive to watch from its start.", style = MaterialTheme.typography.bodyMedium, color = brand.textMuted)
@@ -567,11 +626,63 @@ private fun InfoPanel(f: Focused?, now: Instant, recording: ProgrammeRecording?)
                     start.isAfter(now) -> "${Format.span(start, p.stopAt)}  ·  starts in ${Format.minutes(Duration.between(now, start).toMillis())}"
                     else -> Format.span(start, p.stopAt)
                 }
-                val state = recording?.let { "  ·  ${recordingLabel(it.state)}" }.orEmpty()
+                val state = markOf(f)?.let { "  ·  ${recordingLabel(it.state)}" }.orEmpty()
                 Text(label + state, style = MaterialTheme.typography.bodySmall, color = brand.textMuted)
-                (p.description ?: p.subtitle)?.let { Text(it, style = MaterialTheme.typography.bodySmall, color = brand.text, maxLines = 2, overflow = TextOverflow.Ellipsis) }
+                // One line in the strip: its height is fixed.
+                (p.description ?: p.subtitle)?.let {
+                    Text(it, style = MaterialTheme.typography.bodySmall, color = brand.text, maxLines = if (strip) 1 else 2, overflow = TextOverflow.Ellipsis)
+                }
             }
         }
+    }
+}
+
+/**
+ * The bar over a TV's grid: ‹ the day and the two hours on screen ›, the ↺ legend
+ * while the mark shows, and the clock. The arrows stay focusable at the end of what
+ * the server keeps (dimmed, doing nothing), so focus never drops off a disabled one.
+ */
+@Composable
+private fun GuideBar(
+    label: String,
+    canEarlier: Boolean,
+    canLater: Boolean,
+    showsReplay: Boolean,
+    now: Instant,
+    earlier: FocusRequester,
+    onPage: (later: Boolean) -> Unit,
+) {
+    val brand = LocalBrand.current
+    Row(Modifier.fillMaxWidth().height(44.dp).padding(start = Gutter, end = 24.dp), verticalAlignment = Alignment.CenterVertically) {
+        BarArrow("‹", "Earlier", canEarlier, Modifier.focusRequester(earlier)) { onPage(false) }
+        // A width of its own, so › doesn't slide about as the label's length changes.
+        Text(
+            label, style = MaterialTheme.typography.titleMedium, color = brand.text, textAlign = TextAlign.Center, maxLines = 1,
+            modifier = Modifier.widthIn(min = 320.dp).padding(horizontal = 12.dp).testTag("guide-day"),
+        )
+        BarArrow("›", "Later", canLater) { onPage(true) }
+        Spacer(Modifier.weight(1f))
+        if (showsReplay) {
+            Text("↺ Watch from the start", style = MaterialTheme.typography.labelMedium, color = brand.textMuted)
+            Spacer(Modifier.width(24.dp))
+        }
+        Text(Format.time(now), style = MaterialTheme.typography.titleMedium, color = brand.text, modifier = Modifier.testTag("guide-clock"))
+    }
+}
+
+@Composable
+private fun BarArrow(text: String, label: String, enabled: Boolean, modifier: Modifier = Modifier, onClick: () -> Unit) {
+    val brand = LocalBrand.current
+    Surface(
+        onClick = { if (enabled) onClick() },
+        modifier = modifier.size(48.dp, 36.dp).semantics { contentDescription = label },
+        shape = ClickableSurfaceDefaults.shape(RoundedCornerShape(8.dp)),
+        colors = ClickableSurfaceDefaults.colors(
+            containerColor = brand.surface, contentColor = if (enabled) brand.text else brand.textMuted.copy(alpha = 0.4f),
+            focusedContainerColor = brand.focus, focusedContentColor = if (enabled) brand.background else brand.background.copy(alpha = 0.5f),
+        ),
+    ) {
+        Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) { Text(text, style = MaterialTheme.typography.titleMedium) }
     }
 }
 
@@ -595,7 +706,19 @@ private fun TimeRuler(windowStart: Instant, perMinute: Dp, now: Instant, onPage:
         }
         val nowMinutes = Duration.between(windowStart, now).toMinutes()
         if (nowMinutes in 0 until WINDOW_MINUTES) {
-            Box(Modifier.offset(x = ChannelColumn + perMinute * nowMinutes.toFloat() - 4.dp, y = 18.dp).size(8.dp).clip(RoundedCornerShape(4.dp)).background(brand.live))
+            val x = ChannelColumn + perMinute * nowMinutes.toFloat()
+            if (onPage != null) {
+                Box(Modifier.offset(x = x - 4.dp, y = 18.dp).size(8.dp).clip(RoundedCornerShape(4.dp)).background(brand.live))
+            } else {
+                // A TV's NOW pill, centered over the line drawn down every row.
+                Text(
+                    "NOW", style = MaterialTheme.typography.labelSmall, color = brand.liveText,
+                    modifier = Modifier.offset(x = x).layout { m, c ->
+                        val pl = m.measure(c)
+                        layout(pl.width, pl.height) { pl.place(-pl.width / 2, 0) }
+                    }.padding(top = 4.dp).clip(RoundedCornerShape(8.dp)).background(brand.live).padding(horizontal = 6.dp, vertical = 1.dp),
+                )
+            }
         }
     }
 }
@@ -609,6 +732,8 @@ private fun GuideRowView(
     now: Instant,
     minStart: Instant,
     pending: Pair<String, String>?,
+    /** Where Up goes from this row's programs: the bar, for the first row on a TV. */
+    upTo: FocusRequester?,
     onPendingDone: () -> Unit,
     onFocus: (Programme?) -> Unit,
     markOf: (Programme) -> ProgrammeRecording?,
@@ -637,7 +762,7 @@ private fun GuideRowView(
             if (visible.isEmpty()) {
                 Cell(
                     title = "No guide information", subtitle = null, x = 0.dp, width = perMinute * WINDOW_MINUTES.toFloat(),
-                    state = CellState.Live, progress = null, requester = remember { FocusRequester() },
+                    state = CellState.Live, progress = null, requester = remember { FocusRequester() }, up = upTo,
                     onFocus = { onFocus(null) }, onClick = { onPlay(null) }, onKey = { false },
                 )
             }
@@ -659,6 +784,7 @@ private fun GuideRowView(
                     x = x, width = w, state = state,
                     progress = if (state == CellState.Live) fraction(from, to, now) else null,
                     requester = requester,
+                    up = upTo,
                     mark = markOf(p)?.state,
                     onFocus = { onFocus(p) },
                     onClick = { onPlay(p) },
@@ -718,6 +844,8 @@ private fun Cell(
     /** The program's recording state, for its red dot (a ring for a series rule's). */
     mark: String? = null,
     onLongClick: (() -> Unit)? = null,
+    /** Where Up goes instead of the nearest thing above (the first row's way to the bar). */
+    up: FocusRequester? = null,
 ) {
     val brand = LocalBrand.current
     val shape = RoundedCornerShape(8.dp)
@@ -731,6 +859,7 @@ private fun Cell(
         onLongClick = onLongClick,
         modifier = Modifier.offset(x = x).width((width - 4.dp).coerceAtLeast(8.dp)).fillMaxHeight()
             .focusRequester(requester)
+            .then(up?.let { target -> Modifier.focusProperties { this.up = target } } ?: Modifier)
             .tapOrHold(onLongClick?.let { l -> { onFocus(); l() } }) { onFocus(); onClick() }
             .onFocusChanged { if (it.isFocused) onFocus() }
             .onPreviewKeyEvent { e -> e.type == KeyEventType.KeyDown && onKey(e.key) },
@@ -750,6 +879,10 @@ private fun Cell(
                     if (mark != null && mark != "failed") {
                         val dot = Modifier.padding(end = 6.dp).size(9.dp).semantics { contentDescription = recordingLabel(mark) }
                         Box(if (mark == "series") dot.border(2.dp, brand.live, CircleShape) else dot.clip(CircleShape).background(brand.live))
+                    }
+                    // Plays from the start (the archive): the mark the bar's legend explains.
+                    if (state == CellState.Replay) {
+                        Text("↺", style = MaterialTheme.typography.titleSmall, modifier = Modifier.padding(end = 6.dp).semantics { contentDescription = "Watch from the start" })
                     }
                     Text(title, style = MaterialTheme.typography.titleSmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
                 }

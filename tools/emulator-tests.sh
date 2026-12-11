@@ -25,7 +25,7 @@ adb install -r -t "$app" >/dev/null
 adb install -r -t "$tests" >/dev/null
 adb shell input keyevent WAKEUP || true
 out=$(adb shell am instrument -w -r "$pkg.test/androidx.test.runner.AndroidJUnitRunner" | tr -d '\r')
-printf '%s\n' "$out" | grep -E '^INSTRUMENTATION_STATUS: test=|^INSTRUMENTATION_STATUS_CODE: -?[0-9]|^OK|^FAILURES|^Tests run|INSTRUMENTATION_FAILED|shortMsg' || true
+printf '%s\n' "$out" | grep -E '^INSTRUMENTATION_STATUS: test=|^INSTRUMENTATION_STATUS: hitches=|^INSTRUMENTATION_STATUS_CODE: -?[0-9]|^OK|^FAILURES|^Tests run|INSTRUMENTATION_FAILED|shortMsg' || true
 if ! printf '%s\n' "$out" | grep -q '^OK ('; then
   printf '%s\n' "$out" | grep -A15 '^INSTRUMENTATION_STATUS: stack=' | head -80
   exit 1

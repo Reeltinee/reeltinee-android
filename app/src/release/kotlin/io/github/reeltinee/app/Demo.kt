@@ -8,7 +8,7 @@ import okhttp3.OkHttpClient
 object Demo {
     const val SERVER = ""
 
-    data class Mode(val signedIn: Boolean, val noServer: Boolean, val sunset: Boolean, val pairPolls: Int = 0)
+    data class Mode(val signedIn: Boolean, val noServer: Boolean, val sunset: Boolean, val pairPolls: Int = 0, val longRows: Boolean = false)
 
     fun mode(intent: Intent?): Mode? = null
 

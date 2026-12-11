@@ -37,7 +37,7 @@ class GuideCategoryOrderTest {
             CategoryList.serializer(),
             """{"categories":[{"id":"a","name":"News","kind":"channel","items":4,"hidden":true,"source":{"id":"s","name":"Cable"}},{"id":"b","name":"Kids"}]}""",
         ).categories
-        assertEquals(Category("a", "News", true, CategorySource("Cable")), all[0])
+        assertEquals(Category("a", "News", true, CategorySource("Cable"), items = 4), all[0])
         assertNull(all[1].hidden)
         assertEquals(listOf(GuideCategoryPref("a", true), GuideCategoryPref("b", false)), GuideCategoryOrder.prefs(all))
     }

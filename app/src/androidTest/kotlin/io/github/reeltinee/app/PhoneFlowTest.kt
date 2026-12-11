@@ -66,7 +66,7 @@ class PhoneFlowTest {
         launch()
         waitFor("Continue Watching")
         tap("Library")
-        waitFor("Recently added")
+        waitFor("Trending now")
         tap("Live TV")
         waitFor("All channels")
         tap("Settings")
@@ -145,12 +145,12 @@ class PhoneFlowTest {
         launch()
         waitFor("Continue Watching")
         tap("Library")
-        waitFor("Recently added")
+        waitFor("Trending now")
         scenario!!.onActivity { it.requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_PORTRAIT }
         Thread.sleep(1500)
-        waitFor("Recently added")
+        waitFor("Trending now")
         scenario!!.onActivity { it.requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_LANDSCAPE }
         Thread.sleep(1500)
-        waitFor("Recently added")
+        waitFor("Trending now")
     }
 }

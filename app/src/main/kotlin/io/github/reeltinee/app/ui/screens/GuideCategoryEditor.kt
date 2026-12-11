@@ -97,6 +97,30 @@ class GuideCategoryEditor(
         enqueue(null)
     }
 
+    /**
+     * Sort › By name: every category by name, the hidden ones kept hidden; with none hidden, the
+     * default (the server's name order) is saved instead of a list.
+     */
+    fun sortByName() {
+        scope.launch {
+            if (list == null) {
+                try {
+                    val fresh = loadAll()
+                    confirmed = fresh
+                    list = fresh
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    onError(e)
+                    error = LOAD_FAILED
+                    return@launch
+                }
+            }
+            val current = list ?: return@launch
+            if (current.none { it.hidden == true }) reset() else change(current.sortedBy { it.name.lowercase() })
+        }
+    }
+
     private fun enqueue(next: List<Category>?) {
         changes++
         pending = Save(changes, next)

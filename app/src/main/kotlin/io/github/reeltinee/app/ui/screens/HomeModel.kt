@@ -49,9 +49,35 @@ object HomeModel {
      * Your channels (owner, 2026-12-01): the favorite channels, then the ones watched most
      * (recent_channels), then the most watched (on_now's order), so the row stays filled.
      */
-    fun yourChannelRefs(home: HomeRows?): List<String> =
+    fun yourChannelRefs(home: HomeRows?, taken: Set<String> = emptySet()): List<String> =
         (channels(home, "favorites") + channels(home, "recent_channels") + channels(home, "on_now"))
-            .distinct().take(YOUR_CHANNELS_MAX)
+            .distinct().filter { it !in taken }.take(YOUR_CHANNELS_MAX)
+
+    /** Recent channels: the server's recent_channels (watched last, on every device). */
+    fun recentChannelRefs(home: HomeRows?): List<String> = channels(home, "recent_channels").distinct().take(YOUR_CHANNELS_MAX)
+
+    /** Favorite channels: the favorites row's channels. */
+    fun favoriteChannelRefs(home: HomeRows?): List<String> = channels(home, "favorites").distinct().take(YOUR_CHANNELS_MAX * 2)
+
+    /**
+     * The channels Your channels leaves out: those the Recent and Favorite channels rows show,
+     * when they're shown, so no channel is in two of these rows (as on Apple TV).
+     */
+    fun channelsTaken(home: HomeRows?, shown: Collection<String>): Set<String> =
+        ((if (HomeRowOrder.RECENT_CHANNELS in shown) recentChannelRefs(home) else emptyList()) +
+            (if (HomeRowOrder.FAVORITE_CHANNELS in shown) favoriteChannelRefs(home) else emptyList())).toSet()
+
+    /**
+     * Trending movies (kind "movie") or shows ("series"): the items of that kind in the sources'
+     * trending shelves (Home's shelf_<source>_<shelf> rows whose name says trending, such as
+     * AIOStreams's), once each, in the server's order. Empty when no source has trending shelves.
+     */
+    fun trending(home: HomeRows?, kind: String): List<LibraryItem> =
+        home?.rows.orEmpty()
+            .filter { it.id.startsWith("shelf_") && it.title.contains("trending", ignoreCase = true) }
+            .flatMap { it.items }
+            .filter { it.kind == kind }
+            .distinctBy { it.ref }
 
     /** Wider than tall by this much counts as landscape (a 4:3 frame is 1.33), as on the web. */
     const val LANDSCAPE = 1.2f
@@ -101,8 +127,8 @@ object HomeModel {
     }
 
     /** Your channels live now. A channel live in Continue Watching stays here too (owner, 2026-12-01). */
-    fun yourChannels(home: HomeRows?, nn: Map<String, NowNext>, now: Instant): List<Card.Live> =
-        liveCards(yourChannelRefs(home), nn, now)
+    fun yourChannels(home: HomeRows?, nn: Map<String, NowNext>, now: Instant, taken: Set<String> = emptySet()): List<Card.Live> =
+        liveCards(yourChannelRefs(home, taken), nn, now)
 
     /** Start a series: start_series (unwatched series from the libraries, best rated first), less those unfinished. */
     fun startSeries(home: HomeRows?): List<LibraryItem> {

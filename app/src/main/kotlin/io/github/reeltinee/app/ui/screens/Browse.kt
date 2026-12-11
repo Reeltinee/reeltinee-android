@@ -60,9 +60,20 @@ import io.github.reeltinee.app.ui.Route
 import io.github.reeltinee.app.ui.Shelf
 import io.github.reeltinee.app.ui.WideCard
 import io.github.reeltinee.app.ui.load
+import io.github.reeltinee.app.api.HomeRows
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.async
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.collectLatest
+import androidx.compose.runtime.snapshotFlow
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.ui.focus.onFocusChanged
+import io.github.reeltinee.app.ui.ArtSize
+import io.github.reeltinee.app.ui.LocalPhone
+import io.github.reeltinee.app.ui.Caption
 import java.time.Instant
 
 /** What the immersive area shows for the focused card. */
@@ -79,7 +90,11 @@ data class Hero(
 enum class RowStyle { Posters, Wide, Channels }
 
 @Immutable
-data class BrowseRow(val key: String, val title: String, val items: List<LibraryItem>, val style: RowStyle)
+data class BrowseRow(
+    val key: String, val title: String, val items: List<LibraryItem>, val style: RowStyle,
+    /** Shown beside the title ("Top rated 40"), for the Films and Shows tabs' first rows. */
+    val count: Int? = null,
+)
 
 private fun heroOf(item: LibraryItem, now: Instant): Hero {
     if (item.isChannel) {
@@ -112,32 +127,125 @@ fun BrowseScreen(rows: List<BrowseRow>, empty: String?) {
     val brand = LocalBrand.current
     val nav = LocalNav.current
     val client = LocalServices.current.client
-    var focused by remember { mutableStateOf<LibraryItem?>(null) }
+    // The focused card, read only by the hero and the backdrop once focus rests (Fjord parity,
+    // section C): a held D-pad redraws neither the page nor the rows.
+    val focus = remember { FocusedCard() }
+    LaunchedEffect(focus) { focus.settle() }
     val details = remember { mutableStateMapOf<String, Pair<String?, String?>>() }
     val now = remember { Instant.now() }
-
+    val first = rows.firstOrNull()?.items?.firstOrNull()
     // The first card leads until something is focused.
-    val lead = focused ?: rows.firstOrNull()?.items?.firstOrNull()
-    var hero = lead?.let { heroOf(it, now) }
-    if (lead != null && !lead.isChannel) {
-        details[lead.ref]?.let { (backdrop, overview) -> hero = hero?.copy(image = backdrop ?: lead.image, overview = overview) }
+    val heroFor: (LibraryItem?) -> Hero? = { lead ->
+        var hero = lead?.let { heroOf(it, now) }
+        if (lead != null && !lead.isChannel) {
+            details[lead.ref]?.let { (backdrop, overview) -> hero = hero?.copy(image = backdrop ?: lead.image, overview = overview) }
+        }
+        hero
     }
-    // A short pause before asking for the art, so a fast scroll doesn't ask for every card.
-    LaunchedEffect(lead?.ref) {
-        val item = lead ?: return@LaunchedEffect
-        if (item.isChannel || details.containsKey(item.ref)) return@LaunchedEffect
-        delay(250)
-        nav.load { client.item(item.ref) }.onSuccess { details[item.ref] = it.backdrop to it.overview }
+    // Asked once focus rests on a card, so a fast scroll doesn't ask for every card.
+    LaunchedEffect(focus, first) {
+        snapshotFlow { focus.rested as? LibraryItem ?: first }.collectLatest { item ->
+            if (item == null || item.isChannel || details.containsKey(item.ref)) return@collectLatest
+            delay(100)
+            nav.load { client.item(item.ref) }.onSuccess { details[item.ref] = it.backdrop to it.overview }
+        }
     }
 
     Box(Modifier.fillMaxSize()) {
-        Backdrop(hero?.image)
+        RestedBackdrop { heroFor(focus.rested as? LibraryItem ?: first)?.image }
         if (rows.isEmpty()) {
             Centered(empty ?: "Loading…")
             return@Box
         }
         Column(Modifier.fillMaxSize()) {
-            AnimatedContent(hero, transitionSpec = { fadeIn() togetherWith fadeOut() }, label = "hero") { h ->
+            HeroText { heroFor(focus.rested as? LibraryItem ?: first) }
+            
+            val list = rememberLazyListState()
+            // Coming down from the tabs lands on the first card, as on Google TV; coming back, where it was.
+            val first = remember { FocusRequester() }
+            // Rows added above (Home's shelves arriving late): the list keeps its place by key, so
+            // focus stays on its card; with focus elsewhere it goes back to the top to show them.
+            var listFocused by remember { mutableStateOf(false) }
+            val topKey = rows.firstOrNull()?.key
+            LaunchedEffect(topKey) { if (!listFocused && list.firstVisibleItemIndex > 0) list.scrollToItem(0) }
+            LazyColumn(
+                state = list,
+                modifier = Modifier.fillMaxSize().onFocusChanged { listFocused = it.hasFocus }.focusRestorer(first).fadeTop(),
+                contentPadding = PaddingValues(top = 8.dp, bottom = 48.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                items(rows.distinctBy { it.key }, key = { it.key }) { row ->
+                    val lineup = remember(row) { row.items.filter { it.isChannel }.map { it.asChannel() } }
+                    val cards = remember(row) { row.items.distinctBy { it.ref } }
+                    // The row's focused card, read only by its caption.
+                    val at = remember { mutableIntStateOf(0) }
+                    val wide = row.style != RowStyle.Posters
+                    val phone = LocalPhone.current
+                    Shelf(
+                        row.title, Modifier.focusRestorer(),
+                        caption = if (wide && !phone) { { cards.getOrNull(at.intValue)?.let { browseCaption(it, row.style) } } } else null,
+                        art = remember(cards) { cards.take(16).map { if (row.style == RowStyle.Channels) it.now?.let { p -> HomeModel.liveArt(p).path } else it.image } },
+                        artSize = if (wide) ArtSize.Wide else ArtSize.Poster,
+                        count = row.count,
+                    ) {
+                        itemsIndexed(cards, key = { _, it -> it.ref }) { index, item ->
+                            val entry = if (row.key == rows.first().key && index == 0) Modifier.focusRequester(first) else Modifier
+                            val open = {
+                                when {
+                                    item.isChannel -> nav.open(Route.Player(Play.Live(item.asChannel(), lineup)))
+                                    item.kind == "episode" || (row.style == RowStyle.Wide && item.playable) ->
+                                        nav.open(Route.Player(Play.Title(item.ref, item.title, item.seriesTitle, item.positionMs ?: 0, item.image, item.kind == "episode")))
+                                    else -> nav.open(Route.Detail(item.ref))
+                                }
+                            }
+                            Box(Modifier.onFocusChanged { if (it.hasFocus && at.intValue != index) at.intValue = index }) { when (row.style) {
+                                RowStyle.Posters -> PosterCard(item, onClick = open, onFocus = { focus.value = item }, modifier = entry)
+                                RowStyle.Wide -> WideCard(
+                                    title = item.title,
+                                    subtitle = if (item.kind == "episode" && (item.positionMs ?: 0) <= 0) item.seriesTitle
+                                        else item.durationMs?.let { d -> "${Format.minutes((d - (item.positionMs ?: 0)).coerceAtLeast(0))} left" },
+                                    image = details[item.ref]?.first ?: item.image,
+                                    onClick = open, onFocus = { focus.value = item }, progress = item.watched, modifier = entry, captions = LocalPhone.current,
+                                )
+                                RowStyle.Channels -> WideCard(
+                                    title = item.now?.title ?: item.title,
+                                    subtitle = listOfNotNull(item.asChannel().numberText, item.title).joinToString("  "),
+                                    image = item.now?.let { HomeModel.liveArt(it).path },
+                                    imageLandscapeOnly = item.now?.let { HomeModel.liveArt(it).landscapeOnly } ?: false,
+                                    onClick = open, onFocus = { focus.value = item },
+                                    progress = item.now?.let { p -> fraction(p.startAt, p.stopAt, now) },
+                                    badge = "LIVE", logo = item.image, modifier = entry, captions = LocalPhone.current,
+                                )
+                            } }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+/** A wide or channel card's caption, as its card used to say under it. */
+private fun browseCaption(item: LibraryItem, style: RowStyle): Caption = when (style) {
+    RowStyle.Channels -> Caption(item.now?.title ?: item.title, listOfNotNull(item.asChannel().numberText, item.title).joinToString("  "))
+    else -> Caption(
+        item.title,
+        if (item.kind == "episode" && (item.positionMs ?: 0) <= 0) item.seriesTitle
+        else item.durationMs?.let { d -> "${Format.minutes((d - (item.positionMs ?: 0)).coerceAtLeast(0))} left" },
+    )
+}
+
+/** The backdrop of the card focus rested on. */
+@Composable
+private fun RestedBackdrop(image: () -> String?) {
+    Backdrop(image())
+}
+
+/** The hero text for the card focus rested on. */
+@Composable
+private fun HeroText(hero: () -> Hero?) {
+    val brand = LocalBrand.current
+    AnimatedContent(hero(), transitionSpec = { fadeIn() togetherWith fadeOut() }, label = "hero") { h ->
                 Column(Modifier.fillMaxWidth().height(176.dp).padding(start = Gutter, top = 16.dp, end = sideRoom(420.dp))) {
                     if (h == null) return@Column
                     Row {
@@ -151,53 +259,6 @@ fun BrowseScreen(rows: List<BrowseRow>, empty: String?) {
                     h.overview?.let { Text(it, style = MaterialTheme.typography.bodyMedium, color = brand.text, maxLines = 3, overflow = TextOverflow.Ellipsis) }
                 }
             }
-            val list = rememberLazyListState()
-            // Coming down from the tabs lands on the first card, as on Google TV; coming back, where it was.
-            val first = remember { FocusRequester() }
-            LazyColumn(
-                state = list,
-                modifier = Modifier.fillMaxSize().focusRestorer(first).fadeTop(),
-                contentPadding = PaddingValues(top = 8.dp, bottom = 48.dp),
-                verticalArrangement = Arrangement.spacedBy(8.dp),
-            ) {
-                items(rows.distinctBy { it.key }, key = { it.key }) { row ->
-                    val lineup = remember(row) { row.items.filter { it.isChannel }.map { it.asChannel() } }
-                    Shelf(row.title, Modifier.focusRestorer()) {
-                        itemsIndexed(row.items.distinctBy { it.ref }, key = { _, it -> it.ref }) { index, item ->
-                            val entry = if (row.key == rows.first().key && index == 0) Modifier.focusRequester(first) else Modifier
-                            val open = {
-                                when {
-                                    item.isChannel -> nav.open(Route.Player(Play.Live(item.asChannel(), lineup)))
-                                    item.kind == "episode" || (row.style == RowStyle.Wide && item.playable) ->
-                                        nav.open(Route.Player(Play.Title(item.ref, item.title, item.seriesTitle, item.positionMs ?: 0, item.image, item.kind == "episode")))
-                                    else -> nav.open(Route.Detail(item.ref))
-                                }
-                            }
-                            when (row.style) {
-                                RowStyle.Posters -> PosterCard(item, onClick = open, onFocus = { focused = item }, modifier = entry)
-                                RowStyle.Wide -> WideCard(
-                                    title = item.title,
-                                    subtitle = if (item.kind == "episode" && (item.positionMs ?: 0) <= 0) item.seriesTitle
-                                        else item.durationMs?.let { d -> "${Format.minutes((d - (item.positionMs ?: 0)).coerceAtLeast(0))} left" },
-                                    image = details[item.ref]?.first ?: item.image,
-                                    onClick = open, onFocus = { focused = item }, progress = item.watched, modifier = entry,
-                                )
-                                RowStyle.Channels -> WideCard(
-                                    title = item.now?.title ?: item.title,
-                                    subtitle = listOfNotNull(item.asChannel().numberText, item.title).joinToString("  "),
-                                    image = item.now?.let { HomeModel.liveArt(it).path },
-                                    imageLandscapeOnly = item.now?.let { HomeModel.liveArt(it).landscapeOnly } ?: false,
-                                    onClick = open, onFocus = { focused = item },
-                                    progress = item.now?.let { p -> fraction(p.startAt, p.stopAt, now) },
-                                    badge = "LIVE", logo = item.image, modifier = entry,
-                                )
-                            }
-                        }
-                    }
-                }
-            }
-        }
-    }
 }
 
 fun fraction(a: Instant, b: Instant, now: Instant): Float {
@@ -215,8 +276,30 @@ fun streamRows(landing: LibraryLanding?): List<BrowseRow> =
         .map { BrowseRow("stream-${it.id}", it.title, it.items, RowStyle.Posters) }
 
 /**
- * Films or series as Google TV shows a catalog: recently added, top rated, what streams
- * (the web's and iOS's Stream now shelves), then a shelf per genre.
+ * The Films or Shows tab's first rows, as on Apple TV, each with its count: Trending now (the
+ * sources' trending shelves of [kind], when a source has them), Top rated ([topRated], the
+ * server's titles by rating), then each "Because you watched" row for a title of [kind]. A row
+ * with nothing in it is left out.
+ */
+fun kindShelves(home: HomeRows?, kind: String, topRated: List<LibraryItem>): List<BrowseRow> {
+    val out = mutableListOf<BrowseRow>()
+    val trending = HomeModel.trending(home, kind)
+    if (trending.isNotEmpty()) out += BrowseRow("trending", "Trending now", trending, RowStyle.Posters, trending.size)
+    val rated = topRated.distinctBy { it.ref }
+    if (rated.isNotEmpty()) out += BrowseRow("rating", "Top rated", rated, RowStyle.Posters, rated.size)
+    for (b in HomeModel.becauseRows(home)) {
+        val because = home?.rows?.firstOrNull { it.id == b.id }?.because ?: continue
+        if (because.kind != kind) continue
+        val items = b.items.distinctBy { it.ref }
+        out += BrowseRow("because-${b.id}", b.title, items, RowStyle.Posters, items.size)
+    }
+    return out
+}
+
+/**
+ * Films or series as Google TV shows a catalog: Trending now, Top rated and Because you
+ * watched (kindShelves), recently added, what streams (the web's and iOS's Stream now
+ * shelves), then a shelf per genre.
  */
 @Composable
 fun LibraryScreen(path: String, key: String) {
@@ -226,32 +309,48 @@ fun LibraryScreen(path: String, key: String) {
     var empty by remember(key) { mutableStateOf<String?>(null) }
     LaunchedEffect(client, key) {
         val kind = if (path == "movies") "movie" else "series"
-        val out = mutableListOf<BrowseRow>()
-        // Asked together, shown in order: Recently added, Top rated, Stream now, then the genres' shelves.
+        // Asked together, each shown as it comes, in order: Trending now, Top rated, Because you
+        // watched (kindShelves), then Recently added, Stream now and the genres' shelves.
+        var home: HomeRows? = null
+        var topRated = emptyList<LibraryItem>()
+        val rest = mutableListOf<BrowseRow>()
+        // All on the main thread, so the asks below never write these at once.
+        fun show() { rows = kindShelves(home, kind, topRated) + rest }
         coroutineScope {
             val added = async { nav.load { client.titles(path, "added") } }
             val rated = async { nav.load { client.titles(path, "rating") } }
             val landingAsk = async { nav.load { client.landing(kind) } }
-            added.await().onSuccess { if (it.items.isNotEmpty()) out += BrowseRow("added", "Recently added", it.items, RowStyle.Posters) }
+            launch { topRated = rated.await().getOrNull()?.items.orEmpty(); show() }
+            // Home's rows hold the trending shelves and Because you watched: they join at the top when
+            // Home answers, never holding the other rows. A slow or failing Home leaves them out quietly.
+            launch {
+                home = withTimeoutOrNull(HOME_WAIT_MS) {
+                    try { client.home() } catch (e: CancellationException) { throw e } catch (_: Exception) { null }
+                }
+                if (home != null) show()
+            }
+            added.await().onSuccess { if (it.items.isNotEmpty()) rest += BrowseRow("added", "Recently added", it.items, RowStyle.Posters) }
                 .onFailure { empty = it.message ?: "Couldn't reach your server." }
-            rated.await().onSuccess { if (it.items.isNotEmpty()) out += BrowseRow("rating", "Top rated", it.items, RowStyle.Posters) }
-            rows = out.toList()
+            show()
             val landing = landingAsk.await().getOrNull()
-            out += streamRows(landing)
-            rows = out.toList()
+            rest += streamRows(landing)
+            show()
             val genres = landing?.genres.orEmpty().sortedByDescending { it.count ?: 0 }.take(8)
             val shelves = genres.map { g -> g to async { nav.load { client.titles(path, "rating", genre = g.name) } } }
             for ((g, shelf) in shelves) {
                 shelf.await().onSuccess {
-                    if (it.items.isNotEmpty()) { out += BrowseRow("g-${g.name}", g.name, it.items, RowStyle.Posters); rows = out.toList() }
+                    if (it.items.isNotEmpty()) { rest += BrowseRow("g-${g.name}", g.name, it.items, RowStyle.Posters); show() }
                 }
             }
         }
-        if (out.isEmpty() && empty == null) empty = if (path == "movies") "No films on your server yet." else "No shows on your server yet."
+        if (rows.isEmpty() && empty == null) empty = if (path == "movies") "No films on your server yet." else "No shows on your server yet."
     }
     BrowseScreen(rows, empty)
 }
 
+
+/** How long the Films and Shows tabs wait for Home's rows before leaving their shelves out. */
+private const val HOME_WAIT_MS = 4_000L
 
 /** Rows scrolled up under the hero fade out instead of being cut through their titles. */
 fun Modifier.fadeTop(): Modifier = this

@@ -122,6 +122,7 @@ fun SettingsScreen(session: Session) {
     val guideCategories = LocalGuideCategories.current
     LaunchedEffect(guideCategories) { guideCategories.checkSupport() }
     val openGuideCategories = { nav.open(Route.GuideCategories) }
+    val live = LocalLiveTvPrefs.current
     Row(Modifier.fillMaxSize().padding(horizontal = Gutter, vertical = 16.dp)) {
         LazyColumn((if (phone) Modifier.fillMaxWidth() else Modifier.width(520.dp)).testTag("settings.list"), verticalArrangement = Arrangement.spacedBy(8.dp), contentPadding = PaddingValues(bottom = 32.dp)) {
             item { Header(if (phone) "People on this phone" else "People on this TV") }
@@ -144,6 +145,28 @@ fun SettingsScreen(session: Session) {
                         selected = session.theme == t, onClick = { session.chooseTheme(t) }, colors = colors, modifier = Modifier.tap { session.chooseTheme(t) },
                         headlineContent = { Text(t.label) },
                         trailingContent = { RadioButton(selected = session.theme == t, onClick = null) },
+                    )
+                }
+            }
+            // Live TV on a TV: where the tab opens, and what Up and Down do in the player.
+            if (live != null && !phone) {
+                item { Header("Live TV") }
+                LiveTvPrefs.STARTS.forEach { start ->
+                    item(key = "live-start-$start") {
+                        ListItem(
+                            selected = live.start == start, onClick = { live.chooseStart(start) }, colors = colors, modifier = Modifier.tap { live.chooseStart(start) },
+                            headlineContent = { Text("Open Live TV on $start") },
+                            trailingContent = { RadioButton(selected = live.start == start, onClick = null) },
+                        )
+                    }
+                }
+                item(key = "live-surfing") {
+                    val toggle = { live.chooseSurfing(!live.surfing) }
+                    ListItem(
+                        selected = false, onClick = toggle, colors = colors, modifier = Modifier.tap(toggle),
+                        headlineContent = { Text("Channel surfing") },
+                        supportingContent = { Text("Up and Down change channel in the player. Off: Down opens the channel list.") },
+                        trailingContent = { Switch(checked = live.surfing, onCheckedChange = null) },
                     )
                 }
             }

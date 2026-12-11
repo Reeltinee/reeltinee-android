@@ -131,8 +131,38 @@ class HomeRowOrderTest {
         assertEquals(setOf("future_row", "todays_pick"), sent.filter { it.hidden }.map { it.id }.toSet())
     }
 
-    @Test fun readyForYouIsSecondByDefaultAndHideableAndMovableLikeAnyRow() {
-        assertEquals(listOf("continue_watching", "ready_for_you"), HomeRowOrder.DEFAULT.take(2))
+    /**
+     * The channel and trending rows (issue 176, server PR 467): straight after Continue Watching on a
+     * server whose list names them, never on one that doesn't (it would drop a person's choice of
+     * them), labeled in American English, and hidden and moved like any row.
+     */
+    @Test fun channelAndTrendingRowsNeedAServerThatKnowsThem() {
+        val four = listOf("recent_channels", "favorite_channels", "trending_movies", "trending_shows")
+        assertEquals(listOf("Recent channels", "Favorite channels", "Trending movies", "Trending shows"), four.map(HomeRowOrder::label))
+        assertEquals(four, HomeRowOrder.DEFAULT.subList(1, 5))
+        assertEquals(emptyList<String>(), ids(HomeRowOrder.resolve(null)).filter { it in four })
+        assertEquals(emptyList<String>(), ids(HomeRowOrder.resolve(defaultIds.map { HomeRowPref(it) })).filter { it in four })
+        // The server's own list: its default order, the four after Continue Watching and Ready for you after them.
+        val server = HomeRowOrder.DEFAULT.map { HomeRowPref(it) }
+        val shown = HomeRowOrder.visible(server)
+        assertEquals(listOf("continue_watching") + four + "ready_for_you", shown.take(6))
+        assertEquals("favorites", shown[shown.indexOf("sports_now") + 1])
+        // Hidden and moved, and the server's list round-trips with every id in its place.
+        val hidden = HomeRowOrder.setHidden(HomeRowOrder.resolve(server), "favorite_channels", true)
+        assertFalse("favorite_channels" in HomeRowOrder.visible(hidden))
+        val moved = HomeRowOrder.move(hidden, "trending_shows", -1)
+        assertEquals(listOf("recent_channels", "favorite_channels", "trending_shows", "trending_movies"), ids(moved).subList(1, 5))
+        assertEquals(moved, HomeRowOrder.merge(moved, server))
+        // A server list that names only some of them keeps those, in their places.
+        val some = HomeRowOrder.resolve(listOf(HomeRowPref("continue_watching"), HomeRowPref("trending_movies", true)))
+        assertEquals(listOf("trending_movies"), ids(some).filter { it in four })
+        assertEquals(1, ids(some).indexOf("trending_movies"))
+    }
+
+    @Test fun readyForYouFollowsTheNewRowsByDefaultAndIsHideableAndMovableLikeAnyRow() {
+        // Second on a server without the channel and trending rows; after them on one that lists them.
+        assertEquals(listOf("continue_watching", "ready_for_you"), HomeRowOrder.visible(null).take(2))
+        assertEquals(HomeRowOrder.DEFAULT.indexOf("trending_shows") + 1, HomeRowOrder.DEFAULT.indexOf("ready_for_you"))
         assertEquals("Ready for you", HomeRowOrder.label("ready_for_you"))
         val prefs = ReeltineeClient.json.decodeFromString(
             Preferences.serializer(),

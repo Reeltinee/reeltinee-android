@@ -93,7 +93,8 @@ import kotlinx.coroutines.launch
 
 /** What plays: a channel live (with the guide's channels to zap through), a past program, or a title. */
 sealed interface Play {
-    data class Live(val channel: Channel, val lineup: List<Channel>) : Play
+    /** [fromPreview]: the channels screen's preview player goes fullscreen as it is (LivePreview). */
+    data class Live(val channel: Channel, val lineup: List<Channel>, val fromPreview: Boolean = false) : Play
     data class Catchup(val channel: Channel, val programme: Programme) : Play
     data class Title(
         val ref: String,
@@ -228,7 +229,31 @@ private fun SignedIn(session: Session) {
         )
     }
 
-    androidx.compose.runtime.CompositionLocalProvider(LocalNav provides nav, LocalReturns provides returns.intValue, LocalGuideCategories provides guideCategories, LocalSportsAvailable provides sports, LocalReadyNotices provides notices) {
+    // Live TV's channels screen: its lists, and the one preview player the fullscreen player borrows.
+    val context = androidx.compose.ui.platform.LocalContext.current
+    val liveTv = remember(client) {
+        io.github.reeltinee.app.ui.screens.LiveTv(
+            sessionScope,
+            loadCategories = { client.channelCategories() },
+            loadHome = { client.home() },
+            loadGuide = { from, to, category, cursor -> client.guide(from, to, category, cursor, io.github.reeltinee.app.ui.screens.GuidePaging.PAGE) },
+            onError = { nav.onError(it) },
+        )
+    }
+    val livePreview = remember(client) {
+        io.github.reeltinee.app.ui.screens.LivePreview {
+            io.github.reeltinee.app.playback.PlayerController(context, client, session.profile, session.scope, nav.onError)
+        }
+    }
+    androidx.compose.runtime.DisposableEffect(livePreview) { onDispose { livePreview.release() } }
+    val liveTvPrefs = remember { io.github.reeltinee.app.ui.screens.LiveTvPrefs(context) }
+
+    androidx.compose.runtime.CompositionLocalProvider(
+        LocalNav provides nav, LocalReturns provides returns.intValue, LocalGuideCategories provides guideCategories, LocalSportsAvailable provides sports, LocalReadyNotices provides notices,
+        io.github.reeltinee.app.ui.screens.LocalLiveTv provides liveTv,
+        io.github.reeltinee.app.ui.screens.LocalLivePreview provides livePreview,
+        io.github.reeltinee.app.ui.screens.LocalLiveTvPrefs provides liveTvPrefs,
+    ) {
         val top = routes.lastOrNull()
         // Registered before the screens, so a screen's own Back (the player's overlay) comes first.
         // Google TV's Back: a screen on top closes; in a tab, focus goes back up to the tabs;

@@ -15,8 +15,8 @@ android {
         applicationId = "io.github.reeltinee.app"
         minSdk = 26
         targetSdk = 37
-        versionCode = 19
-        versionName = "0.14.0"
+        versionCode = 20
+        versionName = "0.15.0"
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }
 
@@ -88,6 +88,11 @@ dependencies {
     implementation(libs.coil.compose)
     implementation(libs.coil.okhttp)
     implementation(libs.zxing.core)
+    constraints {
+        // Media3 brings Guava 33.3.1, inside GHSA-xxph-c9ww-hj94 (Java deserialization; the app
+        // deserializes nothing, but the fixed release costs nothing).
+        implementation(libs.guava) { because("GHSA-xxph-c9ww-hj94") }
+    }
     debugImplementation(libs.compose.ui.test.manifest)
 
     testImplementation(libs.junit)

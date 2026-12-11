@@ -148,7 +148,14 @@ fun PlayerScreen(requested: Play, session: Session) {
     val nav = LocalNav.current
     val client = LocalServices.current.client
     val context = LocalContext.current
-    val controller = remember { PlayerController(context, client, session.profile, session.scope, nav.onError) }
+    // From the channels screen, its preview player goes fullscreen as it is: one decoder, no restart.
+    // It goes back to the preview, still playing, when this screen closes.
+    val preview = LocalLivePreview.current
+    val liveTv = LocalLiveTv.current
+    val borrowed = remember {
+        preview != null && (requested as? Play.Live)?.fromPreview == true && preview.controller != null && preview.channel?.ref == requested.channel.ref
+    }
+    val controller = remember { if (borrowed) preview!!.controller!! else PlayerController(context, client, session.profile, session.scope, nav.onError) }
     var titlePlay by remember { mutableStateOf(play as? Play.Title) }
     fun saveWatching(title: Play.Title?) {
         if (title == null || controller.ticket == null) return
@@ -156,19 +163,38 @@ fun PlayerScreen(requested: Play, session: Session) {
         // Not once the session is lost: its clear must have the last word.
         session.scope.launch { WatchNext.update(context.applicationContext, client, w) { session.phase == Phase.SignedIn } }
     }
-    DisposableEffect(controller) {
-        onDispose {
-            saveWatching(titlePlay)
-            controller.release()
-        }
-    }
+    // Set once tuning is settled: a borrowed player is already on its channel.
+    var adopted by remember { mutableStateOf(borrowed) }
 
     var channel by remember { mutableStateOf((play as? Play.Live)?.channel ?: (play as? Play.Catchup)?.channel) }
     var tune by remember { mutableIntStateOf(0) }
-    val lineup = (play as? Play.Live)?.lineup.orEmpty()
+    // The switcher may show another category's channels; up and down then go through those.
+    var lineupOverride by remember { mutableStateOf<List<Channel>?>(null) }
+    val lineup = lineupOverride ?: (play as? Play.Live)?.lineup.orEmpty()
+    var fromStart by remember { mutableStateOf<Recording?>(null) }
+    DisposableEffect(controller) {
+        if (borrowed) preview?.expanded = true
+        onDispose {
+            saveWatching(titlePlay)
+            if (borrowed && preview != null) {
+                controller.onLiveEdge = {}
+                // Back to the preview on the channel playing, unless a past program or a title took over.
+                // A recording from the start isn't a live preview: release it, and the pane tunes live again.
+                if (current is Play.Live && fromStart == null && channel != null) {
+                    preview.channel = channel
+                    preview.last = channel?.ref
+                    preview.expanded = false
+                } else {
+                    channel?.let { preview.last = it.ref }
+                    preview.release()
+                }
+            } else {
+                controller.release()
+            }
+        }
+    }
     var nowNext by remember { mutableStateOf<NowNext?>(null) }
     var startOffer by remember { mutableStateOf<Recording?>(null) }
-    var fromStart by remember { mutableStateOf<Recording?>(null) }
     var tuning by remember { mutableStateOf(play is Play.Live) }
     /** The program on now, from its start (Start over). */
     fun startOver(c: Channel, p: Programme) {
@@ -190,6 +216,12 @@ fun PlayerScreen(requested: Play, session: Session) {
     LaunchedEffect(tune, play) {
         val c = channel ?: return@LaunchedEffect
         if (play !is Play.Live) return@LaunchedEffect
+        // The preview's player came already playing this channel.
+        if (adopted) {
+            adopted = false
+            tuning = false
+            return@LaunchedEffect
+        }
         // A zap (tune past 0) tunes at once: waiting on the whole recordings list per channel made
         // flicking through slow, and the offer to start over is for the channel the viewer chose.
         if (tune > 0) {
@@ -427,24 +459,34 @@ fun PlayerScreen(requested: Play, session: Session) {
     }
 
     fun show() { overlay = true; poke++ }
-    fun zap(step: Int) {
-        val c = channel ?: return
-        if (lineup.isEmpty()) return
-        val i = lineup.indexOfFirst { it.ref == c.ref }
-        val next = lineup[((if (i < 0) 0 else i) + step).mod(lineup.size)]
-        if (channel?.ref == next.ref) return
+    /** Tunes [next] at once, live, on this screen. */
+    fun switchTo(next: Channel) {
+        if (channel?.ref == next.ref && current is Play.Live) return
+        if (current !is Play.Live) current = Play.Live(next, firstLineup)
         channel = next
         nowNext = null
         startOffer = null
         fromStart = null
         tuning = true
         tune++
+    }
+    fun zap(step: Int) {
+        val c = channel ?: return
+        if (lineup.isEmpty()) return
+        val i = lineup.indexOfFirst { it.ref == c.ref }
+        val next = lineup[((if (i < 0) 0 else i) + step).mod(lineup.size)]
+        if (channel?.ref == next.ref) return
+        switchTo(next)
         show()
     }
+    // The channel switcher over the picture (Fjord parity, section A): Down opens it while a channel plays.
+    var switcher by remember { mutableStateOf(false) }
+    val surfing = LocalLiveTvPrefs.current?.surfing ?: false
     fun seek(delta: Long) { controller.seekBy(delta); show() }
 
     BackHandler(enabled = overlay && panel == null) { recordInput(); overlay = false }
     BackHandler(enabled = panel != null) { recordInput(); panel = null }
+    BackHandler(enabled = switcher) { recordInput(); switcher = false }
 
     Box(
         Modifier.fillMaxSize().background(Color.Black)
@@ -471,7 +513,7 @@ fun PlayerScreen(requested: Play, session: Session) {
                     Key.ChannelUp -> { zap(1); true }
                     Key.ChannelDown -> { zap(-1); true }
                     else -> when {
-                        panel != null -> false
+                        panel != null || switcher -> false
                         // Media3's convention: with the controls hidden, or on the scrubber, Left and Right seek.
                         !overlay || scrubberFocused -> when (e.key) {
                             Key.DirectionLeft -> { seek(-10_000); true }
@@ -483,9 +525,21 @@ fun PlayerScreen(requested: Play, session: Session) {
                                 }
                                 true
                             }
-                            // Live without CH keys on the remote: Up and Down change channel while the controls are hidden.
-                            Key.DirectionUp -> if (!overlay) { if (liveMode) zap(-1) else show(); true } else { poke++; false }
-                            Key.DirectionDown -> if (!overlay) { if (liveMode) zap(1) else show(); true } else { poke++; false }
+                            // Live: Down opens the channel switcher over the picture; with channel surfing on
+                            // (Settings › Live TV), Up and Down change channel instead, for remotes without CH keys.
+                            Key.DirectionUp -> if (!overlay) { if (liveMode && surfing) zap(-1) else show(); true } else { poke++; false }
+                            Key.DirectionDown -> if (!overlay) {
+                                when {
+                                    liveMode && surfing -> zap(1)
+                                    liveMode && lineup.size > 1 -> {
+                                        // What's on now: the lineup Player opened with is a snapshot.
+                                        if (borrowed) liveTv?.lineup()?.takeIf { l -> l.any { it.ref == channel?.ref } }?.let { lineupOverride = it }
+                                        switcher = true
+                                    }
+                                    else -> show()
+                                }
+                                true
+                            } else { poke++; false }
                             else -> false
                         }
                         // The controls are up but nothing on them has focus: OK plays or pauses, as the
@@ -704,6 +758,16 @@ fun PlayerScreen(requested: Play, session: Session) {
 
         panel?.let { start ->
             SettingsPanel(controller, start, Modifier.align(Alignment.CenterEnd), canSearchSubtitles, onSearch = { panel = null; searchingSubtitles = true }, onDone = { panel = null })
+        }
+        if (switcher) {
+            ChannelSwitcher(
+                lineup = lineup, playing = channel?.ref,
+                modifier = Modifier.align(Alignment.CenterStart),
+                onPick = { recordInput(); switchTo(it) },
+                onLineup = { lineupOverride = it },
+                // The banner names the channel once the list closes: shown while it's open, it took the keys.
+                onClose = { switcher = false; runCatching { root.requestFocus() }; show() },
+            )
         }
         val searchRef = titlePlay?.ref
         if (searchingSubtitles && searchRef != null) {

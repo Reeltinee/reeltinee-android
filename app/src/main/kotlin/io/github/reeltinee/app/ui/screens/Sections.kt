@@ -71,19 +71,28 @@ private fun Segments(labels: List<String>, selected: Int, onSelect: (Int) -> Uni
 }
 
 /**
- * Live TV: the guide, and recordings and series rules beside it. On a phone, with a server that
- * has the sports view, Sports is the part after Guide (a TV has it as its own tab).
+ * Live TV: on a TV, the channels screen (three panes with a live preview) and the guide, then
+ * recordings and series rules; Settings › Live TV picks which of the first two it opens on. On a
+ * phone, the guide first, and with a server that has the sports view, Sports after it (a TV has
+ * it as its own tab).
  */
 @Composable
 fun LiveScreen() {
-    val sports = LocalPhone.current && LocalSportsAvailable.current
-    val parts = if (sports) listOf("Guide", "Sports", "Recordings", "Series Rules") else listOf("Guide", "Recordings", "Series Rules")
-    var chosen by rememberSaveable { mutableStateOf("Guide") }
+    val phone = LocalPhone.current
+    val sports = phone && LocalSportsAvailable.current
+    val parts = when {
+        sports -> listOf("Guide", "Sports", "Recordings", "Series Rules")
+        phone -> listOf("Guide", "Recordings", "Series Rules")
+        else -> listOf("Channels", "Guide", "Recordings", "Series Rules")
+    }
+    val start = LocalLiveTvPrefs.current?.start ?: LiveTvPrefs.CHANNELS
+    var chosen by rememberSaveable { mutableStateOf(if (phone) "Guide" else start) }
     val part = parts.indexOf(chosen).coerceAtLeast(0)
     Column(Modifier.fillMaxSize()) {
         Segments(parts, part) { chosen = parts[it] }
         Box(Modifier.fillMaxSize()) {
             when (parts[part]) {
+                "Channels" -> LiveChannelsScreen(openGuide = { chosen = "Guide" })
                 "Guide" -> GuideScreen()
                 "Sports" -> SportsScreen()
                 "Recordings" -> RecordingsScreen()

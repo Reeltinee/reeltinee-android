@@ -25,4 +25,11 @@ class ProfilesTest {
         assertFalse(p.audio.any { it.codec == "ac3" })
         assertTrue(p.video.any { it.codec == "h264" })
     }
+
+    @Test fun aDeviceWhoseDecodersCantBeReadGetsH264At1080() {
+        val c = Profiles.readOrBasic { throw IllegalStateException("codec list") }
+        val p = Profiles.from(c)
+        assertEquals(listOf("h264"), p.video.map { it.codec })
+        assertEquals(1080, p.maxHeight)
+    }
 }
