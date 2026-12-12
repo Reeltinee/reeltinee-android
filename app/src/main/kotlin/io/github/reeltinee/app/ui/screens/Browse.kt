@@ -312,23 +312,32 @@ fun favoritesShelf(favorites: List<LibraryItem>): List<BrowseRow> {
 fun LibraryScreen(path: String, key: String) {
     val nav = LocalNav.current
     val client = LocalServices.current.client
-    var rows by remember(key) { mutableStateOf<List<BrowseRow>>(emptyList()) }
+    val kind = if (path == "movies") "movie" else "series"
+    // Every favorite of this kind, first (owner, 2026-12-11: not Home's twenty); asked again on
+    // every return to the tabs, since a title page opened from here may have changed it.
+    var favorites by remember(key) { mutableStateOf<List<LibraryItem>>(emptyList()) }
+    // The other shelves, in order.
+    var others by remember(key) { mutableStateOf<List<BrowseRow>>(emptyList()) }
+    val rows = remember(favorites, others) { favoritesShelf(favorites) + others }
     var empty by remember(key) { mutableStateOf<String?>(null) }
+    val returns = LocalReturns.current
+    val firstReturns = remember(key) { returns }
+    LaunchedEffect(client, key, returns) {
+        // The first ask is the full load's, below.
+        if (returns == firstReturns) return@LaunchedEffect
+        favorites = try { client.allFavorites(kind) } catch (e: CancellationException) { throw e } catch (_: Exception) { return@LaunchedEffect }
+    }
     LaunchedEffect(client, key) {
-        val kind = if (path == "movies") "movie" else "series"
         // Asked together, each shown as it comes, in order: Trending now, Top rated, Because you
         // watched (kindShelves), then Recently added, Stream now and the genres' shelves.
         var home: HomeRows? = null
         var topRated = emptyList<LibraryItem>()
-        // Every favorite of this kind, first (owner, 2026-12-11: not Home's twenty).
-        var favorites = emptyList<LibraryItem>()
         val rest = mutableListOf<BrowseRow>()
         // All on the main thread, so the asks below never write these at once.
-        fun show() { rows = favoritesShelf(favorites) + kindShelves(home, kind, topRated) + rest }
+        fun show() { others = kindShelves(home, kind, topRated) + rest }
         coroutineScope {
             launch {
                 favorites = try { client.allFavorites(kind) } catch (e: CancellationException) { throw e } catch (_: Exception) { emptyList() }
-                if (favorites.isNotEmpty()) show()
             }
             val added = async { nav.load { client.titles(path, "added") } }
             val rated = async { nav.load { client.titles(path, "rating") } }
@@ -356,7 +365,7 @@ fun LibraryScreen(path: String, key: String) {
                 }
             }
         }
-        if (rows.isEmpty() && empty == null) empty = if (path == "movies") "No films on your server yet." else "No shows on your server yet."
+        if (favorites.isEmpty() && others.isEmpty() && empty == null) empty = if (path == "movies") "No films on your server yet." else "No shows on your server yet."
     }
     BrowseScreen(rows, empty)
 }

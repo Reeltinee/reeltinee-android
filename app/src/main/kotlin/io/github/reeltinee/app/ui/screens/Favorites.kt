@@ -71,10 +71,11 @@ private fun gridWidth(phone: Boolean) = if (phone) 110.dp else 150.dp
 
 /**
  * Favorites, from Home's See all: every favorite film and show (GET /favorites, not Home's
- * twenty), with Films and Shows chips. Favorite channels stay in Live TV.
+ * twenty), with Films and Shows chips. Favorite channels stay in Live TV. It stays composed,
+ * [covered], under a title opened from it, and asks again when it's back on top.
  */
 @Composable
-fun FavoritesScreen(kind: String?) {
+fun FavoritesScreen(kind: String?, covered: Boolean = false) {
     val nav = LocalNav.current
     val client = LocalServices.current.client
     val returns = LocalReturns.current
@@ -85,7 +86,8 @@ fun FavoritesScreen(kind: String?) {
     var message by remember { mutableStateOf<String?>(null) }
     // Films first, unless the page was opened for shows or the person has only shows.
     var chosen by rememberSaveable { mutableStateOf(kind) }
-    LaunchedEffect(client, returns) {
+    LaunchedEffect(client, returns, covered) {
+        if (covered) return@LaunchedEffect
         nav.load { client.allFavorites("movie") }.onSuccess { films = it }.onFailure { message = it.message ?: "Couldn't load your favorites." }
         nav.load { client.allFavorites("series") }.onSuccess { shows = it }.onFailure { message = it.message ?: "Couldn't load your favorites." }
     }

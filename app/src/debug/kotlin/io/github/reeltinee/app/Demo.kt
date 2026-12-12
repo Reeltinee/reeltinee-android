@@ -44,9 +44,35 @@ object Demo {
     /**
      * [longRows]: every Home row and the channel list five times as long, for the frame meter (HitchWalkTest).
      * [kids]: two people, Morgan (a grown-up, PIN 1234 with "pin", none with "nopin") and Sam (a Kids
-     * profile) watching, for the kids lock (`--es kids pin`).
+     * profile) watching, for the kids lock (`--es kids pin`); "grownup": Morgan, PIN 1234, watching.
      */
-    data class Mode(val signedIn: Boolean, val noServer: Boolean, val sunset: Boolean, val pairPolls: Int = 20, val longRows: Boolean = false, val kids: String? = null)
+    data class Mode(val signedIn: Boolean, val noServer: Boolean, val sunset: Boolean, val pairPolls: Int = 20, val longRows: Boolean = false, val kids: String? = null, val profiles: String? = null)
+
+    /**
+     * Household profiles (server/docs/profiles.md, `--es profiles <mode>`): the contract's
+     * household, Sam (a grown-up, PIN 1234), Alex (a grown-up, no PIN) and Mia (kids), plus Leo
+     * (kids). "household": Sam watching; "mia": Mia watching; "kids": a kids-grant TV (Mia and
+     * Leo only), Mia watching; "off": a household TV whose server has turned profiles off again.
+     */
+    /** A test turns this on: profile switches can't reach the demo's server, as offline. */
+    @Volatile var switchOffline = false
+
+    private val demoProfiles = listOf(
+        io.github.reeltinee.app.api.HouseholdProfile("pr_sam", "Sam", "grown_up", "owl", "teal", pinSet = true),
+        io.github.reeltinee.app.api.HouseholdProfile("pr_alex", "Alex", "grown_up", null, "purple"),
+        io.github.reeltinee.app.api.HouseholdProfile("pr_mia", "Mia", "kids", "fox", "orange", kidsLimits = io.github.reeltinee.app.api.KidsLimits(10, false, listOf("Kids"))),
+        io.github.reeltinee.app.api.HouseholdProfile("pr_leo", "Leo", "kids", "panda", "green", kidsLimits = io.github.reeltinee.app.api.KidsLimits(7, false, listOf("Kids"))),
+    )
+
+    private fun visible(profiles: String?) = if (profiles == "kids") demoProfiles.filter { it.kids } else demoProfiles
+
+    fun household(mode: Mode?): io.github.reeltinee.app.api.ProfileList? {
+        val p = mode?.profiles ?: return null
+        val active = if (p == "household" || p == "off") "pr_sam" else "pr_mia"
+        return io.github.reeltinee.app.api.ProfileList(
+            io.github.reeltinee.app.api.Household("hh_demo", "The Rivera household"), visible(p), active, if (p == "kids") "kids" else "household",
+        )
+    }
 
     fun mode(intent: Intent?): Mode? {
         if (intent?.getBooleanExtra("demo", false) != true) return null
@@ -57,12 +83,13 @@ object Demo {
             pairPolls = intent.getIntExtra("pairPolls", 20),
             longRows = intent.getBooleanExtra("longRows", false),
             kids = intent.getStringExtra("kids"),
+            profiles = intent.getStringExtra("profiles"),
         )
     }
 
     fun http(context: Context, mode: Mode?): OkHttpClient {
         if (mode == null) return OkHttpClient()
-        return OkHttpClient.Builder().addInterceptor(Server(context.applicationContext, mode.pairPolls, mode.longRows, mode.kids)).build()
+        return OkHttpClient.Builder().addInterceptor(Server(context.applicationContext, mode.pairPolls, mode.longRows, mode.kids, mode.profiles)).build()
     }
 
     private class Title(
@@ -141,10 +168,12 @@ object Demo {
         Team("Mesa Rattlers", "Rattlers", "MSR", "#b8862b", "soccer"),
     )
 
-    private class Server(private val context: Context, private val approveAfter: Int, private val longRows: Boolean = false, private val kids: String? = null) : Interceptor {
+    private class Server(private val context: Context, private val approveAfter: Int, private val longRows: Boolean = false, private val kids: String? = null, private val profiles: String? = null) : Interceptor {
+        /** With [profiles]: the profile the request's session is on, from its token ("~pr_sam"). */
+        private val asProfile = ThreadLocal<String?>()
         private var pairPolls = 0
         /** Morgan's PIN with [kids] (null: none yet); PUT /me/pin sets it. */
-        private var morganPin: String? = if (kids == "pin") DEMO_PIN else null
+        private var morganPin: String? = if (kids == "pin" || kids == "grownup") DEMO_PIN else null
         /** Whose access token the request on this thread carries: Sam's (the Kids profile), else Morgan's. */
         private val asSam = ThreadLocal.withInitial { false }
         private val sam: Boolean get() = asSam.get() == true
@@ -161,6 +190,10 @@ object Demo {
         private var followed = mutableListOf("Harbor City Gulls", "Summit Elks", "Northgate Owls")
         /** The person's Home rows, as a server that knows the channel and trending rows resolves them (its default order). */
         private var homeRows: List<Pair<String, Boolean>> = DEFAULT_HOME_ROWS.map { it to false }
+        /** The person's favorite titles, newest first: a title page's Favorite button changes them while the app runs. */
+        private val favoriteRefs = (favoriteFilms + favoriteShows).map { it.ref }.toMutableList()
+        private val myFavoriteFilms get() = synchronized(favoriteRefs) { favoriteRefs.mapNotNull { r -> films.firstOrNull { it.ref == r } } }
+        private val myFavoriteShows get() = synchronized(favoriteRefs) { favoriteRefs.mapNotNull { r -> shows.firstOrNull { it.ref == r } } }
 
         override fun intercept(chain: Interceptor.Chain): Response {
             val req = chain.request()
@@ -168,12 +201,87 @@ object Demo {
             if (!url.toString().startsWith(SERVER)) return chain.proceed(req)
             val sent = req.body?.let { b -> okio.Buffer().also { b.writeTo(it) }.readUtf8() }
             asSam.set(req.header("Authorization")?.endsWith("-sam") == true || (sent?.contains("demo-refresh-sam") == true))
+            asProfile.set(
+                req.header("Authorization")?.substringAfter("~", "")?.ifEmpty { null }
+                    ?: sent?.let { Regex("demo-refresh~(pr_[a-z]+)").find(it)?.groupValues?.get(1) },
+            )
+            if (profiles != null && url.encodedPath == "/api/v1/profiles/switch" && switchOffline) throw java.io.IOException("demo: offline")
+            profileAnswer(req.method, url.encodedPath, sent)?.let { (status, body) ->
+                return Response.Builder().request(req).protocol(Protocol.HTTP_1_1).code(status).message("OK")
+                    .body(body.toString().toResponseBody("application/json".toMediaType())).build()
+            }
             val (status, type, body) = answer(req.method, url.encodedPath, { url.queryParameter(it) }, sent)
             return Response.Builder().request(req).protocol(Protocol.HTTP_1_1).code(status).message("OK")
                 .body(body.toResponseBody(type.toMediaType())).build()
         }
 
         private fun ok(json: Any) = Triple(200, "application/json", json.toString().toByteArray())
+
+        private fun err(status: Int, code: String, message: String) = status to JSONObject(mapOf("error" to JSONObject(mapOf("code" to code, "message" to message))))
+
+        private fun profileJson(p: io.github.reeltinee.app.api.HouseholdProfile) = JSONObject().apply {
+            put("id", p.id); put("name", p.name); put("kind", p.kind); put("avatar", p.avatar ?: JSONObject.NULL); put("color", p.color)
+            put("pin_set", p.pinSet); put("created_at", "2026-12-12T09:00:00Z")
+            p.kidsLimits?.let { put("kids_limits", JSONObject(mapOf("max_age" to it.maxAge, "allow_unrated" to it.allowUnrated, "live_categories" to JSONArray(it.liveCategories)))) }
+        }
+
+        private fun pinOf(sent: String?, field: String): String? =
+            sent?.let { runCatching { JSONObject(it).optString(field).ifEmpty { null } }.getOrNull() }
+
+        private fun meJson(p: io.github.reeltinee.app.api.HouseholdProfile) = JSONObject().apply {
+            put("id", "u1"); put("username", "sam"); put("display_name", "Sam Rivera"); put("kids", p.kids); put("pin_set", p.pinSet)
+            put("household", JSONObject(mapOf("id" to "hh_demo", "name" to "The Rivera household")))
+            put("profile", profileJson(p))
+            put("permissions", JSONObject(mapOf("manage_profiles" to !p.kids, "record" to !p.kids, "keep" to !p.kids, "report_problems" to !p.kids, "admin" to false)))
+            put("grant", if (profiles == "kids") "kids" else "household")
+        }
+
+        /**
+         * The profiles contract's endpoints for [profiles] (server/docs/profiles.md): the
+         * switch's three PIN rules, the grown-up PIN check, `/me` per profile, and the kids
+         * lock on sign-out. Null: not one of them (the catalog answers).
+         */
+        private fun profileAnswer(method: String, path: String, sent: String?): Pair<Int, JSONObject>? {
+            val mode = profiles ?: return null
+            val active = demoProfiles.firstOrNull { it.id == asProfile.get() } ?: demoProfiles.first { it.id == household(Mode(true, false, false, profiles = mode))!!.activeProfileId }
+            val off = mode == "off"
+            fun token(id: String) = JSONObject(mapOf("access_token" to "demo-access~$id", "refresh_token" to "demo-refresh~$id", "expires_in" to 900))
+            return when ("$method $path") {
+                "GET /api/v1/server" -> 200 to JSONObject(mapOf("name" to "Reeltinee", "version" to "v1.19.0", "api_version" to "1", "sign_in" to JSONArray(listOf("pairing")), "capabilities" to JSONArray(if (off) emptyList() else listOf("profiles"))))
+                "POST /api/v1/auth/refresh" -> 200 to token(active.id)
+                "GET /api/v1/me" -> 200 to meJson(active)
+                "POST /api/v1/me/pin/verify" -> if (!active.pinSet || pinOf(sent, "pin") == DEMO_PIN) 204 to JSONObject() else err(403, "wrong_pin", "Wrong PIN.")
+                "PUT /api/v1/me/pin" -> 204 to JSONObject()
+                "POST /api/v1/auth/logout" -> when {
+                    !active.kids -> 204 to JSONObject()
+                    pinOf(sent, "grown_up_pin") == null -> err(403, "grown_up_pin_required", "Leaving a kids profile needs a grown-up's PIN.")
+                    pinOf(sent, "grown_up_pin") != DEMO_PIN -> err(403, "wrong_pin", "Wrong PIN.")
+                    else -> 204 to JSONObject()
+                }
+                "GET /api/v1/profiles" -> if (off) err(404, "profiles_off", "Profiles are off.") else 200 to JSONObject(mapOf(
+                    "household" to JSONObject(mapOf("id" to "hh_demo", "name" to "The Rivera household")),
+                    "profiles" to JSONArray(visible(mode).map(::profileJson)),
+                    "active_profile_id" to active.id,
+                    "grant" to if (mode == "kids") "kids" else "household",
+                ))
+                "POST /api/v1/profiles/grown-up-pin/verify" -> if (pinOf(sent, "pin") == DEMO_PIN) 204 to JSONObject() else err(403, "wrong_pin", "Wrong PIN.")
+                "POST /api/v1/profiles/switch" -> {
+                    val target = visible(mode).firstOrNull { it.id == pinOf(sent, "profile_id") }
+                        ?: return err(if (demoProfiles.any { it.id == pinOf(sent, "profile_id") }) 403 else 404, "profile_not_found", "No such profile.")
+                    val pin = pinOf(sent, "pin")
+                    when {
+                        !target.kids && target.pinSet && pin == null -> err(403, "pin_required", "Enter the PIN.")
+                        !target.kids && target.pinSet && pin != DEMO_PIN -> err(403, "wrong_pin", "Wrong PIN.")
+                        target.pinSet -> 200 to token(target.id).put("user", meJson(target))
+                        active.kids && target.id != active.id && !(mode == "kids" && target.kids) && pin == null ->
+                            err(403, "grown_up_pin_required", "Leaving a kids profile needs a grown-up's PIN.")
+                        active.kids && target.id != active.id && !(mode == "kids" && target.kids) && pin != DEMO_PIN -> err(403, "wrong_pin", "Wrong PIN.")
+                        else -> 200 to token(target.id).put("user", meJson(target))
+                    }
+                }
+                else -> null
+            }
+        }
 
         private fun answer(method: String, path: String, q: (String) -> String?, sent: String?): Triple<Int, String, ByteArray> {
             if (path.startsWith("/fixture-art/")) return Triple(200, "image/png", art(path))
@@ -299,13 +407,13 @@ object Demo {
                     )
                     return ok(JSONObject(mapOf(
                         "genres" to JSONArray(genres.map { (g, list) -> JSONObject(mapOf("name" to g, "count" to list.size, "image" to poster(list[0]))) }),
-                        "favorites_count" to favoriteFilms.size + favoriteShows.size,
+                        "favorites_count" to myFavoriteFilms.size + myFavoriteShows.size,
                         "stream_now" to JSONArray(streamNow),
                         "collections" to JSONArray(collections.map { (ref, c) -> JSONObject(mapOf("ref" to ref, "name" to c.first, "count" to c.second.size, "owned_count" to c.second.size, "images" to JSONArray(c.second.take(3).map(::poster)))) }),
                     )))
                 }
                 "GET /api/v1/favorites" -> {
-                    val list = when (q("kind")) { "movie" -> favoriteFilms; "series" -> favoriteShows; else -> favoriteFilms + favoriteShows }
+                    val list = when (q("kind")) { "movie" -> myFavoriteFilms; "series" -> myFavoriteShows; else -> myFavoriteFilms + myFavoriteShows }
                     return ok(JSONObject(mapOf("items" to JSONArray(list.map(::item)))))
                 }
                 "GET /api/v1/movies" -> return ok(page(filtered(films, q("genre"))))
@@ -354,7 +462,14 @@ object Demo {
                 when (parts.getOrNull(4)) {
                     null -> if (t != null) return ok(detail(t))
                     "similar" -> if (t != null) return ok(page(all.filter { it.ref != ref && it.kind == t.kind }.take(6)))
-                    "favorite", "played" -> return ok(JSONObject())
+                    "favorite" -> {
+                        if (t != null) synchronized(favoriteRefs) {
+                            favoriteRefs.remove(t.ref)
+                            if (method == "PUT") favoriteRefs.add(0, t.ref)
+                        }
+                        return ok(JSONObject())
+                    }
+                    "played" -> return ok(JSONObject())
                     "next" -> return ok(JSONObject())
                 }
             }
@@ -471,7 +586,7 @@ object Demo {
         private fun detail(t: Title): JSONObject = item(t).apply {
             put("overview", t.overview)
             put("backdrop", wide(t.art))
-            put("favorite", false)
+            put("favorite", synchronized(favoriteRefs) { t.ref in favoriteRefs })
             // The kids lock's demo offers problem reports (a real server leaves them out for kids too): the app hides them for Sam.
             if (kids != null) put("report_issue", true)
             put("directors", JSONArray(listOf("Ana Ruiz")))
@@ -559,7 +674,7 @@ object Demo {
                 JSONObject(mapOf("id" to "shelf_demo_trending_series", "title" to "Trending series", "items" to JSONArray(shows.map(::item)))),
                 JSONObject(mapOf("id" to "recently_added", "title" to "Recently added", "items" to JSONArray(listOf(films[7], shows[1], films[2], shows[0], films[6], shows[2]).map(::item)))),
                 JSONObject(mapOf("id" to "because_you_watched", "title" to "Because you watched The Long Light", "because" to item(films[0]), "items" to JSONArray(listOf(films[1], films[4], films[6], films[2]).map(::item)))),
-                JSONObject(mapOf("id" to "favorites", "title" to "Favorites", "items" to JSONArray(listOf(chans[0], chans[3], chans[4]) + (favoriteFilms + favoriteShows).map(::item)))),
+                JSONObject(mapOf("id" to "favorites", "title" to "Favorites", "items" to JSONArray(listOf(chans[0], chans[3], chans[4]) + (myFavoriteFilms + myFavoriteShows).map(::item)))),
                 JSONObject(mapOf("id" to "top_rated", "title" to "Top rated you haven't seen", "items" to JSONArray(listOf(films[6], films[1], films[4]).map { item(it).put("rating", 8.7) }))),
                 JSONObject(mapOf("id" to "recent_channels", "title" to "Recently watched", "items" to JSONArray(chans.take(2)))),
                 // Home's rows since 2026-12-01: series to start, and recently added split by kind.

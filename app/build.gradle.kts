@@ -15,8 +15,8 @@ android {
         applicationId = "io.github.reeltinee.app"
         minSdk = 26
         targetSdk = 37
-        versionCode = 22
-        versionName = "0.17.0"
+        versionCode = 23
+        versionName = "0.17.1"
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }
 
@@ -37,6 +37,9 @@ android {
     buildTypes {
         debug {
             applicationIdSuffix = ".debug"
+            // JaCoCo line coverage of the unit tests (createDebugUnitTestCoverageReport): CI reports
+            // it on each commit (tools/coverage-summary.py), with no minimum.
+            enableUnitTestCoverage = true
         }
         release {
             if (releaseKeystore != null) signingConfig = signingConfigs.getByName("release")

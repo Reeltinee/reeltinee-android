@@ -8,6 +8,8 @@ import androidx.compose.ui.test.hasContentDescription
 import androidx.compose.ui.test.hasTestTag
 import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.isFocused
+import androidx.compose.ui.test.onFirst
+import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.junit4.createEmptyComposeRule
 import androidx.compose.ui.test.requestFocus
 import androidx.test.core.app.ActivityScenario
@@ -484,6 +486,74 @@ class DemoFlowTest {
         compose.waitUntil(5_000) { compose.onAllNodes(hasText("The Ninth Signal", substring = true)).fetchSemanticsNodes().isEmpty() }
         press("back")
         waitFor("Continue Watching")
+    }
+
+    /** The focused node's words: its text, else what it's read out as (a poster). */
+    private fun focusedLabel(): String {
+        compose.waitUntilAtLeastOneExists(isFocused(), 5_000)
+        val c = compose.onNode(isFocused()).fetchSemanticsNode().config
+        return (c.getOrNull(androidx.compose.ui.semantics.SemanticsProperties.Text)?.joinToString { it.text }.orEmpty() + " " +
+            c.getOrNull(androidx.compose.ui.semantics.SemanticsProperties.ContentDescription).orEmpty().joinToString()).trim()
+    }
+
+    private fun shelfCount(title: String, count: String) =
+        compose.waitUntilAtLeastOneExists(hasTestTag("shelf.count.$title") and hasText(count), 10_000)
+
+    /** A title page's Favorite button, by touch (the D-pad's way there is the title page test's). */
+    private fun toggleFavorite() {
+        waitFor("Favorite")
+        compose.onAllNodes(hasText("Favorite")).onFirst().performClick()
+        compose.waitForIdle()
+        Thread.sleep(800)
+    }
+
+    /** A favorite changed on a title page shows on Movies' Favorites shelf after Back, not after a restart. */
+    @Test fun moviesFavoritesShelfFollowsATitlePageAfterBack() {
+        launch()
+        waitFor("Continue Watching")
+        openMovies()
+        shelfCount("Favorites", "7")
+        // The shelf's first poster, Starfall Drive-In: no longer a favorite.
+        press("down", "center")
+        waitFor("Mark watched")
+        toggleFavorite()
+        press("back")
+        shelfCount("Favorites", "6")
+        // The opened poster left the shelf, so focus is back on the tabs: down to the shelf's new first poster.
+        press("down", "center")
+        waitFor("Mark watched")
+        toggleFavorite()
+        press("back")
+        shelfCount("Favorites", "5")
+    }
+
+    /** Back from a title opened in the Favorites page finds the grid as it was: the card it opened, no reload. */
+    @Test fun backToFavoritesKeepsItsPlace() {
+        launch()
+        waitFor("Continue Watching")
+        press("down", "down")
+        waitFor("Favorites")
+        repeat(9) { press("right") }
+        compose.waitUntilAtLeastOneExists(hasTestTag("favorites.seeAll") and isFocused(), 5_000)
+        press("center")
+        compose.waitUntilAtLeastOneExists(hasTestTag("favorites.grid"), 10_000)
+        waitFor("Films · 7")
+        // From the Films chip down to the posters, then two to the right.
+        press("down", "right", "right")
+        val opened = focusedLabel()
+        check(opened.isNotEmpty() && !opened.startsWith("Films")) { "no poster focused: '$opened'" }
+        press("center")
+        waitFor("Mark watched")
+        press("back")
+        compose.waitUntilAtLeastOneExists(hasTestTag("favorites.grid"), 5_000)
+        check(compose.onAllNodes(hasText("Loading…")).fetchSemanticsNodes().isEmpty()) { "Favorites loaded again" }
+        compose.waitUntil(5_000) { runCatching { focusedLabel() == opened }.getOrDefault(false) }
+        // Unfavorited on its page, it leaves the grid when Back shows it again.
+        press("center")
+        waitFor("Mark watched")
+        toggleFavorite()
+        press("back")
+        waitFor("Films · 6")
     }
 
     /** Collections (server PR 514) on Home: a collection's card opens its page, a hero band over its titles. */

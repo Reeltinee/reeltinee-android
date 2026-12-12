@@ -391,7 +391,8 @@ private fun Step(n: String, text: String) {
     }
 }
 
-private fun qr(text: String, size: Int): Bitmap {
+/** A QR code of [text], black on white with no quiet zone (the caller pads it on white). */
+internal fun qr(text: String, size: Int): Bitmap {
     val m = QRCodeWriter().encode(text, BarcodeFormat.QR_CODE, size, size, mapOf(EncodeHintType.MARGIN to 0))
     val px = IntArray(m.width * m.height) { if (m.get(it % m.width, it / m.width)) android.graphics.Color.BLACK else android.graphics.Color.WHITE }
     return Bitmap.createBitmap(px, m.width, m.height, Bitmap.Config.ARGB_8888)

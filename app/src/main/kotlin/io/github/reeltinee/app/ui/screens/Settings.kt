@@ -19,6 +19,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.unit.dp
@@ -39,6 +40,8 @@ import io.github.reeltinee.app.api.ServerCompat
 import io.github.reeltinee.app.playback.AutoSkip
 import io.github.reeltinee.app.playback.HdrSubtitles
 import io.github.reeltinee.app.ui.Gutter
+import io.github.reeltinee.app.ui.Help
+import io.github.reeltinee.app.ui.HelpQrDialog
 import io.github.reeltinee.app.ui.LocalPhone
 import io.github.reeltinee.app.ui.LocalServices
 import io.github.reeltinee.app.ui.LocalNav
@@ -58,6 +61,10 @@ fun SettingsScreen(session: Session) {
         selectedContainerColor = brand.surfaceRaised, selectedContentColor = brand.text,
     )
     val phone = LocalPhone.current
+    val context = LocalContext.current
+    // Help: a phone opens the website's help pages; a TV (or a phone with no browser) shows their QR code.
+    var showHelp by remember { mutableStateOf(false) }
+    if (showHelp) HelpQrDialog { showHelp = false }
     val client = LocalServices.current.client
     // The person's Home rows, in order; null from a server before 1.11.0 (the section stays out).
     var rows by remember { mutableStateOf<List<HomeRowPref>?>(null) }
@@ -129,7 +136,7 @@ fun SettingsScreen(session: Session) {
     val live = LocalLiveTvPrefs.current
     Row(Modifier.fillMaxSize().padding(horizontal = Gutter, vertical = 16.dp)) {
         LazyColumn((if (phone) Modifier.fillMaxWidth() else Modifier.width(520.dp)).testTag("settings.list"), verticalArrangement = Arrangement.spacedBy(8.dp), contentPadding = PaddingValues(bottom = 32.dp)) {
-            item { Header(if (phone) "People on this phone" else "People on this TV") }
+            item { Header(if (session.household) "Profiles" else if (phone) "People on this phone" else "People on this TV") }
             // One item, so every row is composed and Down from any button can reach the next row.
             item(key = "people") {
                 PeopleSettings(session) { focus ->
@@ -249,12 +256,20 @@ fun SettingsScreen(session: Session) {
             }
             item {
                 ListItem(
-                    selected = false, onClick = { scope.launch { session.signOut() } }, colors = colors, modifier = Modifier.tap { scope.launch { session.signOut() } },
+                    selected = false, onClick = { if (session.maySignOut()) scope.launch { session.signOut() } }, colors = colors, modifier = Modifier.tap { if (session.maySignOut()) scope.launch { session.signOut() } },
                     headlineContent = { Text("Sign out") },
                     supportingContent = { Text(if (phone) "Everyone on this phone." else "Everyone on this TV. Sign in again with your phone.") },
                 )
             }
             item { Header("About") }
+            item {
+                val openHelp = { if (!phone || !Help.open(context)) showHelp = true }
+                ListItem(
+                    selected = false, onClick = openHelp, colors = colors, modifier = Modifier.tap(openHelp).testTag("settings.help"),
+                    headlineContent = { Text("Help") },
+                    supportingContent = { Text(if (phone) "Short answers with the steps for each device, on ${Help.SHOWN}." else "Open short answers with the steps for this TV on your phone.") },
+                )
+            }
             item {
                 ListItem(
                     selected = false, onClick = {}, colors = colors,

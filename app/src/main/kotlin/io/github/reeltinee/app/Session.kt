@@ -45,14 +45,18 @@ sealed interface PeopleStep {
     data class GatePin(val why: Unlock, val person: Person, val client: ReeltineeClient) : PeopleStep
     /** No grown-up on this TV has a PIN yet: this one chooses one, twice. */
     data class GateSetPin(val why: Unlock, val person: Person, val client: ReeltineeClient) : PeopleStep
+    /** With household profiles: any grown-up's PIN on one keypad, checked by the server, opens [why]. */
+    data class GrownUpPin(val why: Unlock) : PeopleStep
 }
 
 /** What a grown-up's PIN opens on a Kids profile. */
 sealed interface Unlock {
     data object Settings : Unlock
     data object Add : Unlock
-    /** Leaving the Kids profile for [person]; [client] is theirs. */
+    /** Leaving the Kids profile for [person]; [client] is theirs (with profiles, the app's own). */
     data class Switch(val person: Person, val client: ReeltineeClient) : Unlock
+    /** With profiles: signing this TV out from a Kids profile, which the server asks a grown-up's PIN for. */
+    data object SignOut : Unlock
 }
 
 /** A pairing in progress: its own client, whose token goes to the person once approved. */
@@ -91,6 +95,28 @@ class Session(private val context: Context, demo: Demo.Mode?) {
     var askAfterIdle by mutableStateOf(store.askAfterIdle)
         private set
 
+    /**
+     * Household profiles (server/docs/profiles.md): this TV holds one household sign-in, [people]
+     * are the household's profiles, and switching is the server's. False: today's model, one
+     * sign-in per person.
+     */
+    var household by mutableStateOf(store.isHousehold)
+        private set
+
+    /** The household TV's grant: "kids" lists only kids profiles. */
+    var grant by mutableStateOf(store.grant)
+        private set
+
+    /**
+     * The server lists the `profiles` capability. A TV still holding one sign-in per person then
+     * offers to pair once more for the household.
+     */
+    var profilesOn by mutableStateOf(prefs.getBoolean("profiles_on", false))
+        private set
+
+    /** Something to tell the viewer after a switch that didn't happen (offline, refused). */
+    var notice by mutableStateOf<String?>(null)
+
     /** Settings opened with a grown-up's PIN on a Kids profile: open until the viewer leaves Settings. */
     var settingsUnlocked by mutableStateOf(false)
         private set
@@ -99,10 +125,13 @@ class Session(private val context: Context, demo: Demo.Mode?) {
     var pendingSettings by mutableStateOf(false)
 
     /** Whether the kids lock holds now: a Kids profile watching, a grown-up on this TV. */
-    val locked: Boolean get() = KidsLock.locked(people, current)
+    val locked: Boolean get() = if (household) HouseholdLock.locked(people, current, grant) else KidsLock.locked(people, current)
 
-    /** A Kids profile here and no grown-up with a PIN: the lock can't open until one sets it. */
-    val needsGrownUpPin: Boolean get() = KidsLock.needsPin(people)
+    /**
+     * A Kids profile here and no grown-up with a PIN: the lock can't open until one sets it. With
+     * profiles the server never lets that happen (a kids profile needs a grown-up PIN first).
+     */
+    val needsGrownUpPin: Boolean get() = !household && KidsLock.needsPin(people)
 
     /**
      * Set while "Who's watching?" stands in front of Home: the person it opens focused on.
@@ -139,10 +168,15 @@ class Session(private val context: Context, demo: Demo.Mode?) {
     init {
         if (demo != null) {
             if (!demo.noServer) {
-                if (demo.signedIn) {
-                    val morgan = store.add(Me("u1", "demo", "Morgan", pinSet = demo.kids == "pin"), "demo-refresh")
-                    // The kids lock's tests: Morgan, a grown-up, and Sam, a Kids profile watching.
-                    store.select(if (demo.kids != null) store.add(Me("u2", "sam", "Sam", kids = true), "demo-refresh-sam") else morgan)
+                val demoHousehold = Demo.household(demo)
+                if (demo.signedIn && demoHousehold != null) {
+                    store.startHousehold("demo-refresh~${demoHousehold.activeProfileId}", demoHousehold)
+                } else if (demo.signedIn) {
+                    val morgan = store.add(Me("u1", "demo", "Morgan", pinSet = demo.kids == "pin" || demo.kids == "grownup"), "demo-refresh")
+                    // The kids lock's tests: Morgan, a grown-up, and Sam, a Kids profile watching
+                    // ("grownup": Morgan watching, with a PIN).
+                    val sam = if (demo.kids != null) store.add(Me("u2", "sam", "Sam", kids = true), "demo-refresh-sam") else null
+                    store.select(if (demo.kids == "grownup") morgan else sam ?: morgan)
                 }
                 adopt(Demo.SERVER)
             }
@@ -155,7 +189,10 @@ class Session(private val context: Context, demo: Demo.Mode?) {
         sync()
         // At launch: straight into Home as the last person, unless the setting asks or they have a PIN.
         picker = LaunchRule.pickerFocus(store.people, store.currentKey, store.askOnLaunch)
-        if (phase == Phase.SignedIn) scope.launch { refreshCurrent() }
+        if (phase == Phase.SignedIn) scope.launch {
+            refreshCurrent()
+            refreshProfiles()
+        }
     }
 
     private fun sync() {
@@ -163,6 +200,53 @@ class Session(private val context: Context, demo: Demo.Mode?) {
         current = store.current
         askOnLaunch = store.askOnLaunch
         askAfterIdle = store.askAfterIdle
+        household = store.isHousehold
+        grant = store.grant
+    }
+
+    private fun noteCapabilities(info: io.github.reeltinee.app.api.ServerInfo) {
+        if (info.hasProfiles != profilesOn) {
+            profilesOn = info.hasProfiles
+            prefs.edit().putBoolean("profiles_on", info.hasProfiles).apply()
+        }
+    }
+
+    /**
+     * With profiles: what the server says about the household's profiles now. A server that
+     * turned profiles off again (404 `profiles_off`) gets today's model back: the household's
+     * sign-in is its login's one session, so it becomes a one-person list.
+     */
+    suspend fun refreshProfiles() {
+        if (!store.isHousehold) return
+        val asking = client
+        val list = try {
+            asking.profiles()
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: ClientError.Server) {
+            if (e.status == 404 && e.code == "profiles_off" && asking === client) leaveHousehold()
+            return
+        } catch (_: Exception) {
+            return
+        }
+        if (asking !== client) return
+        store.setProfiles(list)
+        if (picker != null && store.people.none { it.key == picker }) picker = store.currentKey ?: store.people.firstOrNull()?.key
+        sync()
+    }
+
+    private suspend fun leaveHousehold() {
+        val asking = client
+        val me = (try { asking.me() } catch (e: CancellationException) { throw e } catch (_: Exception) { null }) ?: return
+        if (asking !== client || !store.isHousehold) return
+        store.endHousehold(me)
+        val previous = client
+        clientKey = store.currentKey
+        client = newClient(clientKey)
+        previous.retire()
+        picker = null
+        step = null
+        sync()
     }
 
     private fun newClient(key: String?): ReeltineeClient =
@@ -214,7 +298,7 @@ class Session(private val context: Context, demo: Demo.Mode?) {
         val asking = client
         val me = (try { asking.me() } catch (e: CancellationException) { throw e } catch (_: Exception) { null }) ?: return
         if (asking === client) {
-            store.update(key, me)
+            if (store.isHousehold) me.profile?.let { store.setActive(it.id, it) } else store.update(key, me)
             sync()
         }
     }
@@ -261,6 +345,8 @@ class Session(private val context: Context, demo: Demo.Mode?) {
         val asked = server
         val verdict = (try { client.compatibility() } catch (e: CancellationException) { throw e } catch (_: Exception) { null }) ?: return
         if (asked == server) unsupported = ServerCompat.message(verdict)
+        val info = (try { client.serverInfo() } catch (e: CancellationException) { throw e } catch (_: Exception) { null }) ?: return
+        if (asked == server) noteCapabilities(info)
     }
 
     /**
@@ -292,6 +378,18 @@ class Session(private val context: Context, demo: Demo.Mode?) {
      * already on this TV isn't added twice: the TV switches to it, and the new sign-in ends.
      */
     suspend fun paired(pairing: Pairing, user: Me) {
+        // A server with household profiles: this sign-in is the household's, and replaces every
+        // per-person one on this TV (the one re-pairing before a household switches profiles on).
+        householdOf(pairing)?.let { list ->
+            val token = pairing.tokens.read() ?: return
+            pairing.client.retire()
+            signOutEveryone()
+            WatchNext.clear(context)
+            store.startHousehold(token, list)
+            clientKey = null
+            become(store.currentKey)
+            return
+        }
         val me = try { pairing.client.me() } catch (e: CancellationException) { throw e } catch (_: Exception) { user }
         val existing = store.byId(me.id)
         if (existing != null) {
@@ -306,13 +404,38 @@ class Session(private val context: Context, demo: Demo.Mode?) {
         become(store.add(me, token))
     }
 
+    /**
+     * The household's profiles for a sign-in just made, or null on a server without them (or
+     * with them off). A server that says it has them is asked again after a failure, so a
+     * moment offline doesn't leave the TV on the old model.
+     */
+    private suspend fun householdOf(pairing: Pairing): io.github.reeltinee.app.api.ProfileList? {
+        repeat(3) { attempt ->
+            try {
+                return pairing.client.profiles()
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: ClientError.Server) {
+                if (e.status == 404) return null
+            } catch (_: Exception) {
+                if (!profilesOn) return null
+            }
+            if (attempt < 2) kotlinx.coroutines.delay(1_000L * (attempt + 1))
+        }
+        return null
+    }
+
     fun openPanel() {
         step = PeopleStep.Panel
     }
 
     /** Add person: on a Kids profile, a grown-up's PIN first. */
     fun addPerson() {
-        step = if (locked) PeopleStep.Gate(Unlock.Add) else PeopleStep.Add
+        step = when {
+            !locked -> PeopleStep.Add
+            household -> PeopleStep.GrownUpPin(Unlock.Add)
+            else -> PeopleStep.Gate(Unlock.Add)
+        }
     }
 
     /**
@@ -321,7 +444,7 @@ class Session(private val context: Context, demo: Demo.Mode?) {
      */
     fun mayOpenSettings(): Boolean {
         if (!locked || settingsUnlocked) return true
-        step = PeopleStep.Gate(Unlock.Settings)
+        step = if (household) PeopleStep.GrownUpPin(Unlock.Settings) else PeopleStep.Gate(Unlock.Settings)
         return false
     }
 
@@ -336,6 +459,7 @@ class Session(private val context: Context, demo: Demo.Mode?) {
         is PeopleStep.Gate -> listOfNotNull((s.why as? Unlock.Switch)?.client)
         is PeopleStep.GatePin -> listOfNotNull(s.client, (s.why as? Unlock.Switch)?.client)
         is PeopleStep.GateSetPin -> listOfNotNull(s.client, (s.why as? Unlock.Switch)?.client)
+        is PeopleStep.GrownUpPin -> listOfNotNull((s.why as? Unlock.Switch)?.client)
         else -> emptyList()
     }.filter { it !== client }
 
@@ -430,7 +554,95 @@ class Session(private val context: Context, demo: Demo.Mode?) {
             }
             Unlock.Add -> step = PeopleStep.Add
             is Unlock.Switch -> become(why.person.key, via = why.client)
+            // Old model: no gate asks for this (signing out needs no PIN there).
+            Unlock.SignOut -> step = null
         }
+    }
+
+    /**
+     * With profiles: a grown-up's PIN on the one keypad. Switching sends it with the switch;
+     * Settings and Add profile check it (`POST /profiles/grown-up-pin/verify`); signing out
+     * checks it, then sends it with the sign-out.
+     */
+    suspend fun enterGrownUpPin(target: PeopleStep.GrownUpPin, pin: String): PinOutcome {
+        val why = target.why
+        if (why is Unlock.Switch) return switchTo(why.person, pin, keypad = true)
+        val asking = client
+        val outcome = PinOutcome.from(
+            try { asking.verifyGrownUpPin(pin); null } catch (e: CancellationException) { throw e } catch (e: Exception) { e },
+        )
+        if (step != target) return outcome
+        when (outcome) {
+            PinOutcome.Ok -> if (why == Unlock.SignOut) {
+                // On the session's scope: closing the keypad ends the screen's own.
+                scope.launch { signOut(grownUpPin = pin) }.join()
+            } else {
+                grant(why)
+            }
+            PinOutcome.SignedOut -> lostSession()
+            else -> {}
+        }
+        return outcome
+    }
+
+    /**
+     * With profiles: switches the household's session to [target] (`POST /profiles/switch`),
+     * with [pin] when the rules ask for one. New tokens replace the old (the server ends the old
+     * session at once), the profile's screens reload, and Google TV's Continue watching row is
+     * cleared. Never offline: a switch that can't reach the server doesn't happen. [keypad]: a
+     * PIN pad is showing, which shows the outcome itself.
+     */
+    private suspend fun switchTo(target: Person, pin: String?, keypad: Boolean = false): PinOutcome {
+        val asking = client
+        val fresh = try {
+            switching = true
+            asking.switchProfile(target.key, pin)
+        } catch (e: CancellationException) {
+            switching = false
+            throw e
+        } catch (e: Exception) {
+            switching = false
+            val outcome = PinOutcome.from(e)
+            // The list here was out of date: the server asks for a PIN after all.
+            val code = (e as? ClientError.Server)?.code
+            when {
+                outcome == PinOutcome.SignedOut -> lostSession()
+                !keypad && code == "pin_required" -> step = PeopleStep.Pin(target, client)
+                !keypad && code == "grown_up_pin_required" -> step = PeopleStep.GrownUpPin(Unlock.Switch(target, client))
+                code == "profile_not_found" || code == "profile_not_allowed" -> {
+                    step = null
+                    notice = "${target.shownName} isn't on this TV anymore."
+                    refreshProfiles()
+                }
+                !keypad -> notice = switchFailed(outcome)
+            }
+            return outcome
+        }
+        // The old client is retired by the switch; the new session's client starts with its access token.
+        store.setActive(target.key, fresh.user?.profile)
+        val next = newClient(target.key).also { it.prime(fresh.accessToken, fresh.expiresIn) }
+        clientKey = target.key
+        client = next
+        if (asking !== next) asking.retire()
+        switching = false
+        pendingPlay = null
+        scope.launch { WatchNext.clear(context) }
+        picker = null
+        step = null
+        settingsUnlocked = false
+        pendingSettings = false
+        phase = Phase.SignedIn
+        sync()
+        scope.launch { refreshProfiles() }
+        return PinOutcome.Ok
+    }
+
+    /** A profile switch is under way: the old client is retired before the new one is in place. */
+    private var switching = false
+
+    private fun switchFailed(outcome: PinOutcome): String = when (outcome) {
+        is PinOutcome.Failed -> "Couldn't switch: your server can't be reached. Switching profiles needs it, so try again when you're back online."
+        else -> outcome.message ?: "Couldn't switch. Try again."
     }
 
     /**
@@ -445,6 +657,20 @@ class Session(private val context: Context, demo: Demo.Mode?) {
             return
         }
         val person = store.find(key) ?: return
+        if (store.isHousehold) {
+            when (HouseholdLock.switching(store.people, store.current, person, store.grant)) {
+                KidsLock.Switch.Straight -> if (key == store.currentKey) {
+                    // "Who's watching?" on the active profile: no switch.
+                    picker = null
+                    step = null
+                } else {
+                    switchTo(person, null)
+                }
+                KidsLock.Switch.TheirPin -> step = PeopleStep.Pin(person, client)
+                KidsLock.Switch.GrownUp -> step = PeopleStep.GrownUpPin(Unlock.Switch(person, client))
+            }
+            return
+        }
         val theirs = clientFor(key)
         val me = try {
             theirs.me()
@@ -470,6 +696,22 @@ class Session(private val context: Context, demo: Demo.Mode?) {
 
     /** Checks the PIN on the keypad; right, the TV switches to that person. */
     suspend fun enterPin(target: PeopleStep.Pin, pin: String): PinOutcome {
+        if (store.isHousehold) {
+            if (target.person.key != store.currentKey) return switchTo(target.person, pin, keypad = true)
+            // The active profile at "Who's watching?": its PIN is checked, no switch.
+            val outcome = PinOutcome.from(
+                try { client.verifyPin(pin); null } catch (e: CancellationException) { throw e } catch (e: Exception) { e },
+            )
+            when (outcome) {
+                PinOutcome.Ok -> {
+                    picker = null
+                    step = null
+                }
+                PinOutcome.SignedOut -> lostSession()
+                else -> {}
+            }
+            return outcome
+        }
         val outcome = PinOutcome.from(
             try { target.client.verifyPin(pin); null } catch (e: CancellationException) { throw e } catch (e: Exception) { e },
         )
@@ -564,6 +806,12 @@ class Session(private val context: Context, demo: Demo.Mode?) {
 
     /** [key] is gone from this TV (removed, or their sign-in ended). */
     private fun forget(key: String, keepStep: Boolean = false) {
+        if (store.isHousehold) {
+            // The household's one sign-in ended: everyone here is signed out, so pairing again.
+            store.clear()
+            become(null)
+            return
+        }
         val wasCurrent = key == store.currentKey
         val wasKids = store.current?.kids == true
         val wasPicking = picker != null
@@ -589,19 +837,44 @@ class Session(private val context: Context, demo: Demo.Mode?) {
     /** A call answered "signed out": the person watching's refresh token was revoked or lapsed. */
     fun lostSession() {
         if (phase != Phase.SignedIn) return
+        // A call on the client a switch just retired, answered before the new client is in place.
+        if (switching) return
         // A late answer to a client let go at a switch: the person watching now is still signed in.
         if (client.hasRefreshToken) return
         store.currentKey?.let { forget(it) } ?: run { phase = Phase.SignedOut }
     }
 
+    /**
+     * Whether Sign out may go ahead now. With profiles, on a Kids profile, the server asks a
+     * grown-up's PIN for it: the keypad comes up instead, then signs out.
+     */
+    fun maySignOut(): Boolean {
+        if (!household || !locked) return true
+        step = PeopleStep.GrownUpPin(Unlock.SignOut)
+        return false
+    }
+
     /** Sign out: everyone on this TV, not only the person watching. */
-    suspend fun signOut() {
-        signOutEveryone()
+    suspend fun signOut(grownUpPin: String? = null) {
+        signOutEveryone(grownUpPin)
         WatchNext.clear(context)
         become(null)
     }
 
-    private suspend fun signOutEveryone() {
+    /**
+     * Pair again for household profiles: everyone's sign-in here ends, and the sign-in screen's
+     * pairing makes the household's one sign-in (a grown-up approves it for the household or kids).
+     */
+    suspend fun pairForHousehold() = signOut()
+
+    private suspend fun signOutEveryone(grownUpPin: String? = null) {
+        if (store.isHousehold) {
+            val theirs = clientFor(store.currentKey)
+            theirs.signOut(grownUpPin)
+            if (theirs !== client) theirs.retire()
+            store.clear()
+            return
+        }
         for (p in store.people) {
             val theirs = clientFor(p.key)
             theirs.signOut()

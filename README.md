@@ -10,7 +10,7 @@ phone, for touch).
 
 *Every day's a matinee.*
 
-> **Early build (0.17.0).** It has been tested on the Google TV and phone
+> **Early build (0.17.1).** It has been tested on the Google TV and phone
 > emulators and against a real Reeltinee server, but not yet on real TV hardware: a box's own
 > decoders, HDR, Dolby Vision, surround sound and performance are untested.
 > There is no store listing yet: install the signed APK from
@@ -98,6 +98,16 @@ phone, for touch).
   then, and "Who's watching?" says so. The last grown-up PIN can't be turned off
   while the TV has a Kids profile. Kids see the same screens, without Record,
   stopping or deleting recordings, or Report a problem.
+- **Household profiles** (on a server that lists the `profiles` capability; the
+  server's `server/docs/profiles.md`): the TV or phone holds one sign-in for the
+  household, and "Who's watching?" and Switch profile list the household's
+  profiles with their avatars. The server switches profiles and checks every
+  PIN: a grown-up with a PIN takes their own, and leaving a Kids profile takes any
+  grown-up's PIN on one keypad, as do Settings, Add profile and Sign out there. A
+  TV paired for kids only sees and switches between the kids profiles. Switching
+  needs the server, so never offline. Profiles are added on the web. On a server
+  without the capability, the app keeps the one-sign-in-per-person model above;
+  a TV on that model pairs once more (Settings) when the server turns profiles on.
 - Two themes, Mid-Century Modern and Sunset Matinee (Settings).
 
 The app asks the server for streams in a profile built from the device's own
@@ -175,6 +185,11 @@ release build (`io.github.reeltinee.app`).
 ./gradlew :app:testDebugUnitTest :app:lintDebug
 ```
 
+The unit tests' line coverage is a report, not a gate: CI prints it per package and posts it on
+the commit as `coverage / android`, with no minimum. Locally:
+`./gradlew :app:createDebugUnitTestCoverageReport && tools/coverage-summary.py` (the full report is in
+`app/build/reports/coverage/test/debug`).
+
 The UI tests drive the app with the D-pad on a connected Android TV device or
 emulator (any one `adb` sees), and by touch in the phone layout (`PhoneFlowTest`:
 on a phone or phone emulator, or on a TV with the debug extra `phone`), against a demo catalog built into debug builds,
@@ -185,6 +200,14 @@ the device goes too):
 ./gradlew :app:assembleDebug :app:assembleDebugAndroidTest
 tools/emulator-tests.sh
 ```
+
+`PlaybackMatrixTest` plays every stream the server can hand the app, one fixture per delivery
+mode, through the app's own player on the device: each must show a picture and play sound within
+a few seconds. The fixtures in `app/src/androidTest/assets/playback-fixtures` come from the
+server's `server/internal/playback/testdata/fixtures` (its README says how they are made); after
+the server's fixtures change, copy them in again with its `sync.sh <this checkout>
+app/src/androidTest/assets/playback-fixtures`. A mode the server adds fails the test until it is
+played here or listed as one the app is never handed.
 
 To look around the demo catalog yourself, or take screenshots
 (`tools/shots.sh <dir>`):
@@ -198,6 +221,9 @@ drawn on the device, so screenshots never show anyone else's artwork or logos.
 Add `--ez phone true` for the phone layout on a TV, `--ez signedOut true` for the sign-in screen, `--ez noServer true` for first
 run, `--ez sunset true` for the other theme, and `--es kids pin` (or `nopin`) for the kids
 lock: Morgan, a grown-up with PIN 1234 (or none), and Sam, a Kids profile, watching.
+`--es profiles household` (or `mia`, `kids`, `off`) shows household profiles: Sam (PIN 1234),
+Alex, and the kids Mia and Leo, with Sam or Mia watching, a kids-only TV, or a server that
+turned profiles off again.
 
 ## How it's put together
 

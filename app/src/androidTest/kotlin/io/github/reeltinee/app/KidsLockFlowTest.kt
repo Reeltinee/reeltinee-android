@@ -87,6 +87,26 @@ class KidsLockFlowTest {
         waitForLabel("Switch person, Sam watching")
     }
 
+    /** The last person has a PIN, so "Who's watching?" opens at launch: choosing them asks it. */
+    @Test fun whoIsWatchingAsksTheLastGrownUpsPin() {
+        launch(kids = "grownup")
+        waitFor("Who's watching?")
+        absent("Continue Watching")
+        tap("Morgan")
+        waitFor("Morgan's PIN")
+        // Back from the keypad goes back to the picker, not in.
+        UiDevice.getInstance(instrumentation).pressBack()
+        waitFor("Who's watching?")
+        absent("Continue Watching")
+        tap("Morgan")
+        typePin("0000")
+        waitFor("Wrong PIN.")
+        absent("Continue Watching")
+        typePin("1234")
+        waitFor("Continue Watching")
+        waitForLabel("Switch person, Morgan watching")
+    }
+
     @Test fun settingsOnAKidsProfileAsksAGrownUpsPin() {
         launch()
         home()

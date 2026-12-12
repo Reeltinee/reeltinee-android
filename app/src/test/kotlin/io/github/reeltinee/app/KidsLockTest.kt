@@ -50,6 +50,14 @@ class KidsLockTest {
         assertEquals(KidsLock.Switch.Straight, KidsLock.switching(tv, sam, sam))
     }
 
+    @Test fun pickingTheGrownUpWithAPinWhoIsWatchingAsksTheirPin() {
+        // "Who's watching?" at launch opens because Morgan has a PIN: choosing Morgan asks it.
+        assertEquals(KidsLock.Switch.TheirPin, KidsLock.switching(tv, morgan, morgan))
+        assertEquals(KidsLock.Switch.TheirPin, KidsLock.switching(listOf(morgan), morgan, morgan))
+        // Without a PIN there's nothing to ask.
+        assertEquals(KidsLock.Switch.Straight, KidsLock.switching(tv, alex, alex))
+    }
+
     @Test fun aGrownUpSwitchesAsBefore() {
         assertEquals(KidsLock.Switch.Straight, KidsLock.switching(tv, morgan, sam))
         assertEquals(KidsLock.Switch.Straight, KidsLock.switching(tv, morgan, alex))

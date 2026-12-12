@@ -339,36 +339,58 @@ private fun SignedIn(session: Session) {
                 if (phone) BottomBar(section, open, badge = badge, unseen = notices.unseen)
             }
             }
-            if (top != null) {
-                // A screen on top keeps the remote to itself: focus never wanders to the tabs under it.
-                // Focus moves here at once, so the remote never acts on the hidden tabs while it loads.
-                val screenFocus = remember(top) { FocusRequester() }
-                LaunchedEffect(top) { runCatching { screenFocus.requestFocus() } }
-                // The box itself never keeps focus: holding it, no key reached the screen inside and
-                // D-pad moves were all canceled, so the remote went dead on a real TV box.
-                // Focus that lands on it goes on into the screen.
-                val focusManager = LocalFocusManager.current
-                // A phone's detail page keeps clear of the status and navigation bars; the player takes the whole screen.
-                val insets = if (phone && (top is Route.Detail || top is Route.GuideCategories || top is Route.Favorites || top is Route.Collection)) Modifier.background(LocalBrand.current.background).systemBarsPadding() else Modifier
-                // It takes every touch too: the tabs under it are only transparent, so a tap on an empty
-                // part of the screen on top would otherwise reach a hidden card or the bottom bar.
-                Box(
-                    Modifier.fillMaxSize().then(insets).pointerInput(Unit) { awaitPointerEventScope { while (true) awaitPointerEvent() } }
-                        .focusProperties { onExit = { cancelFocusChange() } }.focusRequester(screenFocus)
-                        .onFocusChanged { if (it.isFocused) runCatching { focusManager.moveFocus(FocusDirection.Enter) } }
-                        .focusable(),
-                ) {
+            // Favorites stays composed, hidden, under a title opened from it, as the tabs do, so Back
+            // finds the grid where it was (its scroll and the card it opened), not built afresh.
+            val favorites = routes.lastOrNull { it is Route.Favorites } as Route.Favorites?
+            if (favorites != null) {
+                val shown = top is Route.Favorites
+                ScreenOnTop(favorites, shown, phone) {
+                    androidx.compose.runtime.key(favorites) { FavoritesScreen(favorites.kind, covered = !shown) }
+                }
+            }
+            if (top != null && top !is Route.Favorites) {
+                ScreenOnTop(top, shown = true, phone) {
                     when (top) {
                         is Route.Detail -> androidx.compose.runtime.key(top) { DetailScreen(top.ref) }
                         is Route.Player -> androidx.compose.runtime.key(top) { PlayerScreen(top.play, session) }
                         Route.GuideCategories -> GuideCategoriesScreen()
-                        is Route.Favorites -> androidx.compose.runtime.key(top) { FavoritesScreen(top.kind) }
+                        is Route.Favorites -> {}
                         is Route.Collection -> androidx.compose.runtime.key(top) { CollectionScreen(top.ref, top.name) }
                     }
                 }
             }
         }
     }
+}
+
+/**
+ * A screen on top of the tabs ([shown]), or one kept composed but hidden under another (Favorites
+ * under a title opened from it): neither drawn, read out nor touched.
+ */
+@Composable
+private fun ScreenOnTop(route: Route, shown: Boolean, phone: Boolean, content: @Composable () -> Unit) {
+    // A screen on top keeps the remote to itself: focus never wanders to the tabs under it.
+    // Focus moves here at once, so the remote never acts on the hidden tabs while it loads.
+    val screenFocus = remember(route) { FocusRequester() }
+    LaunchedEffect(route, shown) { if (shown) runCatching { screenFocus.requestFocus() } }
+    // The box itself never keeps focus: holding it, no key reached the screen inside and
+    // D-pad moves were all canceled, so the remote went dead on a real TV box.
+    // Focus that lands on it goes on into the screen (a kept screen's focusRestorer: the card it opened).
+    val focusManager = LocalFocusManager.current
+    // A phone's detail page keeps clear of the status and navigation bars; the player takes the whole screen.
+    val insets = if (phone && (route is Route.Detail || route is Route.GuideCategories || route is Route.Favorites || route is Route.Collection)) Modifier.background(LocalBrand.current.background).systemBarsPadding() else Modifier
+    // It takes every touch too: the tabs under it are only transparent, so a tap on an empty
+    // part of the screen on top would otherwise reach a hidden card or the bottom bar.
+    Box(
+        if (shown) {
+            Modifier.fillMaxSize().then(insets).pointerInput(Unit) { awaitPointerEventScope { while (true) awaitPointerEvent() } }
+                .focusProperties { onExit = { cancelFocusChange() } }.focusRequester(screenFocus)
+                .onFocusChanged { if (it.isFocused) runCatching { focusManager.moveFocus(FocusDirection.Enter) } }
+                .focusable()
+        } else {
+            Modifier.fillMaxSize().then(insets).clearAndSetSemantics { }.graphicsLayer { alpha = 0f }
+        },
+    ) { content() }
 }
 
 @Composable

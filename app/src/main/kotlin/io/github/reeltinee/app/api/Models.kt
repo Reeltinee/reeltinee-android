@@ -25,7 +25,16 @@ data class ServerInfo(
     val version: String,
     val apiVersion: String,
     val signIn: List<String>? = null,
-)
+    /** Optional features this server has switched on (server/docs/profiles.md); absent on older servers. */
+    val capabilities: List<String>? = null,
+) {
+    /** Household profiles (the Netflix model): one sign-in per household, switched with `POST /profiles/switch`. */
+    val hasProfiles: Boolean get() = capabilities?.contains(CAPABILITY_PROFILES) == true
+
+    companion object {
+        const val CAPABILITY_PROFILES = "profiles"
+    }
+}
 
 @Serializable
 data class PairStart(val code: String, val deviceSecret: String, val expiresIn: Int, val interval: Int)
@@ -64,9 +73,61 @@ data class Me(
     val library: String? = null,
     /** Nothing watched yet: Home offers the first run. Absent (false) on older servers. */
     val newMember: Boolean = false,
+    /** With profiles on (server/docs/profiles.md): the session's household, active profile and what it may do. */
+    val household: Household? = null,
+    val profile: HouseholdProfile? = null,
+    val permissions: Permissions? = null,
+    /** A paired device's grant: "household" or "kids". */
+    val grant: String? = null,
 ) {
     val shownName: String get() = displayName?.takeIf { it.isNotBlank() } ?: username
 }
+
+@Serializable
+data class Household(val id: String, val name: String = "")
+
+/** A profile of the household (server/docs/profiles.md, "The profile object"). */
+@Serializable
+data class HouseholdProfile(
+    val id: String,
+    val name: String,
+    /** "grown_up" or "kids". */
+    val kind: String,
+    /** A preset id, or null for initials. */
+    val avatar: String? = null,
+    val color: String? = null,
+    val pinSet: Boolean = false,
+    val kidsLimits: KidsLimits? = null,
+    val createdAt: String? = null,
+) {
+    val kids: Boolean get() = kind == KIDS
+
+    companion object {
+        const val KIDS = "kids"
+        const val GROWN_UP = "grown_up"
+    }
+}
+
+@Serializable
+data class KidsLimits(val maxAge: Int = 0, val allowUnrated: Boolean = false, val liveCategories: List<String> = emptyList())
+
+@Serializable
+data class Permissions(
+    val manageProfiles: Boolean = false,
+    val record: Boolean = false,
+    val keep: Boolean = false,
+    val reportProblems: Boolean = false,
+    val admin: Boolean = false,
+)
+
+/** GET /api/v1/profiles: the household's profiles this device may switch to, oldest first. */
+@Serializable
+data class ProfileList(
+    val household: Household? = null,
+    val profiles: List<HouseholdProfile> = emptyList(),
+    val activeProfileId: String? = null,
+    val grant: String? = null,
+)
 
 /** An RFC 3339 time as Go writes it: fractional seconds only when there are any, "Z" or an offset. */
 fun parseTime(text: String?): Instant? =

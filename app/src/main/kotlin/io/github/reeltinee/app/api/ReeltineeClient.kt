@@ -2,7 +2,12 @@ package io.github.reeltinee.app.api
 
 import io.github.reeltinee.app.playback.AutoSkip
 
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.awaitCancellation
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.sync.Mutex
@@ -22,6 +27,7 @@ import kotlinx.serialization.serializer
 import okhttp3.HttpUrl
 import okhttp3.HttpUrl.Companion.toHttpUrl
 import okhttp3.Authenticator
+import okhttp3.Call
 import okhttp3.Interceptor
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
@@ -187,7 +193,12 @@ class ReeltineeClient(
         return poll.user ?: Me(id = "", username = "")
     }
 
-    suspend fun signOut() {
+    /**
+     * Signs out. [grownUpPin] is a grown-up's PIN, which the server asks for when the session is on
+     * a kids profile (server/docs/profiles.md, "The kids lock"); check it first
+     * ([verifyGrownUpPin]): the tokens here go whatever the server answers.
+     */
+    suspend fun signOut(grownUpPin: String? = null) {
         // A refresh in flight finishes first (it holds the lock), so the token signed
         // out is the newest; the epoch stops any refresh begun later from storing.
         // Once begun it completes: leaving the screen that asked mustn't leave the tokens.
@@ -205,7 +216,8 @@ class ReeltineeClient(
             token
         } }
         refresh?.let {
-            runCatching { sendUnit("POST", "/api/v1/auth/logout", fields("refresh_token" to it), auth = false) }
+            val body = if (grownUpPin == null) fields("refresh_token" to it) else fields("refresh_token" to it, "grown_up_pin" to grownUpPin)
+            runCatching { sendUnit("POST", "/api/v1/auth/logout", body, auth = false) }
         }
     }
 
@@ -233,6 +245,54 @@ class ReeltineeClient(
             if (currentPin != null) put("current_pin", JsonPrimitive(currentPin))
         }
         sendUnit("PUT", "/api/v1/me/pin", json.encodeToString(JsonObject.serializer(), JsonObject(body)))
+    }
+
+    // Household profiles (server/docs/profiles.md; only when the server lists the `profiles` capability)
+
+    /** The household's profiles this device may switch to. 404 `profiles_off` when the server has them off. */
+    suspend fun profiles(): ProfileList = send("GET", "/api/v1/profiles")
+
+    /**
+     * Switches the session to profile [id], with at most one PIN: the target grown-up's own, or
+     * a grown-up's when leaving a kids profile. The server ends this session and answers new
+     * tokens: the new refresh token goes into the token store and this client is retired, so
+     * nothing of the old session is sent again. The answer's access token primes the next
+     * client ([prime]). Throws [ClientError.Server] 403 `pin_required`, `grown_up_pin_required`,
+     * `wrong_pin` or `profile_not_allowed`, 404 `profile_not_found`, or [ClientError.Busy] 429.
+     */
+    suspend fun switchProfile(id: String, pin: String?): Tokens = withContext(NonCancellable) {
+        val body = buildMap {
+            put("profile_id", JsonPrimitive(id))
+            if (pin != null) put("pin", JsonPrimitive(pin))
+        }
+        val fresh: Tokens = send("POST", "/api/v1/profiles/switch", json.encodeToString(JsonObject.serializer(), JsonObject(body)))
+        withContext(Dispatchers.IO) {
+            refreshLock.withLock {
+                // No refresh is in flight (it holds the lock); one begun later finds the client retired.
+                authEpoch++
+                synchronized(this@ReeltineeClient) {
+                    accessToken = null
+                    accessExpiry = Instant.EPOCH
+                }
+                if (!retired) tokens.write(fresh.refreshToken)
+                retired = true
+            }
+        }
+        fresh
+    }
+
+    /** A fresh session's access token (from [switchProfile]), so the first call needn't refresh. */
+    fun prime(access: String, expiresIn: Int) {
+        if (retired) return
+        synchronized(this) {
+            accessToken = access
+            accessExpiry = clock().plusSeconds(maxOf(expiresIn - 60, 30).toLong())
+        }
+    }
+
+    /** 204 when [pin] is any grown-up's in the household (the kids lock's gates); 403 `wrong_pin` otherwise. Grants nothing. */
+    suspend fun verifyGrownUpPin(pin: String) {
+        sendUnit("POST", "/api/v1/profiles/grown-up-pin/verify", fields("pin" to pin))
     }
 
     // Live TV
@@ -556,7 +616,7 @@ class ReeltineeClient(
         out: KSerializer<T>, method: String, path: String, body: String?, auth: Boolean, slow: Boolean, decode: Boolean, expectedStatus: Int?,
     ): T = withContext(Dispatchers.IO) {
         // A 401 was refreshed and tried once more already ([authenticator]).
-        raw(method, path, body, auth, slow).use { res ->
+        raw(method, path, body, auth, slow).executeCancellable { res ->
             val text = res.body.string()
             if (res.code == 429) {
                 throw ClientError.Busy(res.header("Retry-After")?.toLongOrNull() ?: 5)
@@ -572,7 +632,7 @@ class ReeltineeClient(
                 throw ClientError.Server(res.code, "http", "Your server answered ${res.code}.")
             }
             if (expectedStatus != null && res.code != expectedStatus) throw ClientError.BadResponse()
-            if (!decode) return@withContext Unit as T
+            if (!decode) return@executeCancellable Unit as T
             try {
                 json.decodeFromString(out, text)
             } catch (_: Exception) {
@@ -581,7 +641,7 @@ class ReeltineeClient(
         }
     }
 
-    private fun raw(method: String, path: String, body: String?, auth: Boolean, slow: Boolean): Response {
+    private fun raw(method: String, path: String, body: String?, auth: Boolean, slow: Boolean): Call {
         val builder = Request.Builder().url(url(path)).header("Accept", "application/json")
         if (!auth) builder.header(NO_AUTH, "1")
         val requestBody = body?.toRequestBody(JSON_TYPE)
@@ -591,7 +651,28 @@ class ReeltineeClient(
             requestBody != null || method != "GET" -> if (slow) slowBodyHttp else bodyHttp
             else -> if (slow) slowHttp else http
         }
-        return client.newCall(builder.build()).execute()
+        return client.newCall(builder.build())
+    }
+
+    /**
+     * Runs the call and [block] on its response, both blocking, and cancels the call when the
+     * coroutine is cancelled: a blocking `execute()` doesn't see cancellation, so a
+     * `withTimeout` around a request would otherwise wait out the whole read timeout.
+     */
+    private suspend fun <T> Call.executeCancellable(block: (Response) -> T): T = coroutineScope {
+        val call = this@executeCancellable
+        val watcher = launch(start = CoroutineStart.UNDISPATCHED) {
+            try { awaitCancellation() } finally { call.cancel() }
+        }
+        try {
+            call.execute().use(block)
+        } catch (e: IOException) {
+            // The call was cancelled because the coroutine was: that's the cancellation, not a network error.
+            ensureActive()
+            throw e
+        } finally {
+            watcher.cancel()
+        }
     }
 
     /** A request body, encoded with its compile-time serializer (no reflection, so R8 can't break it). */

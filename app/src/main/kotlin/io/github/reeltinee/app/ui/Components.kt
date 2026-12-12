@@ -36,6 +36,7 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
@@ -341,7 +342,7 @@ fun Shelf(
             Text(title, style = MaterialTheme.typography.titleMedium, color = LocalBrand.current.text)
             if (count != null) {
                 Spacer(Modifier.width(10.dp))
-                Text(count.toString(), style = MaterialTheme.typography.titleSmall, color = LocalBrand.current.textMuted)
+                Text(count.toString(), style = MaterialTheme.typography.titleSmall, color = LocalBrand.current.textMuted, modifier = Modifier.testTag("shelf.count.$title"))
             }
         }
         LazyRow(

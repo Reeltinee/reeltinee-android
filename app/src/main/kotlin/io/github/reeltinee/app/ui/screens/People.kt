@@ -3,6 +3,7 @@ package io.github.reeltinee.app.ui.screens
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.LocalActivity
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -59,6 +60,7 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
@@ -73,9 +75,12 @@ import androidx.tv.material3.Icon
 import androidx.tv.material3.MaterialTheme
 import androidx.tv.material3.Text
 import io.github.reeltinee.app.AvatarPalette
+import io.github.reeltinee.app.AvatarPresets
+import io.github.reeltinee.app.HouseholdLock
 import io.github.reeltinee.app.KidsLock
 import io.github.reeltinee.app.Unlock
 import io.github.reeltinee.app.PeopleStep
+import io.github.reeltinee.app.R
 import io.github.reeltinee.app.Person
 import io.github.reeltinee.app.PinOutcome
 import io.github.reeltinee.app.Session
@@ -92,23 +97,48 @@ internal val Amber = Color(0xFFF6B347)
 /** "Wrong PIN." and the keypad's other errors: a light red that reads on both themes. */
 internal val ErrorText = Color(0xFFF49A85)
 
-private val AvatarText = Color(AvatarPalette.AVATAR_TEXT)
 
-/** A person's colored circle with their initial. */
+/** A person's colored circle with their initial, or a household profile's avatar preset (the shared art). */
 @Composable
 fun Avatar(person: Person, size: Dp, modifier: Modifier = Modifier) {
+    val preset = AvatarPresets.presetFor(person)?.let(::avatarDrawable)
     Box(
         modifier.size(size).clip(CircleShape).background(Color(AvatarPalette.colorFor(person))),
         contentAlignment = Alignment.Center,
     ) {
-        Text(
-            person.initial,
-            color = AvatarText,
-            fontWeight = FontWeight.Bold,
-            fontSize = (size.value * 0.44f).sp,
-        )
+        if (preset != null) {
+            // The art is drawn on the color, filling the circle (avatars.json).
+            Image(painterResource(preset), contentDescription = null, modifier = Modifier.fillMaxSize().testTag("avatar.${person.avatar}"))
+        } else {
+            Text(
+                person.initial,
+                color = Color(AvatarPalette.textFor(person)),
+                fontWeight = FontWeight.Bold,
+                fontSize = (size.value * 0.44f).sp,
+            )
+        }
     }
 }
+
+/** A preset's drawable (tools/avatars-from-web.py). */
+private fun avatarDrawable(id: String): Int? = when (id) {
+    "fox" -> R.drawable.avatar_fox
+    "owl" -> R.drawable.avatar_owl
+    "bear" -> R.drawable.avatar_bear
+    "cat" -> R.drawable.avatar_cat
+    "dog" -> R.drawable.avatar_dog
+    "panda" -> R.drawable.avatar_panda
+    "rabbit" -> R.drawable.avatar_rabbit
+    "penguin" -> R.drawable.avatar_penguin
+    "lion" -> R.drawable.avatar_lion
+    "frog" -> R.drawable.avatar_frog
+    "whale" -> R.drawable.avatar_whale
+    "robot" -> R.drawable.avatar_robot
+    else -> null
+}
+
+/** "person" today, "profile" with household profiles. */
+private fun Session.who(): String = if (household) "profile" else "person"
 
 /** "Add person": a dashed circle with a plus. */
 @Composable
@@ -154,7 +184,7 @@ fun SwitchPersonButton(session: Session, modifier: Modifier = Modifier) {
         modifier.clip(RoundedCornerShape(50)).background(if (focused) brand.focus else Color.Transparent)
             .onFocusChanged { focused = it.isFocused }
             .clickable(remember { MutableInteractionSource() }, indication = null, role = Role.Button) { session.openPanel() }
-            .semantics(mergeDescendants = true) { contentDescription = "Switch person, ${person.shownName} watching" }
+            .semantics(mergeDescendants = true) { contentDescription = "Switch ${session.who()}, ${person.shownName} watching" }
             .padding(start = 4.dp, end = 14.dp, top = 4.dp, bottom = 4.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
@@ -168,7 +198,7 @@ fun SwitchPersonButton(session: Session, modifier: Modifier = Modifier) {
 @Composable
 fun PhonePersonButton(session: Session) {
     val person = session.current ?: return
-    Box(Modifier.tap { session.openPanel() }.semantics { contentDescription = "Switch person, ${person.shownName} watching" }) {
+    Box(Modifier.tap { session.openPanel() }.testTag("phone.person").semantics { contentDescription = "Switch ${session.who()}, ${person.shownName} watching" }) {
         Avatar(person, 32.dp)
     }
 }
@@ -194,6 +224,41 @@ fun PeopleSteps(session: Session) {
         is PeopleStep.Gate -> androidx.compose.runtime.key(step) { GrownUpGate(session, step) }
         is PeopleStep.GatePin -> androidx.compose.runtime.key(step) { GatePinPad(session, step) }
         is PeopleStep.GateSetPin -> androidx.compose.runtime.key(step) { GateSetPin(session, step) }
+        is PeopleStep.GrownUpPin -> androidx.compose.runtime.key(step) { GrownUpPinPad(session, step) }
+    }
+    session.notice?.let { text ->
+        ChoiceDialog("Couldn't switch", onDismiss = { session.notice = null }) {
+            Text(text, style = MaterialTheme.typography.bodyMedium, color = LocalBrand.current.textMuted, modifier = Modifier.testTag("notice"))
+            ChoiceButton("OK", focus = remember { FocusRequester() }) { session.notice = null }
+        }
+    }
+}
+
+/**
+ * With household profiles: any grown-up's PIN on one keypad, checked by the server (the
+ * switch itself, or `POST /profiles/grown-up-pin/verify`), opens what the kids lock kept shut.
+ */
+@Composable
+private fun GrownUpPinPad(session: Session, step: PeopleStep.GrownUpPin) {
+    val scope = rememberCoroutineScope()
+    var message by remember { mutableStateOf<String?>(null) }
+    var busy by remember { mutableStateOf(false) }
+    var attempt by remember { mutableIntStateOf(0) }
+    val shown = (step.why as? Unlock.Switch)?.person ?: session.current ?: return
+    Box(Modifier.testTag("grownUpPin")) {
+        PinPad(
+            shown, "A grown-up's PIN to ${step.why.purpose()}", message, busy, attempt,
+            onPin = { pin ->
+                busy = true
+                scope.launch {
+                    val outcome = session.enterGrownUpPin(step, pin)
+                    message = outcome.message
+                    busy = false
+                    attempt++
+                }
+            },
+            onBack = { session.closeStep() },
+        )
     }
 }
 
@@ -202,6 +267,7 @@ private fun Unlock.purpose(): String = when (this) {
     Unlock.Settings -> "open Settings"
     Unlock.Add -> "add a person"
     is Unlock.Switch -> "switch to ${person.shownName}"
+    Unlock.SignOut -> "sign out"
 }
 
 /**
@@ -337,7 +403,7 @@ private fun SwitchPanel(session: Session) {
                     .verticalScroll(rememberScrollState()).padding(horizontal = 20.dp, vertical = 32.dp),
                 verticalArrangement = Arrangement.spacedBy(6.dp),
             ) {
-                Text("Switch person", style = MaterialTheme.typography.headlineSmall, color = brand.text, modifier = Modifier.padding(start = 12.dp, bottom = 12.dp))
+                Text("Switch ${session.who()}", style = MaterialTheme.typography.headlineSmall, color = brand.text, modifier = Modifier.padding(start = 12.dp, bottom = 12.dp))
                 session.people.forEach { person ->
                     val isCurrent = person.key == session.current?.key
                     PanelRow(
@@ -355,11 +421,14 @@ private fun SwitchPanel(session: Session) {
                         },
                     )
                 }
-                PanelRow(
-                    onClick = { session.addPerson() },
-                    leading = { focused -> AddCircle(44.dp, if (focused) brand.background else brand.text) },
-                    label = "Add person",
-                )
+                // A kids-grant TV sees only kids profiles: grown-ups add profiles elsewhere.
+                if (!(session.household && session.grant == HouseholdLock.KIDS_GRANT)) {
+                    PanelRow(
+                        onClick = { session.addPerson() },
+                        leading = { focused -> AddCircle(44.dp, if (focused) brand.background else brand.text) },
+                        label = "Add ${session.who()}",
+                    )
+                }
             }
         }
         InitialFocus(first)
@@ -413,7 +482,8 @@ fun WhoIsWatching(session: Session) {
     ) {
         Text("Who's watching?", style = MaterialTheme.typography.displaySmall, color = brand.text, textAlign = TextAlign.Center)
         Spacer(Modifier.height(48.dp))
-        val size = if (phone) 88.dp else 128.dp
+        // Five circles and more (a household's profiles and Add) fit the TV's width a size smaller.
+        val size = if (phone) 88.dp else if (session.people.size >= 4) 104.dp else 128.dp
         Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(if (phone) 20.dp else 40.dp)) {
             session.people.forEach { person ->
                 PickerItem(
@@ -430,14 +500,16 @@ fun WhoIsWatching(session: Session) {
                     size = size,
                 )
             }
-            PickerItem(
-                onClick = { session.addPerson() },
-                circle = { AddCircle(size, brand.text) },
-                name = "Add person",
-                label = null,
-                locked = false,
-                size = size,
-            )
+            if (!(session.household && session.grant == HouseholdLock.KIDS_GRANT)) {
+                PickerItem(
+                    onClick = { session.addPerson() },
+                    circle = { AddCircle(size, brand.text) },
+                    name = "Add ${session.who()}",
+                    label = null,
+                    locked = false,
+                    size = size,
+                )
+            }
         }
         if (session.needsGrownUpPin) {
             Spacer(Modifier.height(36.dp))
@@ -620,6 +692,10 @@ private fun SwitchPin(session: Session, step: PeopleStep.Pin) {
 private fun AddPersonScreen(session: Session) {
     val brand = LocalBrand.current
     val phone = LocalPhone.current
+    if (session.household) {
+        AddProfileScreen(session)
+        return
+    }
     val state = rememberPairing(session) { pairing, me -> session.paired(pairing, me) }
     FullScreen(onBack = { session.closeStep() }) {
         Column(
@@ -672,6 +748,34 @@ private fun AddPersonScreen(session: Session) {
 }
 
 /**
+ * With household profiles, a profile is added where typing is easy: the web app's profiles,
+ * signed in as a grown-up. This TV lists it at once, nobody pairs again.
+ */
+@Composable
+private fun AddProfileScreen(session: Session) {
+    val brand = LocalBrand.current
+    val phone = LocalPhone.current
+    val focus = remember { FocusRequester() }
+    FullScreen(onBack = { session.closeStep() }) {
+        Column(
+            Modifier.align(Alignment.Center).verticalScroll(rememberScrollState()).padding(horizontal = if (phone) 24.dp else 48.dp, vertical = 27.dp)
+                .widthIn(max = 760.dp).testTag("addProfile"),
+            horizontalAlignment = Alignment.CenterHorizontally,
+        ) {
+            Text("Add a profile", style = MaterialTheme.typography.displaySmall, color = brand.text, textAlign = TextAlign.Center)
+            Spacer(Modifier.height(20.dp))
+            Text(
+                "On a phone or computer, open ${session.server.removePrefix("https://")} signed in as a grown-up of your household, and add the profile in your account's profiles. It shows up on this ${if (phone) "phone" else "TV"} by itself.",
+                style = MaterialTheme.typography.titleLarge, color = brand.text, textAlign = TextAlign.Center,
+            )
+            Spacer(Modifier.height(28.dp))
+            Button(onClick = { session.closeStep() }, modifier = Modifier.focusRequester(focus).tap { session.closeStep() }) { Text("OK") }
+        }
+        InitialFocus(focus)
+    }
+}
+
+/**
  * Settings › People on this TV: a row per person, with the PIN buttons on the person
  * watching's row and Remove from this TV on every row, then the "ask who's watching" switch.
  * Down from any button lands on the next row.
@@ -690,7 +794,18 @@ fun PeopleSettings(session: Session, askRow: @Composable (FocusRequester) -> Uni
         containerColor = brand.surface.copy(alpha = 0.85f), contentColor = brand.text,
         focusedContainerColor = brand.focus, focusedContentColor = brand.background,
     )
+    var repairing by remember { mutableStateOf(false) }
     Column(verticalArrangement = Arrangement.spacedBy(14.dp)) {
+        // The server has household profiles and this TV still holds one sign-in per person: pair once more.
+        if (session.profilesOn && !session.household) {
+            Text(
+                "Your server has household profiles now. Pair this ${if (LocalPhone.current) "phone" else "TV"} once more to switch between your household's profiles here.",
+                style = MaterialTheme.typography.bodyLarge, color = brand.text, modifier = Modifier.testTag("people.repairHint"),
+            )
+            Button(onClick = { repairing = true }, colors = buttonColors, modifier = Modifier.tap { repairing = true }.testTag("people.repair")) {
+                Text("Pair again for profiles")
+            }
+        }
         people.forEachIndexed { i, person ->
             val isCurrent = person.key == session.current?.key
             val down = rowFocus.getOrNull(i + 1) ?: askFocus
@@ -726,8 +841,11 @@ fun PeopleSettings(session: Session, askRow: @Composable (FocusRequester) -> Uni
                             }
                         }
                     }
-                    Button(onClick = { removing = person }, colors = buttonColors, modifier = Modifier.lead().tap { removing = person }) {
-                        Text("Remove from this TV")
+                    // With profiles the TV holds one household sign-in: nobody is removed from it on their own.
+                    if (!session.household) {
+                        Button(onClick = { removing = person }, colors = buttonColors, modifier = Modifier.lead().tap { removing = person }) {
+                            Text("Remove from this TV")
+                        }
                     }
                 }
             }
@@ -746,6 +864,19 @@ fun PeopleSettings(session: Session, askRow: @Composable (FocusRequester) -> Uni
                 scope.launch { session.remove(person.key) }
             }
             ChoiceButton("Cancel", focus = cancel) { removing = null }
+        }
+    }
+    if (repairing) {
+        ChoiceDialog("Pair again for profiles?", onDismiss = { repairing = false }) {
+            Text(
+                "Everyone here is signed out. Then a grown-up approves the new code for the whole household, or for kids only.",
+                style = MaterialTheme.typography.bodyMedium, color = brand.textMuted,
+            )
+            ChoiceButton("Pair again") {
+                repairing = false
+                scope.launch { session.pairForHousehold() }
+            }
+            ChoiceButton("Cancel", focus = remember { FocusRequester() }) { repairing = false }
         }
     }
     if (keepPin) {
