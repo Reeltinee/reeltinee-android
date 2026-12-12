@@ -41,6 +41,25 @@ class MainActivity : ComponentActivity() {
         }
     }
 
+    override fun onStart() {
+        super.onStart()
+        // Back after a long while: "Who's watching?" again, when the setting asks (IdleRule).
+        session.checkIdle()
+    }
+
+    // The first press after a long idle opens "Who's watching?" and goes no further.
+    // (Activity.dispatchKeyEvent is public; androidx.core's ComponentActivity marks its override restricted.)
+    @android.annotation.SuppressLint("RestrictedApi")
+    override fun dispatchKeyEvent(event: android.view.KeyEvent): Boolean {
+        if (event.action == android.view.KeyEvent.ACTION_DOWN && session.interacted()) return true
+        return super.dispatchKeyEvent(event)
+    }
+
+    override fun dispatchTouchEvent(ev: android.view.MotionEvent): Boolean {
+        if (ev.actionMasked == android.view.MotionEvent.ACTION_DOWN && session.interacted()) return true
+        return super.dispatchTouchEvent(ev)
+    }
+
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         setIntent(intent)

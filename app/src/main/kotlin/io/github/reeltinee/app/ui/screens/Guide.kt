@@ -136,6 +136,9 @@ private data class Focused(val row: GuideRow, val programme: Programme?) {
     val channel: Channel get() = row.channel
 }
 
+/** What the DVR offers this viewer: a Kids profile records nothing and stops nothing (the server refuses it too). */
+internal fun dvrFor(dvr: DvrInfo, kids: Boolean): DvrInfo = if (kids) dvr.copy(canRecord = false, series = false, stop = false) else dvr
+
 /** A program the Record dialog is open for. */
 private data class RecordChoice(val row: GuideRow, val programme: Programme)
 
@@ -223,10 +226,11 @@ fun GuideScreen() {
             category = GuideCategoryOrder.fallback(category, it)
         }
     }
-    // What the DVR offers; asked again at each guide refresh until it answers.
+    // What the DVR offers; asked again at each guide refresh until it answers. Kids record nothing.
+    val kids = io.github.reeltinee.app.ui.LocalKids.current
     var dvrLoaded by remember { mutableStateOf(false) }
     suspend fun loadDvr() {
-        nav.load { client.dvr() }.onSuccess { dvr = it; dvrLoaded = true }
+        nav.load { client.dvr() }.onSuccess { dvr = dvrFor(it, kids); dvrLoaded = true }
     }
     // Requests under way, by markKey: one at a time for each program.
     var busy by remember { mutableStateOf<Set<String>>(emptySet()) }
@@ -522,7 +526,9 @@ private fun RecordDialog(
             detail?.let { d -> m.copy(owner = d.owner, mine = d.mine, shared = d.shared, canDelete = d.canDelete) } ?: m
         }
         val id = current?.id
-        val canRemove = recordingCanBeRemoved(current)
+        // Kids neither record nor stop or cancel recordings (client-api.md).
+        val kids = io.github.reeltinee.app.ui.LocalKids.current
+        val canRemove = recordingCanBeRemoved(current) && !kids
         fun removeIt(verb: String, work: () -> Unit) =
             remove(recordingNeedsConfirmation(current), current?.owner?.name, verb, work)
         if (id != null && current != null && current.state == "scheduled" && canRemove) {
@@ -546,7 +552,7 @@ private fun RecordDialog(
             }
         }
         val series = seriesRuleToCancel(current)
-        if (series != null) {
+        if (series != null && !kids) {
             ChoiceButton("Cancel series", focusOnce()) {
                 removeIt("Cancel series") { act { client.deleteRecordingSeries(series); null to null } }
             }

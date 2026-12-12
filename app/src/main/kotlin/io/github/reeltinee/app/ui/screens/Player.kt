@@ -153,6 +153,11 @@ fun PlayerScreen(requested: Play, session: Session) {
     // From the channels screen, its preview player goes fullscreen as it is: one decoder, no restart.
     // It goes back to the preview, still playing, when this screen closes.
     val preview = LocalLivePreview.current
+    // Watching counts as being here: no "Who's watching?" after idle while a player is open.
+    androidx.compose.runtime.DisposableEffect(session) {
+        session.setPlaying(true)
+        onDispose { session.setPlaying(false) }
+    }
     val liveTv = LocalLiveTv.current
     val borrowed = remember {
         preview != null && (requested as? Play.Live)?.fromPreview == true && preview.controller != null && preview.channel?.ref == requested.channel.ref

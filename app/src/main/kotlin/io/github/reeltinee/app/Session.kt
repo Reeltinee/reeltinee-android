@@ -39,6 +39,20 @@ sealed interface PeopleStep {
     data class Pin(val person: Person, val client: ReeltineeClient) : PeopleStep
     /** Pairing another person's account to this TV. */
     data object Add : PeopleStep
+    /** On a Kids profile: a grown-up picks themself to open the kids lock for [why]. */
+    data class Gate(val why: Unlock) : PeopleStep
+    /** That grown-up's own PIN; [client] is theirs. */
+    data class GatePin(val why: Unlock, val person: Person, val client: ReeltineeClient) : PeopleStep
+    /** No grown-up on this TV has a PIN yet: this one chooses one, twice. */
+    data class GateSetPin(val why: Unlock, val person: Person, val client: ReeltineeClient) : PeopleStep
+}
+
+/** What a grown-up's PIN opens on a Kids profile. */
+sealed interface Unlock {
+    data object Settings : Unlock
+    data object Add : Unlock
+    /** Leaving the Kids profile for [person]; [client] is theirs. */
+    data class Switch(val person: Person, val client: ReeltineeClient) : Unlock
 }
 
 /** A pairing in progress: its own client, whose token goes to the person once approved. */
@@ -74,6 +88,21 @@ class Session(private val context: Context, demo: Demo.Mode?) {
         private set
     var askOnLaunch by mutableStateOf(store.askOnLaunch)
         private set
+    var askAfterIdle by mutableStateOf(store.askAfterIdle)
+        private set
+
+    /** Settings opened with a grown-up's PIN on a Kids profile: open until the viewer leaves Settings. */
+    var settingsUnlocked by mutableStateOf(false)
+        private set
+
+    /** Settings to open once a grown-up's PIN let them in; the app takes it and clears it. */
+    var pendingSettings by mutableStateOf(false)
+
+    /** Whether the kids lock holds now: a Kids profile watching, a grown-up on this TV. */
+    val locked: Boolean get() = KidsLock.locked(people, current)
+
+    /** A Kids profile here and no grown-up with a PIN: the lock can't open until one sets it. */
+    val needsGrownUpPin: Boolean get() = KidsLock.needsPin(people)
 
     /**
      * Set while "Who's watching?" stands in front of Home: the person it opens focused on.
@@ -110,7 +139,11 @@ class Session(private val context: Context, demo: Demo.Mode?) {
     init {
         if (demo != null) {
             if (!demo.noServer) {
-                if (demo.signedIn) store.select(store.add(Me("u1", "demo", "Morgan"), "demo-refresh"))
+                if (demo.signedIn) {
+                    val morgan = store.add(Me("u1", "demo", "Morgan", pinSet = demo.kids == "pin"), "demo-refresh")
+                    // The kids lock's tests: Morgan, a grown-up, and Sam, a Kids profile watching.
+                    store.select(if (demo.kids != null) store.add(Me("u2", "sam", "Sam", kids = true), "demo-refresh-sam") else morgan)
+                }
                 adopt(Demo.SERVER)
             }
         } else {
@@ -129,6 +162,7 @@ class Session(private val context: Context, demo: Demo.Mode?) {
         people = store.people
         current = store.current
         askOnLaunch = store.askOnLaunch
+        askAfterIdle = store.askAfterIdle
     }
 
     private fun newClient(key: String?): ReeltineeClient =
@@ -168,6 +202,8 @@ class Session(private val context: Context, demo: Demo.Mode?) {
         }
         picker = if (lock) key ?: store.people.firstOrNull()?.key else null
         step = null
+        settingsUnlocked = false
+        pendingSettings = false
         phase = if (store.hasToken(store.currentKey)) Phase.SignedIn else Phase.SignedOut
         sync()
     }
@@ -274,20 +310,134 @@ class Session(private val context: Context, demo: Demo.Mode?) {
         step = PeopleStep.Panel
     }
 
+    /** Add person: on a Kids profile, a grown-up's PIN first. */
     fun addPerson() {
-        step = PeopleStep.Add
+        step = if (locked) PeopleStep.Gate(Unlock.Add) else PeopleStep.Add
     }
+
+    /**
+     * Whether Settings may open now. On a Kids profile it asks for a grown-up's PIN instead,
+     * then opens it ([pendingSettings]).
+     */
+    fun mayOpenSettings(): Boolean {
+        if (!locked || settingsUnlocked) return true
+        step = PeopleStep.Gate(Unlock.Settings)
+        return false
+    }
+
+    /** The viewer left Settings: on a Kids profile, the next visit asks again. */
+    fun leftSettings() {
+        settingsUnlocked = false
+    }
+
+    /** The clients a step holds that aren't the app's own. */
+    private fun clientsOf(s: PeopleStep?): List<ReeltineeClient> = when (s) {
+        is PeopleStep.Pin -> listOf(s.client)
+        is PeopleStep.Gate -> listOfNotNull((s.why as? Unlock.Switch)?.client)
+        is PeopleStep.GatePin -> listOfNotNull(s.client, (s.why as? Unlock.Switch)?.client)
+        is PeopleStep.GateSetPin -> listOfNotNull(s.client, (s.why as? Unlock.Switch)?.client)
+        else -> emptyList()
+    }.filter { it !== client }
 
     /** Back out of the people flow's screen; a PIN check's client is let go. */
     fun closeStep() {
-        (step as? PeopleStep.Pin)?.client?.let { if (it !== client) it.retire() }
+        clientsOf(step).forEach { it.retire() }
         step = null
+    }
+
+    /**
+     * On the kids lock's screen, grown-up [key] picked themself: their own PIN, or choosing one
+     * when no grown-up on this TV has one yet.
+     */
+    suspend fun gateBy(gate: PeopleStep.Gate, key: String) {
+        val person = store.find(key)?.takeIf { !it.kids } ?: return
+        val theirs = clientFor(key)
+        val me = try {
+            theirs.me()
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: ClientError.SignedOut) {
+            if (theirs !== client) theirs.retire()
+            forget(key, keepStep = true)
+            return
+        } catch (_: Exception) {
+            null
+        }
+        if (me != null) store.update(key, me)
+        sync()
+        val now = store.find(key) ?: person
+        if (step != gate) {
+            if (theirs !== client) theirs.retire()
+            return
+        }
+        step = if (now.pinSet) PeopleStep.GatePin(gate.why, now, theirs)
+        else if (KidsLock.needsPin(store.people)) PeopleStep.GateSetPin(gate.why, now, theirs)
+        // Another grown-up has a PIN now (set elsewhere): theirs is asked, not a new one.
+        else {
+            if (theirs !== client) theirs.retire()
+            PeopleStep.Gate(gate.why)
+        }
+    }
+
+    /** The grown-up's PIN on the kids lock's keypad; right, what it was asked for opens. */
+    suspend fun enterGatePin(target: PeopleStep.GatePin, pin: String): PinOutcome {
+        val outcome = PinOutcome.from(
+            try { target.client.verifyPin(pin); null } catch (e: CancellationException) { throw e } catch (e: Exception) { e },
+        )
+        when (outcome) {
+            PinOutcome.Ok -> {
+                if (target.client !== client) target.client.retire()
+                grant(target.why)
+            }
+            PinOutcome.SignedOut -> {
+                if (target.client !== client) target.client.retire()
+                forget(target.person.key, keepStep = true)
+                step = PeopleStep.Gate(target.why)
+            }
+            else -> {}
+        }
+        return outcome
+    }
+
+    /** A grown-up chose the TV's first grown-up PIN on the kids lock's screen: saved, then what it was asked for opens. */
+    suspend fun setGatePin(target: PeopleStep.GateSetPin, pin: String): PinOutcome {
+        val outcome = PinOutcome.from(
+            try { target.client.setPin(pin, null); null } catch (e: CancellationException) { throw e } catch (e: Exception) { e },
+        )
+        when (outcome) {
+            PinOutcome.Ok -> {
+                store.setPinSet(target.person.key, true)
+                sync()
+                if (target.client !== client) target.client.retire()
+                grant(target.why)
+            }
+            PinOutcome.SignedOut -> {
+                if (target.client !== client) target.client.retire()
+                forget(target.person.key, keepStep = true)
+                step = PeopleStep.Gate(target.why)
+            }
+            else -> {}
+        }
+        return outcome
+    }
+
+    private fun grant(why: Unlock) {
+        when (why) {
+            Unlock.Settings -> {
+                step = null
+                settingsUnlocked = true
+                pendingSettings = true
+            }
+            Unlock.Add -> step = PeopleStep.Add
+            is Unlock.Switch -> become(why.person.key, via = why.client)
+        }
     }
 
     /**
      * Someone picked [key] (the panel, or "Who's watching?"). A kids profile goes straight in;
      * anyone with a PIN is asked for it first, whoever is watching now, kids included. The
-     * server is asked whether they have one now (it may have been set elsewhere).
+     * server is asked whether they have one now (it may have been set elsewhere). Leaving a
+     * Kids profile asks for a grown-up's PIN (KidsLock): the grown-up's own when it's them.
      */
     suspend fun choose(key: String) {
         if (key == store.currentKey && picker == null) {
@@ -311,10 +461,10 @@ class Session(private val context: Context, demo: Demo.Mode?) {
         if (me != null) store.update(key, me)
         sync()
         val now = store.find(key) ?: person
-        if (now.kids || !now.pinSet) {
-            become(key, via = theirs)
-        } else {
-            step = PeopleStep.Pin(now, theirs)
+        when (KidsLock.switching(store.people, store.current, now)) {
+            KidsLock.Switch.Straight -> become(key, via = theirs)
+            KidsLock.Switch.TheirPin -> step = PeopleStep.Pin(now, theirs)
+            KidsLock.Switch.GrownUp -> step = PeopleStep.Gate(Unlock.Switch(now, theirs))
         }
     }
 
@@ -334,6 +484,57 @@ class Session(private val context: Context, demo: Demo.Mode?) {
     fun chooseAskOnLaunch(on: Boolean) {
         store.setAskOnLaunch(on)
         sync()
+    }
+
+    fun chooseAskAfterIdle(on: Boolean) {
+        store.setAskAfterIdle(on)
+        sync()
+    }
+
+    /** When the remote or a finger was last used here (IdleRule), kept across restarts. */
+    private var lastActive = prefs.getLong("last_active", 0L)
+    private var lastSaved = lastActive
+
+    /** A player is open: watching counts as being here. */
+    private var playing = false
+
+    fun setPlaying(on: Boolean, nowMs: Long = System.currentTimeMillis()) {
+        playing = on
+        noteActive(nowMs)
+    }
+
+    /**
+     * A key or touch: true when it found the TV idle long enough to ask "Who's watching?" again
+     * (the press is then spent on the picker).
+     */
+    fun interacted(nowMs: Long = System.currentTimeMillis()): Boolean {
+        val asked = checkIdle(nowMs)
+        noteActive(nowMs)
+        return asked
+    }
+
+    /** The app came to the foreground: "Who's watching?" if it sat idle long enough (the setting). */
+    fun checkIdle(nowMs: Long = System.currentTimeMillis()): Boolean {
+        if (playing) {
+            noteActive(nowMs)
+            return false
+        }
+        if (phase != Phase.SignedIn || picker != null) return false
+        if (!IdleRule.shouldAsk(store.askAfterIdle, store.people.size, lastActive, nowMs)) return false
+        closeStep()
+        settingsUnlocked = false
+        pendingSettings = false
+        picker = store.currentKey ?: store.people.firstOrNull()?.key
+        noteActive(nowMs)
+        return true
+    }
+
+    private fun noteActive(nowMs: Long) {
+        lastActive = nowMs
+        if (nowMs - lastSaved >= 60_000L || nowMs < lastSaved) {
+            lastSaved = nowMs
+            prefs.edit().putLong("last_active", nowMs).apply()
+        }
     }
 
     /** The PIN of the person watching now: checked, then set or (null) turned off. */
@@ -364,6 +565,7 @@ class Session(private val context: Context, demo: Demo.Mode?) {
     /** [key] is gone from this TV (removed, or their sign-in ended). */
     private fun forget(key: String, keepStep: Boolean = false) {
         val wasCurrent = key == store.currentKey
+        val wasKids = store.current?.kids == true
         val wasPicking = picker != null
         store.remove(key)
         if (!wasCurrent) {
@@ -372,9 +574,11 @@ class Session(private val context: Context, demo: Demo.Mode?) {
             sync()
             return
         }
-        val next = store.people.firstOrNull { it.token != null }
+        val next = store.people.firstOrNull { it.token != null && it.kids && wasKids } ?: store.people.firstOrNull { it.token != null }
         when {
             next == null -> become(null)
+            // A Kids profile's sign-in ended: another kid, or "Who's watching?", never a grown-up straight in.
+            wasKids && !next.kids -> become(next.key, lock = true)
             // Someone with a PIN isn't walked into: "Who's watching?" instead.
             wasPicking || (next.pinSet && !next.kids) -> become(next.key, lock = true)
             else -> become(next.key)

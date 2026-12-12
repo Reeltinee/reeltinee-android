@@ -140,6 +140,14 @@ fun SettingsScreen(session: Session) {
                         supportingContent = { Text("Off: the app opens as the last person, and asks only for their PIN.") },
                         trailingContent = { Switch(checked = session.askOnLaunch, onCheckedChange = null) },
                     )
+                    // Off by default (owner, 2026-12-11): after about four hours with nothing pressed, ask again.
+                    val idle = { session.chooseAskAfterIdle(!session.askAfterIdle) }
+                    ListItem(
+                        selected = false, onClick = idle, colors = colors, modifier = Modifier.tap(idle).testTag("settings.askAfterIdle"),
+                        headlineContent = { Text("Ask who's watching after 4 hours idle") },
+                        supportingContent = { Text("With more than one person here: nothing pressed for about 4 hours, and the app asks again.") },
+                        trailingContent = { Switch(checked = session.askAfterIdle, onCheckedChange = null) },
+                    )
                 }
             }
             item { Header("Theme") }

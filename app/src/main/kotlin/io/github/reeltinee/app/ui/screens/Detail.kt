@@ -111,6 +111,7 @@ import java.util.Locale
  */
 @Composable
 fun DetailScreen(ref: String) {
+    val kids = io.github.reeltinee.app.ui.LocalKids.current
     val brand = LocalBrand.current
     val nav = LocalNav.current
     val client = LocalServices.current.client
@@ -236,7 +237,8 @@ fun DetailScreen(ref: String) {
                             Text("${Format.minutes(total - at)} left", style = MaterialTheme.typography.bodySmall, color = brand.textMuted)
                         }
                     }
-                    if (d.reportIssue) {
+                    // Kids report nothing to the people who run the media (client-api.md).
+                    if (d.reportIssue && !kids) {
                         Spacer(Modifier.height(12.dp))
                         ChoiceButton("Report a problem") { reporting = true }
                     }
@@ -298,7 +300,7 @@ fun DetailScreen(ref: String) {
                 }
             }
         }
-        if (reporting && d.reportIssue) ReportProblem(d.ref) { reporting = false }
+        if (reporting && d.reportIssue && !kids) ReportProblem(d.ref) { reporting = false }
         LaunchedEffect(d.ref) { if (!phone) runCatching { primary.requestFocus() } }
     }
 }

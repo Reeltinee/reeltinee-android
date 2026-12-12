@@ -38,8 +38,15 @@ import kotlin.math.sin
 object Demo {
     const val SERVER = "https://demo.reeltinee.invalid"
 
-    /** [longRows]: every Home row and the channel list five times as long, for the frame meter (HitchWalkTest). */
-    data class Mode(val signedIn: Boolean, val noServer: Boolean, val sunset: Boolean, val pairPolls: Int = 20, val longRows: Boolean = false)
+    /** Morgan's PIN in the kids lock's demo. */
+    const val DEMO_PIN = "1234"
+
+    /**
+     * [longRows]: every Home row and the channel list five times as long, for the frame meter (HitchWalkTest).
+     * [kids]: two people, Morgan (a grown-up, PIN 1234 with "pin", none with "nopin") and Sam (a Kids
+     * profile) watching, for the kids lock (`--es kids pin`).
+     */
+    data class Mode(val signedIn: Boolean, val noServer: Boolean, val sunset: Boolean, val pairPolls: Int = 20, val longRows: Boolean = false, val kids: String? = null)
 
     fun mode(intent: Intent?): Mode? {
         if (intent?.getBooleanExtra("demo", false) != true) return null
@@ -49,12 +56,13 @@ object Demo {
             sunset = intent.getBooleanExtra("sunset", false),
             pairPolls = intent.getIntExtra("pairPolls", 20),
             longRows = intent.getBooleanExtra("longRows", false),
+            kids = intent.getStringExtra("kids"),
         )
     }
 
     fun http(context: Context, mode: Mode?): OkHttpClient {
         if (mode == null) return OkHttpClient()
-        return OkHttpClient.Builder().addInterceptor(Server(context.applicationContext, mode.pairPolls, mode.longRows)).build()
+        return OkHttpClient.Builder().addInterceptor(Server(context.applicationContext, mode.pairPolls, mode.longRows, mode.kids)).build()
     }
 
     private class Title(
@@ -133,8 +141,13 @@ object Demo {
         Team("Mesa Rattlers", "Rattlers", "MSR", "#b8862b", "soccer"),
     )
 
-    private class Server(private val context: Context, private val approveAfter: Int, private val longRows: Boolean = false) : Interceptor {
+    private class Server(private val context: Context, private val approveAfter: Int, private val longRows: Boolean = false, private val kids: String? = null) : Interceptor {
         private var pairPolls = 0
+        /** Morgan's PIN with [kids] (null: none yet); PUT /me/pin sets it. */
+        private var morganPin: String? = if (kids == "pin") DEMO_PIN else null
+        /** Whose access token the request on this thread carries: Sam's (the Kids profile), else Morgan's. */
+        private val asSam = ThreadLocal.withInitial { false }
+        private val sam: Boolean get() = asSam.get() == true
         /** The channels the guide lists: with longRows, five times the demo's (copies numbered a hundred on). */
         private val lineup: List<Station> by lazy {
             if (!longRows) stations else (1..5).flatMap { n ->
@@ -154,6 +167,7 @@ object Demo {
             val url = req.url
             if (!url.toString().startsWith(SERVER)) return chain.proceed(req)
             val sent = req.body?.let { b -> okio.Buffer().also { b.writeTo(it) }.readUtf8() }
+            asSam.set(req.header("Authorization")?.endsWith("-sam") == true || (sent?.contains("demo-refresh-sam") == true))
             val (status, type, body) = answer(req.method, url.encodedPath, { url.queryParameter(it) }, sent)
             return Response.Builder().request(req).protocol(Protocol.HTTP_1_1).code(status).message("OK")
                 .body(body.toResponseBody(type.toMediaType())).build()
@@ -196,10 +210,24 @@ object Demo {
                     if (pairPolls < approveAfter) return ok(JSONObject(mapOf("status" to "pending")))
                     return ok(JSONObject(mapOf("status" to "approved", "access_token" to "demo-access", "refresh_token" to "demo-refresh", "expires_in" to 900, "user" to JSONObject(mapOf("id" to "u1", "username" to "demo", "display_name" to "Morgan")))))
                 }
-                "POST /api/v1/auth/refresh" -> return ok(JSONObject(mapOf("access_token" to "demo-access", "refresh_token" to "demo-refresh", "expires_in" to 900)))
+                "POST /api/v1/auth/refresh" -> {
+                    val who = if (sam) "-sam" else ""
+                    return ok(JSONObject(mapOf("access_token" to "demo-access$who", "refresh_token" to "demo-refresh$who", "expires_in" to 900)))
+                }
                 "POST /api/v1/auth/logout" -> return ok(JSONObject())
-                "GET /api/v1/me" -> return ok(JSONObject(mapOf("id" to "u1", "username" to "demo", "display_name" to "Morgan", "pin_set" to false)))
-                "POST /api/v1/me/pin/verify", "PUT /api/v1/me/pin" -> return Triple(204, "application/json", ByteArray(0))
+                "GET /api/v1/me" -> return ok(
+                    if (sam) JSONObject(mapOf("id" to "u2", "username" to "sam", "display_name" to "Sam", "kids" to true, "pin_set" to false))
+                    else JSONObject(mapOf("id" to "u1", "username" to "demo", "display_name" to "Morgan", "pin_set" to (morganPin != null))),
+                )
+                "POST /api/v1/me/pin/verify" -> {
+                    val pin = sent?.let { runCatching { JSONObject(it).optString("pin") }.getOrNull() }
+                    if (kids == null || sam || morganPin == null || pin == morganPin) return Triple(204, "application/json", ByteArray(0))
+                    return Triple(403, "application/json", JSONObject(mapOf("error" to JSONObject(mapOf("code" to "wrong_pin", "message" to "Wrong PIN.")))).toString().toByteArray())
+                }
+                "PUT /api/v1/me/pin" -> {
+                    if (kids != null && !sam) morganPin = sent?.let { runCatching { JSONObject(it).optString("pin").ifEmpty { null } }.getOrNull() }
+                    return Triple(204, "application/json", ByteArray(0))
+                }
                 "GET /api/v1/home" -> return ok(home())
                 "GET /api/v1/sports" -> return ok(sports(q("live") == "1", q("finals") == "1"))
                 "GET /api/v1/sports/teams" -> return ok(JSONObject(mapOf("teams" to JSONArray(teams.map { t ->
@@ -444,6 +472,8 @@ object Demo {
             put("overview", t.overview)
             put("backdrop", wide(t.art))
             put("favorite", false)
+            // The kids lock's demo offers problem reports (a real server leaves them out for kids too): the app hides them for Sam.
+            if (kids != null) put("report_issue", true)
             put("directors", JSONArray(listOf("Ana Ruiz")))
             put("cast", JSONArray(listOf("Sam Okafor", "Lena Marsh", "Theo Brandt")))
             // The people with their roles and photos (server PR 466), drawn here; one without a photo shows initials.

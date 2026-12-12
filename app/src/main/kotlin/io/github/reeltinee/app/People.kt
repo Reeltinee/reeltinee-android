@@ -64,7 +64,13 @@ interface KeyValue {
  */
 class ProfileStore(private val kv: KeyValue, private val sealer: Sealer, private val newKey: () -> String = { UUID.randomUUID().toString() }) {
     @Serializable
-    private data class Saved(val people: List<Person> = emptyList(), val current: String? = null, val askOnLaunch: Boolean = false)
+    private data class Saved(
+        val people: List<Person> = emptyList(),
+        val current: String? = null,
+        val askOnLaunch: Boolean = false,
+        /** Ask "Who's watching?" after about four hours idle (off by default). */
+        val askAfterIdle: Boolean = false,
+    )
 
     private var saved: Saved = load()
 
@@ -72,6 +78,7 @@ class ProfileStore(private val kv: KeyValue, private val sealer: Sealer, private
     val currentKey: String? @Synchronized get() = saved.current
     val current: Person? @Synchronized get() = saved.people.firstOrNull { it.key == saved.current }
     val askOnLaunch: Boolean @Synchronized get() = saved.askOnLaunch
+    val askAfterIdle: Boolean @Synchronized get() = saved.askAfterIdle
 
     @Synchronized fun find(key: String?): Person? = saved.people.firstOrNull { it.key == key }
 
@@ -83,6 +90,8 @@ class ProfileStore(private val kv: KeyValue, private val sealer: Sealer, private
     @Synchronized fun select(key: String?) = save(saved.copy(current = key?.takeIf { k -> saved.people.any { it.key == k } }))
 
     @Synchronized fun setAskOnLaunch(on: Boolean) = save(saved.copy(askOnLaunch = on))
+
+    @Synchronized fun setAskAfterIdle(on: Boolean) = save(saved.copy(askAfterIdle = on))
 
     /** Adds an account just paired, with its refresh token; the entry's key. */
     @Synchronized
@@ -121,7 +130,7 @@ class ProfileStore(private val kv: KeyValue, private val sealer: Sealer, private
         save(saved.copy(people = saved.people.filterNot { it.key == key }, current = saved.current.takeIf { it != key }))
     }
 
-    @Synchronized fun clear() = save(Saved(askOnLaunch = saved.askOnLaunch))
+    @Synchronized fun clear() = save(Saved(askOnLaunch = saved.askOnLaunch, askAfterIdle = saved.askAfterIdle))
 
     /** [key]'s refresh token, for that person's client only. Rotations write back here. */
     fun tokens(key: String): TokenStore = object : TokenStore {
@@ -173,6 +182,59 @@ object LaunchRule {
         if (last.pinSet && !last.kids) return last.key
         return null
     }
+}
+
+/**
+ * The kids lock (owner, 2026-12-11, reeltinee issue 519: "Any grown-up's PIN, now"). On a Kids
+ * profile, Settings, Add person and leaving the profile ask for a grown-up's PIN: any grown-up on
+ * this TV picks themself and types their own PIN, checked by the server with their own sign-in.
+ * Kids see the same screens otherwise.
+ */
+object KidsLock {
+    /** The grown-ups on this TV still signed in: who can open the lock. */
+    fun grownUps(people: List<Person>): List<Person> = people.filter { !it.kids && it.token != null }
+
+    /**
+     * Whether [current] watching keeps Settings, Add person and switching behind a grown-up's PIN.
+     * A TV with no grown-up on it has nobody to ask and nothing of a grown-up's to keep: open.
+     */
+    fun locked(people: List<Person>, current: Person?): Boolean = current?.kids == true && grownUps(people).isNotEmpty()
+
+    /**
+     * A Kids profile is on this TV and no grown-up on it has a PIN: the lock can't be opened
+     * until a grown-up sets one, and "Who's watching?" says so.
+     */
+    fun needsPin(people: List<Person>): Boolean = people.any { it.kids } && grownUps(people).isNotEmpty() && grownUps(people).none { it.pinSet }
+
+    /** Whether [person] turning off their PIN would leave this TV's Kids profiles with no grown-up PIN to open the lock. */
+    fun lastPin(people: List<Person>, person: Person): Boolean =
+        people.any { it.kids } && !person.kids && person.pinSet && grownUps(people).none { it.pinSet && it.key != person.key }
+
+    /** What switching from [current] to [target] asks first. */
+    fun switching(people: List<Person>, current: Person?, target: Person): Switch = when {
+        target.key == current?.key -> Switch.Straight
+        locked(people, current) -> if (!target.kids && target.pinSet) Switch.TheirPin else Switch.GrownUp
+        target.kids || !target.pinSet -> Switch.Straight
+        else -> Switch.TheirPin
+    }
+
+    enum class Switch {
+        /** Straight in. */
+        Straight,
+        /** The person's own PIN (a grown-up's own PIN opens the kids lock too). */
+        TheirPin,
+        /** Any grown-up's PIN first: leaving a Kids profile for another kid, or a grown-up with no PIN. */
+        GrownUp,
+    }
+}
+
+/** "Who's watching?" again after the TV sat idle (an off-by-default setting, owner 2026-12-11). */
+object IdleRule {
+    const val IDLE_MS: Long = 4 * 60 * 60 * 1000L
+
+    /** Whether the app should ask now: the setting is on, more than one person is on this TV, and nothing was pressed for [IDLE_MS]. */
+    fun shouldAsk(askAfterIdle: Boolean, people: Int, lastActiveMs: Long, nowMs: Long): Boolean =
+        askAfterIdle && people > 1 && lastActiveMs > 0 && nowMs - lastActiveMs >= IDLE_MS
 }
 
 /** What a PIN check or change came to, from the server's answer. */

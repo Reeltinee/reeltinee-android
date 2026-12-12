@@ -55,6 +55,7 @@ import androidx.compose.ui.input.key.KeyEventType
 import androidx.compose.ui.input.key.key
 import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.input.key.type
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
@@ -72,6 +73,8 @@ import androidx.tv.material3.Icon
 import androidx.tv.material3.MaterialTheme
 import androidx.tv.material3.Text
 import io.github.reeltinee.app.AvatarPalette
+import io.github.reeltinee.app.KidsLock
+import io.github.reeltinee.app.Unlock
 import io.github.reeltinee.app.PeopleStep
 import io.github.reeltinee.app.Person
 import io.github.reeltinee.app.PinOutcome
@@ -188,7 +191,133 @@ fun PeopleSteps(session: Session) {
         PeopleStep.Panel -> SwitchPanel(session)
         is PeopleStep.Pin -> androidx.compose.runtime.key(step) { SwitchPin(session, step) }
         PeopleStep.Add -> AddPersonScreen(session)
+        is PeopleStep.Gate -> androidx.compose.runtime.key(step) { GrownUpGate(session, step) }
+        is PeopleStep.GatePin -> androidx.compose.runtime.key(step) { GatePinPad(session, step) }
+        is PeopleStep.GateSetPin -> androidx.compose.runtime.key(step) { GateSetPin(session, step) }
     }
+}
+
+/** What the kids lock's screen says it's opening. */
+private fun Unlock.purpose(): String = when (this) {
+    Unlock.Settings -> "open Settings"
+    Unlock.Add -> "add a person"
+    is Unlock.Switch -> "switch to ${person.shownName}"
+}
+
+/**
+ * The kids lock (KidsLock): a grown-up on this TV picks themself, then types their own PIN.
+ * With no grown-up PIN on the TV yet, the one picked chooses one first.
+ */
+@Composable
+private fun GrownUpGate(session: Session, step: PeopleStep.Gate) {
+    val brand = LocalBrand.current
+    val phone = LocalPhone.current
+    val scope = rememberCoroutineScope()
+    val focus = remember { FocusRequester() }
+    val grownUps = KidsLock.grownUps(session.people)
+    val setup = session.needsGrownUpPin
+    var busy by remember { mutableStateOf(false) }
+    FullScreen(onBack = { session.closeStep() }) {
+        Column(
+            Modifier.align(Alignment.Center).verticalScroll(rememberScrollState()).padding(horizontal = 48.dp, vertical = 27.dp).testTag("gate"),
+            horizontalAlignment = Alignment.CenterHorizontally,
+        ) {
+            Icon(Icons.Outlined.Lock, contentDescription = null, tint = Amber, modifier = Modifier.size(40.dp))
+            Spacer(Modifier.height(12.dp))
+            Text(
+                if (setup) "A grown-up needs a PIN" else "Ask a grown-up",
+                style = MaterialTheme.typography.displaySmall, color = brand.text, textAlign = TextAlign.Center,
+            )
+            Spacer(Modifier.height(12.dp))
+            Text(
+                if (setup) "To ${step.why.purpose()} from a Kids profile, a grown-up on this ${if (phone) "phone" else "TV"} types their PIN. Nobody here has one yet: a grown-up picks themself and chooses one."
+                else "To ${step.why.purpose()} from a Kids profile, a grown-up picks themself and types their PIN.",
+                style = MaterialTheme.typography.titleMedium, color = brand.textMuted, textAlign = TextAlign.Center,
+                modifier = Modifier.widthIn(max = 640.dp),
+            )
+            Spacer(Modifier.height(36.dp))
+            val size = if (phone) 72.dp else 104.dp
+            // Only grown-ups who can open it: with PINs set, those with one; before that, any grown-up.
+            val choices = if (setup) grownUps else grownUps.filter { it.pinSet }
+            Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(if (phone) 20.dp else 36.dp)) {
+                choices.forEachIndexed { i, person ->
+                    PickerItem(
+                        onClick = {
+                            if (!busy) {
+                                busy = true
+                                scope.launch {
+                                    try { session.gateBy(step, person.key) } finally { busy = false }
+                                }
+                            }
+                        },
+                        modifier = (if (i == 0) Modifier.focusRequester(focus) else Modifier).testTag("gate.${person.shownName}"),
+                        circle = { Avatar(person, size) },
+                        name = person.shownName,
+                        label = if (setup) "No PIN" else "PIN",
+                        locked = !setup,
+                        size = size,
+                    )
+                }
+            }
+        }
+        InitialFocus(focus)
+    }
+}
+
+/** The grown-up's own PIN on the kids lock. */
+@Composable
+private fun GatePinPad(session: Session, step: PeopleStep.GatePin) {
+    val scope = rememberCoroutineScope()
+    var message by remember { mutableStateOf<String?>(null) }
+    var busy by remember { mutableStateOf(false) }
+    var attempt by remember { mutableIntStateOf(0) }
+    PinPad(
+        step.person, "${step.person.shownName}'s PIN to ${step.why.purpose()}", message, busy, attempt,
+        onPin = { pin ->
+            busy = true
+            scope.launch {
+                val outcome = session.enterGatePin(step, pin)
+                message = outcome.message
+                busy = false
+                attempt++
+            }
+        },
+        onBack = { session.closeStep() },
+    )
+}
+
+/** No grown-up on this TV has a PIN: the one who picked themself chooses theirs, twice. */
+@Composable
+private fun GateSetPin(session: Session, step: PeopleStep.GateSetPin) {
+    val scope = rememberCoroutineScope()
+    var fresh by remember { mutableStateOf<String?>(null) }
+    var message by remember { mutableStateOf<String?>(null) }
+    var busy by remember { mutableStateOf(false) }
+    var attempt by remember { mutableIntStateOf(0) }
+    val title = if (fresh == null) "${step.person.shownName}, choose a PIN" else "Enter the new PIN again"
+    PinPad(
+        step.person, title, message, busy, attempt,
+        onPin = { pin ->
+            val first = fresh
+            when {
+                first == null -> { fresh = pin; message = null; attempt++ }
+                first != pin -> { fresh = null; message = "The PINs didn't match. Choose a PIN."; attempt++ }
+                else -> {
+                    busy = true
+                    scope.launch {
+                        val outcome = session.setGatePin(step, pin)
+                        if (outcome != PinOutcome.Ok) {
+                            fresh = null
+                            message = outcome.message
+                        }
+                        busy = false
+                        attempt++
+                    }
+                }
+            }
+        },
+        onBack = { session.closeStep() },
+    )
 }
 
 /** The side panel: the people on this TV, then Add person. Focus starts on the person watching. */
@@ -308,6 +437,14 @@ fun WhoIsWatching(session: Session) {
                 label = null,
                 locked = false,
                 size = size,
+            )
+        }
+        if (session.needsGrownUpPin) {
+            Spacer(Modifier.height(36.dp))
+            Text(
+                "Kids profiles here lock with a grown-up's PIN, and no grown-up on this ${if (phone) "phone" else "TV"} has one yet. A grown-up can set one in Settings › People.",
+                style = MaterialTheme.typography.titleMedium, color = brand.textMuted, textAlign = TextAlign.Center,
+                modifier = Modifier.widthIn(max = 720.dp).testTag("picker.needsPin"),
             )
         }
     }
@@ -439,7 +576,7 @@ private fun PadKey(label: String, modifier: Modifier = Modifier, onClick: () -> 
     val brand = LocalBrand.current
     var focused by remember { mutableStateOf(false) }
     Box(
-        modifier.size(width = 96.dp, height = 60.dp).clip(RoundedCornerShape(14.dp))
+        modifier.testTag("pin.$label").size(width = 96.dp, height = 60.dp).clip(RoundedCornerShape(14.dp))
             .background(if (focused) brand.focus else brand.surface)
             .onFocusChanged { focused = it.isFocused }
             .clickable(remember { MutableInteractionSource() }, indication = null, role = Role.Button, onClick = onClick),
@@ -548,6 +685,7 @@ fun PeopleSettings(session: Session, askRow: @Composable (FocusRequester) -> Uni
     val askFocus = remember { FocusRequester() }
     var removing by remember { mutableStateOf<Person?>(null) }
     var pinChange by remember { mutableStateOf<PinChange?>(null) }
+    var keepPin by remember { mutableStateOf(false) }
     val buttonColors = ButtonDefaults.colors(
         containerColor = brand.surface.copy(alpha = 0.85f), contentColor = brand.text,
         focusedContainerColor = brand.focus, focusedContentColor = brand.background,
@@ -581,7 +719,9 @@ fun PeopleSettings(session: Session, askRow: @Composable (FocusRequester) -> Uni
                             Text(if (person.pinSet) "Change PIN" else "Set PIN")
                         }
                         if (person.pinSet) {
-                            Button(onClick = { pinChange = PinChange.Off }, colors = buttonColors, modifier = Modifier.lead().tap { pinChange = PinChange.Off }) {
+                            // The last grown-up PIN can't go while this TV has a Kids profile: it's what opens the kids lock.
+                            val off = { if (KidsLock.lastPin(people, person)) keepPin = true else pinChange = PinChange.Off }
+                            Button(onClick = off, colors = buttonColors, modifier = Modifier.lead().tap(off)) {
                                 Text("Turn off PIN")
                             }
                         }
@@ -606,6 +746,15 @@ fun PeopleSettings(session: Session, askRow: @Composable (FocusRequester) -> Uni
                 scope.launch { session.remove(person.key) }
             }
             ChoiceButton("Cancel", focus = cancel) { removing = null }
+        }
+    }
+    if (keepPin) {
+        ChoiceDialog("Keep your PIN", onDismiss = { keepPin = false }) {
+            Text(
+                "This ${if (LocalPhone.current) "phone" else "TV"} has a Kids profile, and yours is the only grown-up PIN here: it's what a kid needs a grown-up for. Remove the Kids profile, or have another grown-up set a PIN first.",
+                style = MaterialTheme.typography.bodyMedium, color = brand.textMuted,
+            )
+            ChoiceButton("OK", focus = remember { FocusRequester() }) { keepPin = false }
         }
     }
     pinChange?.let { mode ->

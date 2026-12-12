@@ -139,6 +139,12 @@ val LocalReturns = androidx.compose.runtime.compositionLocalOf { 0 }
 /** Whether the server has the sports view (1.17.0): an older one answers 404 and Sports stays hidden. */
 val LocalSportsAvailable = androidx.compose.runtime.compositionLocalOf { false }
 
+/**
+ * A Kids profile is watching: Record, Keep and problem reports are hidden (client-api.md; the
+ * server refuses them anyway). Kids see the same screens otherwise (owner, 2026-12-11).
+ */
+val LocalKids = androidx.compose.runtime.compositionLocalOf { false }
+
 /** A screen (a detail, the player) covers the tabs: what refreshes on its own waits until it closes. */
 val LocalCovered = androidx.compose.runtime.compositionLocalOf { false }
 
@@ -212,7 +218,20 @@ private fun SignedIn(session: Session) {
     LaunchedEffect(session.client, returns.intValue) {
         if (!sports) sports = runCatching { session.client.sports(live = true) != null }.getOrDefault(false)
     }
-    val open: (Section) -> Unit = { sectionName = it.name }
+    // Settings on a Kids profile: a grown-up's PIN first (KidsLock), then it opens.
+    val open: (Section) -> Unit = { if (it != Section.Settings || session.mayOpenSettings()) sectionName = it.name }
+    LaunchedEffect(session.pendingSettings) {
+        if (session.pendingSettings) { session.pendingSettings = false; sectionName = Section.Settings.name }
+    }
+    // Leaving Settings locks it again; Settings restored on a Kids profile without the PIN shows Home.
+    var wasSettings by remember { androidx.compose.runtime.mutableStateOf(false) }
+    LaunchedEffect(section) {
+        if (wasSettings && section != Section.Settings) session.leftSettings()
+        wasSettings = section == Section.Settings
+    }
+    LaunchedEffect(section, session.locked, session.settingsUnlocked, session.pendingSettings) {
+        if (section == Section.Settings && session.locked && !session.settingsUnlocked && !session.pendingSettings) sectionName = Section.Home.name
+    }
     val tabFocus = remember { FocusRequester() }
     // Down from any tab lands in that tab's screen, on its first control (Live TV: Guide | Recordings),
     // wherever that control sits under the bar.
@@ -271,7 +290,7 @@ private fun SignedIn(session: Session) {
     val liveTvPrefs = remember { io.github.reeltinee.app.ui.screens.LiveTvPrefs(context) }
 
     androidx.compose.runtime.CompositionLocalProvider(
-        LocalNav provides nav, LocalReturns provides returns.intValue, LocalGuideCategories provides guideCategories, LocalSportsAvailable provides sports, LocalReadyNotices provides notices,
+        LocalNav provides nav, LocalReturns provides returns.intValue, LocalKids provides (session.current?.kids == true), LocalGuideCategories provides guideCategories, LocalSportsAvailable provides sports, LocalReadyNotices provides notices,
         io.github.reeltinee.app.ui.screens.LocalLiveTv provides liveTv,
         io.github.reeltinee.app.ui.screens.LocalLivePreview provides livePreview,
         io.github.reeltinee.app.ui.screens.LocalLiveTvPrefs provides liveTvPrefs,
@@ -314,7 +333,7 @@ private fun SignedIn(session: Session) {
                         Section.Movies -> MoviesTab()
                         Section.Shows -> ShowsTab()
                         Section.Search -> SearchScreen()
-                        Section.Settings -> SettingsScreen(session)
+                        Section.Settings -> if (!session.locked || session.settingsUnlocked) SettingsScreen(session)
                     }
                 }
                 if (phone) BottomBar(section, open, badge = badge, unseen = notices.unseen)

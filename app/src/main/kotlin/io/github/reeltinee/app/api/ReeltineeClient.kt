@@ -105,7 +105,8 @@ class ReeltineeClient(
 
     val http: OkHttpClient = baseHttp.newBuilder()
         .readTimeout(20, TimeUnit.SECONDS)
-        .addInterceptor(authInterceptor)
+        // First, ahead of any the base client has (the debug demo's canned server), so they see the token.
+        .apply { interceptors().add(0, authInterceptor) }
         .authenticator(authenticator)
         .build()
 

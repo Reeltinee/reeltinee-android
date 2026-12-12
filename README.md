@@ -10,7 +10,7 @@ phone, for touch).
 
 *Every day's a matinee.*
 
-> **Early build (0.16.0).** It has been tested on the Google TV and phone
+> **Early build (0.17.0).** It has been tested on the Google TV and phone
 > emulators and against a real Reeltinee server, but not yet on real TV hardware: a box's own
 > decoders, HDR, Dolby Vision, surround sound and performance are untested.
 > There is no store listing yet: install the signed APK from
@@ -88,8 +88,16 @@ phone, for touch).
   (Settings, People on this TV); switching to them asks for it, and so does opening
   the app when they were the last one watching. Kids profiles are never asked for a
   PIN (PINs need a server new enough to have them). "Ask who's watching when the app opens" (off by default) shows the picker at
-  every launch. Sign out signs everyone out of the TV; Remove from this TV signs out
-  one person.
+  every launch, and "Ask who's watching after 4 hours idle" (off by default) asks
+  again when nothing was pressed for about four hours. Sign out signs everyone out
+  of the TV; Remove from this TV signs out one person.
+- **Kids lock**: on a Kids profile, Settings, Add person and switching to anyone
+  else ask for a grown-up's PIN. Any grown-up on the TV picks themself and types
+  their own PIN, and switching to a grown-up takes that grown-up's own PIN. If no
+  grown-up on the TV has a PIN yet, the first one to open the lock chooses a PIN
+  then, and "Who's watching?" says so. The last grown-up PIN can't be turned off
+  while the TV has a Kids profile. Kids see the same screens, without Record,
+  stopping or deleting recordings, or Report a problem.
 - Two themes, Mid-Century Modern and Sunset Matinee (Settings).
 
 The app asks the server for streams in a profile built from the device's own
@@ -188,7 +196,8 @@ adb shell am start -n io.github.reeltinee.app.debug/io.github.reeltinee.app.Main
 Every title, channel and picture in the demo is made up, and its pictures are
 drawn on the device, so screenshots never show anyone else's artwork or logos.
 Add `--ez phone true` for the phone layout on a TV, `--ez signedOut true` for the sign-in screen, `--ez noServer true` for first
-run, and `--ez sunset true` for the other theme.
+run, `--ez sunset true` for the other theme, and `--es kids pin` (or `nopin`) for the kids
+lock: Morgan, a grown-up with PIN 1234 (or none), and Sam, a Kids profile, watching.
 
 ## How it's put together
 

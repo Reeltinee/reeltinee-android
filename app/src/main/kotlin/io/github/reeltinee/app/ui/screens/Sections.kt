@@ -121,6 +121,7 @@ internal fun recordingBadge(state: String?): String? =
 /** The DVR entries this member can see. */
 @Composable
 fun RecordingsScreen() {
+    val kids = io.github.reeltinee.app.ui.LocalKids.current
     val scope = rememberCoroutineScope()
     val nav = LocalNav.current
     val client = LocalServices.current.client
@@ -129,7 +130,7 @@ fun RecordingsScreen() {
     var message by remember { mutableStateOf<String?>(null) }
     var canStop by remember { mutableStateOf(false) }
     LaunchedEffect(client, returns) {
-        if (!canStop) nav.load { client.dvr() }.onSuccess { canStop = it.stop }
+        if (!canStop) nav.load { client.dvr() }.onSuccess { canStop = it.stop && !kids }
     }
     LaunchedEffect(client, returns) {
         nav.load { client.dvrRecordings() }
@@ -192,7 +193,7 @@ fun RecordingsScreen() {
             val attribution = scheduledBy(r.owner, r.mine)
             val left = r.durationMs?.let { d -> "${Format.minutes((d - (r.positionMs ?: 0)).coerceAtLeast(0))} left" }
             // An entry with nothing to press (no playback, no delete) still takes focus, so the remote can move past it.
-            val pressable = r.item != null || r.canDelete == true
+            val pressable = r.item != null || (r.canDelete == true && !kids)
             Column(
                 if (pressable) Modifier else Modifier.focusable(),
                 verticalArrangement = Arrangement.spacedBy(8.dp),
@@ -217,8 +218,9 @@ fun RecordingsScreen() {
                     r.channelName?.let { Text(it, color = LocalBrand.current.textMuted) }
                     attribution?.let { Text(it, color = LocalBrand.current.textMuted) }
                 }
-                if (r.canDelete == true && stops) ChoiceButton("Stop") { stopKeep(r) }
-                if (r.canDelete == true) ChoiceButton(verb) { remove(r, verb) }
+                // Kids watch recordings but don't stop, cancel or delete them.
+                if (r.canDelete == true && !kids && stops) ChoiceButton("Stop") { stopKeep(r) }
+                if (r.canDelete == true && !kids) ChoiceButton(verb) { remove(r, verb) }
             }
         }
     }
@@ -227,6 +229,7 @@ fun RecordingsScreen() {
 
 @Composable
 private fun SeriesRulesScreen() {
+    val kids = io.github.reeltinee.app.ui.LocalKids.current
     val nav = LocalNav.current
     val client = LocalServices.current.client
     val scope = rememberCoroutineScope()
@@ -251,7 +254,7 @@ private fun SeriesRulesScreen() {
                 Text(rule.title, color = brand.text)
                 rule.channelName?.let { Text(it, color = brand.textMuted) }
                 scheduledBy(rule.owner, rule.mine)?.let { Text(it, color = brand.textMuted) }
-                if (rule.canDelete == true) {
+                if (rule.canDelete == true && !kids) {
                     ChoiceButton("Cancel rule") {
                         if (removing) return@ChoiceButton
                         val action = DvrRemoval(rule.owner?.name, "Cancel") {

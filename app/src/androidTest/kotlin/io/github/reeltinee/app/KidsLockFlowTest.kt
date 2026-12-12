@@ -1,0 +1,199 @@
+package io.github.reeltinee.app
+
+import android.content.Intent
+import android.view.KeyEvent
+import androidx.compose.ui.test.ExperimentalTestApi
+import androidx.compose.ui.test.SemanticsNodeInteraction
+import androidx.compose.ui.test.click
+import androidx.compose.ui.test.hasContentDescription
+import androidx.compose.ui.test.hasTestTag
+import androidx.compose.ui.test.hasText
+import androidx.compose.ui.test.junit4.createEmptyComposeRule
+import androidx.compose.ui.test.onFirst
+import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performTouchInput
+import androidx.test.core.app.ActivityScenario
+import androidx.test.ext.junit.runners.AndroidJUnit4
+import androidx.test.platform.app.InstrumentationRegistry
+import androidx.test.uiautomator.UiDevice
+import org.junit.After
+import org.junit.Assume.assumeFalse
+import org.junit.Rule
+import org.junit.Test
+import org.junit.runner.RunWith
+
+/**
+ * The kids lock (reeltinee-android issue 92; owner, 2026-12-11: "Any grown-up's PIN, now"), against
+ * the demo catalog's two people: Morgan, a grown-up (PIN 1234, or none with `kids=nopin`), and Sam,
+ * a Kids profile, watching. Touch, in the phone layout (the TV emulator takes it too), and one TV
+ * flow with the remote's number keys.
+ */
+@OptIn(ExperimentalTestApi::class)
+@RunWith(AndroidJUnit4::class)
+class KidsLockFlowTest {
+    @get:Rule val compose = createEmptyComposeRule()
+
+    private val instrumentation = InstrumentationRegistry.getInstrumentation()
+    private var scenario: ActivityScenario<MainActivity>? = null
+
+    private fun launch(kids: String = "pin", phone: Boolean = true) {
+        val intent = Intent(instrumentation.targetContext, MainActivity::class.java)
+            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TASK)
+            .putExtra("demo", true)
+            .putExtra("kids", kids)
+            .putExtra("phone", phone)
+        scenario = ActivityScenario.launch(intent)
+    }
+
+    @After fun close() {
+        scenario?.close()
+    }
+
+    private fun waitFor(text: String, ms: Long = 15_000) =
+        compose.waitUntilAtLeastOneExists(hasText(text, substring = true), ms)
+
+    private fun waitForLabel(label: String, ms: Long = 15_000) =
+        compose.waitUntilAtLeastOneExists(hasContentDescription(label, substring = true), ms)
+
+    private fun gone(text: String, ms: Long = 5_000) =
+        compose.waitUntil(ms) { compose.onAllNodes(hasText(text, substring = true)).fetchSemanticsNodes().isEmpty() }
+
+    private fun absent(text: String) {
+        compose.waitForIdle()
+        Thread.sleep(500)
+        check(compose.onAllNodes(hasText(text, substring = true)).fetchSemanticsNodes().isEmpty()) { "'$text' showed" }
+    }
+
+    private fun tapNode(node: SemanticsNodeInteraction) {
+        node.performTouchInput { click() }
+        compose.waitForIdle()
+    }
+
+    private fun tap(text: String) = tapNode(compose.onAllNodes(hasText(text), useUnmergedTree = true).onFirst())
+    private fun tapLabel(label: String) = tapNode(compose.onAllNodes(hasContentDescription(label, substring = true), useUnmergedTree = true).onFirst())
+    private fun tapTag(tag: String) {
+        compose.waitUntilAtLeastOneExists(hasTestTag(tag), 15_000)
+        tapNode(compose.onAllNodes(hasTestTag(tag)).onFirst())
+    }
+
+    /** Four digits on the keypad, by touch. */
+    private fun typePin(pin: String) {
+        compose.waitUntilAtLeastOneExists(hasTestTag("pin.1"), 15_000)
+        for (d in pin) tapTag("pin.$d")
+    }
+
+    private fun home() {
+        waitFor("Continue Watching")
+        waitForLabel("Switch person, Sam watching")
+    }
+
+    @Test fun settingsOnAKidsProfileAsksAGrownUpsPin() {
+        launch()
+        home()
+        tapLabel("Settings")
+        waitFor("Ask a grown-up")
+        absent("People on this")
+        tapTag("gate.Morgan")
+        waitFor("Morgan's PIN to open Settings")
+        typePin("0000")
+        waitFor("Wrong PIN.")
+        typePin("1234")
+        waitFor("People on this")
+        // Leaving Settings locks it again.
+        tap("Home")
+        waitFor("Continue Watching")
+        tapLabel("Settings")
+        waitFor("Ask a grown-up")
+    }
+
+    @Test fun backOnTheLockKeepsSettingsShut() {
+        launch()
+        home()
+        tapLabel("Settings")
+        waitFor("Ask a grown-up")
+        UiDevice.getInstance(instrumentation).pressBack()
+        gone("Ask a grown-up")
+        absent("People on this")
+        waitForLabel("Switch person, Sam watching")
+    }
+
+    @Test fun leavingKidsForTheGrownUpAsksTheirOwnPin() {
+        launch()
+        home()
+        tapLabel("Switch person")
+        waitFor("Switch person")
+        tap("Morgan")
+        waitFor("Morgan's PIN")
+        typePin("1234")
+        waitForLabel("Switch person, Morgan watching")
+    }
+
+    @Test fun addPersonOnAKidsProfileAsksAGrownUp() {
+        launch()
+        home()
+        tapLabel("Switch person")
+        tap("Add person")
+        waitFor("Ask a grown-up")
+        waitFor("To add a person")
+        tapTag("gate.Morgan")
+        typePin("1234")
+        waitFor("Add a person to this TV")
+    }
+
+    @Test fun withNoGrownUpPinAGrownUpSetsOneBeforeLeavingKids() {
+        launch(kids = "nopin")
+        home()
+        tapLabel("Switch person")
+        tap("Morgan")
+        waitFor("A grown-up needs a PIN")
+        tapTag("gate.Morgan")
+        waitFor("Morgan, choose a PIN")
+        typePin("1234")
+        waitFor("Enter the new PIN again")
+        typePin("4321")
+        waitFor("The PINs didn't match")
+        typePin("1234")
+        waitFor("Enter the new PIN again")
+        typePin("1234")
+        waitForLabel("Switch person, Morgan watching")
+    }
+
+    @Test fun kidsSeeNoReportAProblemAndGrownUpsDo() {
+        launch()
+        home()
+        tap("Movies")
+        waitFor("Saltmarsh")
+        tap("Saltmarsh")
+        waitFor("Mark watched")
+        absent("Report a problem")
+        UiDevice.getInstance(instrumentation).pressBack()
+        compose.waitForIdle()
+        tapLabel("Switch person")
+        tap("Morgan")
+        typePin("1234")
+        waitForLabel("Switch person, Morgan watching")
+        tap("Movies")
+        waitFor("Saltmarsh")
+        tap("Saltmarsh")
+        waitFor("Report a problem")
+    }
+
+    /** On a TV: the gear in the top bar, the grown-up by the remote, the PIN with its number keys. */
+    @Test fun onATvTheRemotesNumberKeysOpenTheLock() {
+        assumeFalse("a phone", io.github.reeltinee.app.ui.isPhone(instrumentation.targetContext))
+        launch(phone = false)
+        home()
+        compose.onNode(hasTestTag("topbar.Settings")).performClick()
+        waitFor("Ask a grown-up")
+        val device = UiDevice.getInstance(instrumentation)
+        // Focus starts on the first grown-up.
+        device.pressDPadCenter()
+        waitFor("Morgan's PIN to open Settings")
+        Thread.sleep(500)
+        for (k in listOf(KeyEvent.KEYCODE_1, KeyEvent.KEYCODE_2, KeyEvent.KEYCODE_3, KeyEvent.KEYCODE_4)) {
+            device.pressKeyCode(k)
+            compose.waitForIdle()
+        }
+        waitFor("People on this TV")
+    }
+}
