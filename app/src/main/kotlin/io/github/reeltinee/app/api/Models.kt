@@ -387,8 +387,14 @@ data class GuideCategoryPref(val id: String, val hidden: Boolean = false)
 data class Preferences(
     val homeRows: List<HomeRowPref>? = null,
     val subtitleLanguage: String = "",
-    /** "on" or "off": whether subtitles start on, in [subtitleLanguage]. */
+    /** "on", "off" or (a newer server) "auto": whether subtitles start on, in [subtitleLanguage]. */
     val subtitles: String? = null,
+    /** The first preferred audio language; a mirror of [audioLanguages]' first on a newer server. */
+    val audioLanguage: String = "",
+    /** Up to four audio languages in order; null from an older server, which keeps only [audioLanguage]. */
+    val audioLanguages: List<String>? = null,
+    /** Up to four subtitle languages in order; null from an older server, which keeps only [subtitleLanguage]. */
+    val subtitleLanguages: List<String>? = null,
     /** The first run was finished or skipped, on any device. */
     val firstRunDone: Boolean = false,
     val autoSkipIntros: String? = null,

@@ -42,11 +42,13 @@ object Demo {
     const val DEMO_PIN = "1234"
 
     /**
+     * [longCategories]: the guide's categories with a dozen more after the demo's five, for the screenshots.
      * [longRows]: every Home row and the channel list five times as long, for the frame meter (HitchWalkTest).
      * [kids]: two people, Morgan (a grown-up, PIN 1234 with "pin", none with "nopin") and Sam (a Kids
      * profile) watching, for the kids lock (`--es kids pin`); "grownup": Morgan, PIN 1234, watching.
+     * [guidePage]: the guide answers in pages of this many channels (`--ei guidePage 12`), as a big lineup pages.
      */
-    data class Mode(val signedIn: Boolean, val noServer: Boolean, val sunset: Boolean, val pairPolls: Int = 20, val longRows: Boolean = false, val kids: String? = null, val profiles: String? = null)
+    data class Mode(val signedIn: Boolean, val noServer: Boolean, val sunset: Boolean, val pairPolls: Int = 20, val longRows: Boolean = false, val kids: String? = null, val profiles: String? = null, val longCategories: Boolean = false, val guidePage: Int = 0)
 
     /**
      * Household profiles (server/docs/profiles.md, `--es profiles <mode>`): the contract's
@@ -84,12 +86,14 @@ object Demo {
             longRows = intent.getBooleanExtra("longRows", false),
             kids = intent.getStringExtra("kids"),
             profiles = intent.getStringExtra("profiles"),
+            longCategories = intent.getBooleanExtra("longCategories", false),
+            guidePage = intent.getIntExtra("guidePage", 0),
         )
     }
 
     fun http(context: Context, mode: Mode?): OkHttpClient {
         if (mode == null) return OkHttpClient()
-        return OkHttpClient.Builder().addInterceptor(Server(context.applicationContext, mode.pairPolls, mode.longRows, mode.kids, mode.profiles)).build()
+        return OkHttpClient.Builder().addInterceptor(Server(context.applicationContext, mode.pairPolls, mode.longRows, mode.kids, mode.profiles, mode.longCategories, mode.guidePage)).build()
     }
 
     private class Title(
@@ -154,6 +158,13 @@ object Demo {
 
     private val categories = listOf("news" to "News", "sports" to "Sports", "movies" to "Movies", "lifestyle" to "Lifestyle", "kids" to "Kids")
 
+    /** More categories, for a guide whose list runs off the screen (`--ez longCategories true`). */
+    private val moreCategories = listOf(
+        "documentary" to "Documentaries", "music" to "Music", "local" to "Local", "weather" to "Weather",
+        "classics" to "Classics", "comedy" to "Comedy", "travel" to "Travel", "food" to "Food & Cooking",
+        "science" to "Science & Nature", "spanish" to "En español", "shopping" to "Shopping", "faith" to "Faith",
+    )
+
     /** A made-up team: name, short name, badge letters and color. */
     private class Team(val name: String, val short: String, val abbr: String, val color: String, val sport: String)
 
@@ -168,7 +179,9 @@ object Demo {
         Team("Mesa Rattlers", "Rattlers", "MSR", "#b8862b", "soccer"),
     )
 
-    private class Server(private val context: Context, private val approveAfter: Int, private val longRows: Boolean = false, private val kids: String? = null, private val profiles: String? = null) : Interceptor {
+    private class Server(private val context: Context, private val approveAfter: Int, private val longRows: Boolean = false, private val kids: String? = null, private val profiles: String? = null, longCategories: Boolean = false, private val guidePage: Int = 0) : Interceptor {
+        /** The guide's categories: the demo's, and with longCategories a dozen more. */
+        private val categories = if (longCategories) Demo.categories + moreCategories else Demo.categories
         /** With [profiles]: the profile the request's session is on, from its token ("~pr_sam"). */
         private val asProfile = ThreadLocal<String?>()
         private var pairPolls = 0
@@ -187,6 +200,10 @@ object Demo {
         private var guideCategories: List<Pair<String, Boolean>> = emptyList()
         // The sports choices, kept while the app runs, as the server keeps them.
         private var hideScores = false
+        // The profile's languages (a newer server's ordered lists and the automatic subtitle choice).
+        private var audioLanguages = listOf("eng")
+        private var subtitleLanguages = listOf<String>()
+        private var subtitlesMode = "auto"
         private var followed = mutableListOf("Harbor City Gulls", "Summit Elks", "Northgate Owls")
         /** The person's Home rows, as a server that knows the channel and trending rows resolves them (its default order). */
         private var homeRows: List<Pair<String, Boolean>> = DEFAULT_HOME_ROWS.map { it to false }
@@ -389,12 +406,19 @@ object Demo {
                         homeRows = saved + DEFAULT_HOME_ROWS.filter { id -> saved.none { it.first == id } }.map { it to false }
                     }
                     if (ask.has("sports_hide_scores")) hideScores = ask.getBoolean("sports_hide_scores")
+                    ask.optJSONArray("audio_languages")?.let { list -> audioLanguages = (0 until list.length()).map { list.getString(it) }.take(4) }
+                    ask.optJSONArray("subtitle_languages")?.let { list -> subtitleLanguages = (0 until list.length()).map { list.getString(it) }.take(4) }
+                    ask.optString("subtitles").takeIf { it in listOf("off", "on", "auto") }?.let { subtitlesMode = it }
                     ask.optJSONArray("sports_teams")?.let { list -> followed = (0 until list.length()).map { list.getJSONObject(it).getString("name") }.toMutableList() }
                     return ok(preferences())
                 }
                 "GET /api/v1/guide" -> {
-                    val rows = q("category")?.let { c -> lineup.filter { it.category == c } } ?: lineup
-                    return ok(JSONObject(mapOf("from" to stamp(halfHour()), "to" to stamp(halfHour() + 8 * 3600), "channels" to JSONArray(rows.map { JSONObject(mapOf("channel" to channel(it), "programmes" to JSONArray(programmes(it)), "recordable" to true)) }))))
+                    val all = q("category")?.let { c -> lineup.filter { it.category == c } } ?: lineup
+                    // With guidePage, pages of that many: the cursor is where the next one starts.
+                    val at = q("cursor")?.toIntOrNull() ?: 0
+                    val rows = if (guidePage > 0) all.drop(at).take(guidePage) else all
+                    val next = if (guidePage > 0 && at + guidePage < all.size) "${at + guidePage}" else null
+                    return ok(JSONObject(mapOf("from" to stamp(halfHour()), "to" to stamp(halfHour() + 8 * 3600), "next" to next, "channels" to JSONArray(rows.map { JSONObject(mapOf("channel" to channel(it), "programmes" to JSONArray(programmes(it)), "recordable" to true)) }))))
                 }
                 "GET /api/v1/library/landing" -> {
                     val pool = when (q("kind")) { "series" -> shows; "movie" -> films; else -> all }
@@ -503,7 +527,11 @@ object Demo {
         }
 
         private fun preferences() = JSONObject(mapOf(
-            "subtitle_language" to "",
+            "subtitle_language" to subtitleLanguages.firstOrNull().orEmpty(),
+            "subtitle_languages" to JSONArray(subtitleLanguages),
+            "audio_language" to audioLanguages.firstOrNull().orEmpty(),
+            "audio_languages" to JSONArray(audioLanguages),
+            "subtitles" to subtitlesMode,
             "home_rows" to JSONArray(homeRows.map { JSONObject(mapOf("id" to it.first, "hidden" to it.second)) }),
             "guide_categories" to JSONArray(guideCategories.map { JSONObject(mapOf("id" to it.first, "hidden" to it.second)) }),
             "sports_hide_scores" to hideScores,

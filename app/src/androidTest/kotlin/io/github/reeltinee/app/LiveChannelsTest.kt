@@ -12,6 +12,8 @@ import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import androidx.test.uiautomator.UiDevice
 import org.junit.After
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
 import org.junit.Assume.assumeFalse
 import org.junit.Before
 import org.junit.Rule
@@ -34,9 +36,14 @@ class LiveChannelsTest {
 
     @Before fun tvOnly() {
         assumeFalse("a phone", io.github.reeltinee.app.ui.isPhone(instrumentation.targetContext))
+    }
+
+    /** The demo, with any of its extras (a long lineup, a paged guide). */
+    private fun launch(extras: Intent.() -> Unit = {}) {
         val intent = Intent(instrumentation.targetContext, MainActivity::class.java)
             .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TASK)
             .putExtra("demo", true)
+            .apply(extras)
         scenario = ActivityScenario.launch(intent)
     }
 
@@ -63,7 +70,8 @@ class LiveChannelsTest {
     }
 
     /** Live TV from Home's tabs, then Down past the Channels chip to the first channel. */
-    private fun openChannels() {
+    private fun openChannels(extras: Intent.() -> Unit = {}) {
+        launch(extras)
         waitFor("Continue Watching")
         press("right", "center")
         waitFor("CATEGORIES")
@@ -164,5 +172,62 @@ class LiveChannelsTest {
         waitFor("Back to finish")
         press("back")
         waitForTag("channels.category.news")
+    }
+
+    private val audio get() = instrumentation.targetContext.getSystemService(android.media.AudioManager::class.java)
+
+    /** Polls [check] for up to [ms]: true as soon as it holds. */
+    private fun within(ms: Long, check: () -> Boolean): Boolean {
+        val end = System.currentTimeMillis() + ms
+        while (System.currentTimeMillis() < end) { if (check()) return true; Thread.sleep(200) }
+        return check()
+    }
+
+    /**
+     * Home pressed right after moving focus (reeltinee-android issue 110): the tune that waited for
+     * focus to rest landed after the app had stopped and played the channel behind the launcher.
+     */
+    @Test fun aPreviewWaitingToTuneDoesNotPlayBehindTheLauncher() {
+        openChannels()
+        waitFor("UP NEXT")
+        // The preview plays with sound: what the check below would hear.
+        assertTrue("the preview never played sound", within(15_000) { audio.isMusicActive })
+        device.pressDPadDown()
+        device.pressHome()
+        // Past the 0.7 s rest: nothing plays in the background.
+        Thread.sleep(1_500)
+        assertFalse("the preview played behind the launcher", within(5_000) { audio.isMusicActive })
+    }
+
+    /**
+     * Live TV started from Home (reeltinee-android issue 113): the switcher's categories were empty
+     * until Channels had been opened once, so only Favorites (0) and All channels showed.
+     */
+    @Test fun theSwitcherHasCategoriesWhenLiveTvStartsOnHome() {
+        launch()
+        waitFor("Continue Watching")
+        // Continue Watching: three titles to resume, a next episode, then the live channels.
+        press("down", "right", "right", "right", "right", "center")
+        waitFor("CH +")
+        press("back", "down")
+        waitForTag("switcher")
+        press("left")
+        waitForTag("switcher.category.news")
+        waitForTag("switcher.category.reeltinee:favorites")
+    }
+
+    /**
+     * A lineup longer than a page (reeltinee-android issue 113): the switcher showed the pages
+     * Channels had loaded and never asked for more.
+     */
+    @Test fun theSwitcherPagesOnPastTheChannelsLoaded() {
+        // Forty channels, twelve a page.
+        openChannels { putExtra("longRows", true); putExtra("guidePage", 12) }
+        press("center")
+        waitForTag("player")
+        press("back", "down")
+        waitForTag("switcher")
+        repeat(30) { press("down") }
+        waitForTag("switcher.channel.ch-valley~4")
     }
 }

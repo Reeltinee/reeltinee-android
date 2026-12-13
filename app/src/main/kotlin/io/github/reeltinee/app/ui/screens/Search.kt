@@ -70,8 +70,9 @@ fun SearchScreen() {
         nav.load {
             searchUntilComplete({ client.search(q) }) { results = it.items; note = if (it.items.isEmpty()) STILL_SEARCHING else null }
         }
-            .onSuccess { results = it.items; note = if (it.items.isEmpty()) "Nothing called \"$q\"." else null }
-            .onFailure { note = it.message }
+            .onSuccess { results = it.items; note = searchNote(q, it) }
+            // The last query's results don't stay under this one's error.
+            .onFailure { results = emptyList(); note = it.message ?: "Couldn't search your server." }
     }
 
     Column(Modifier.fillMaxSize().padding(top = 16.dp)) {
@@ -113,6 +114,17 @@ fun SearchScreen() {
 }
 
 internal const val STILL_SEARCHING = "Still searching…"
+
+/**
+ * What the screen says under a search's last answer: a source still searching after the
+ * retries (the server's incomplete) isn't "nothing called", and with results it's said too.
+ */
+internal fun searchNote(q: String, result: SearchResult): String? = when {
+    result.items.isEmpty() && result.incomplete -> "A source is still searching for \"$q\". Try again in a moment."
+    result.items.isEmpty() -> "Nothing called \"$q\"."
+    result.incomplete -> "A source is still searching; more may show if you search again."
+    else -> null
+}
 internal const val SEARCH_RETRIES = 3
 internal const val SEARCH_RETRY_MS = 3_000L
 

@@ -26,19 +26,47 @@ object KeystoreSealer : Sealer {
 
     @Synchronized
     override fun seal(plain: String): String? {
-        val sealed = runCatching { encrypt(plain) }.getOrElse {
-            // A key the Keystore no longer opens (a restore, a reset): a fresh one.
-            runCatching {
-                KeyStore.getInstance("AndroidKeyStore").apply { load(null) }.deleteEntry(ALIAS)
-                encrypt(plain)
-            }.getOrNull()
-        }
+        val sealed = sealWithRetry(
+            encrypt = { encrypt(plain) },
+            // A key the Keystore no longer opens (a restore, a reset): a fresh one. Every person's
+            // token is sealed with this key, so it goes only when it is really dead.
+            deleteKey = { KeyStore.getInstance("AndroidKeyStore").apply { load(null) }.deleteEntry(ALIAS) },
+        )
         if (sealed == null) {
-            // The Keystore failed twice (a flaky TEE): no crash, and no old token left to read back.
+            // The Keystore kept failing (a flaky TEE): no crash, and no old token left to read back.
             // This run stays signed in; the next start asks to sign in again.
             return null
         }
         return Base64.encodeToString(sealed, Base64.NO_WRAP)
+    }
+
+    /**
+     * Seals with [encrypt], trying a transient Keystore failure again a few times. Only a key that
+     * really no longer opens ([keyIsDead]) is deleted (with [deleteKey]) for a fresh one: one hiccup
+     * mustn't make every person's sealed token unreadable and sign the whole TV out.
+     */
+    internal fun sealWithRetry(encrypt: () -> ByteArray, deleteKey: () -> Unit, pause: (Int) -> Unit = { Thread.sleep(50L * it) }): ByteArray? {
+        for (attempt in 1..TRIES) {
+            try {
+                return encrypt()
+            } catch (e: Exception) {
+                if (keyIsDead(e)) {
+                    return runCatching { deleteKey(); encrypt() }.getOrNull()
+                }
+                if (attempt < TRIES) pause(attempt)
+            }
+        }
+        return null
+    }
+
+    /** Whether [e] says the key itself is gone for good (invalidated, unrecoverable), not a passing failure. */
+    internal fun keyIsDead(e: Throwable): Boolean {
+        var c: Throwable? = e
+        while (c != null) {
+            if (c is android.security.keystore.KeyPermanentlyInvalidatedException || c is java.security.UnrecoverableKeyException) return true
+            c = c.cause
+        }
+        return false
     }
 
     private fun encrypt(token: String): ByteArray {
@@ -64,6 +92,7 @@ object KeystoreSealer : Sealer {
     private const val ALIAS = "reeltinee.session"
     private const val TRANSFORM = "AES/GCM/NoPadding"
     private const val IV_BYTES = 12
+    private const val TRIES = 3
 }
 
 /** The people list, in the app's private preferences (left out of backups), where the one token was. */

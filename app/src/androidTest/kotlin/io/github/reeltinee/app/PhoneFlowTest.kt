@@ -101,6 +101,40 @@ class PhoneFlowTest {
         waitFor("Reeltinee for Android ")
     }
 
+    /**
+     * Settings › Languages: an ordered list of audio languages written back to the profile, the
+     * subtitle choice, and the device's live delay and night mode.
+     */
+    @Test fun languagesAndPlaybackChoicesAreInSettings() {
+        launch()
+        waitFor("Continue Watching")
+        tapLabel("Settings")
+        waitFor("Theme")
+        val list = compose.onNode(hasTestTag("settings.list"))
+        list.performScrollToNode(hasTestTag("settings.languages.audio.add"))
+        waitFor("1. English")
+        tapNode(compose.onNode(hasTestTag("settings.languages.audio.add")))
+        list.performScrollToNode(hasTestTag("settings.languages.audio.pick.spa"))
+        tapNode(compose.onNode(hasTestTag("settings.languages.audio.pick.spa")))
+        list.performScrollToNode(hasText("2. Spanish"))
+        waitFor("2. Spanish")
+        list.performScrollToNode(hasTestTag("settings.subtitles.on"))
+        tapNode(compose.onNode(hasTestTag("settings.subtitles.on")))
+        list.performScrollToNode(hasTestTag("settings.live-delay.20"))
+        tapNode(compose.onNode(hasTestTag("settings.live-delay.20")))
+        list.performScrollToNode(hasTestTag("settings.night-mode"))
+        waitFor("Night mode")
+        // The demo server took both saves: nothing went back, no error.
+        list.performScrollToNode(hasText("2. Spanish"))
+        waitFor("2. Spanish")
+        check(compose.onAllNodes(hasText("Couldn't save your languages", substring = true)).fetchSemanticsNodes().isEmpty()) { "the save failed" }
+        // Live delay is this device's: back to the live edge for the other tests.
+        list.performScrollToNode(hasTestTag("settings.live-delay.0"))
+        tapNode(compose.onNode(hasTestTag("settings.live-delay.0")))
+        list.performScrollToNode(hasTestTag("settings.subtitles.auto"))
+        tapNode(compose.onNode(hasTestTag("settings.subtitles.auto")))
+    }
+
     @Test fun aTapOnAProgramOnNowPlaysItLive() {
         launch()
         waitFor("Continue Watching")
@@ -155,6 +189,18 @@ class PhoneFlowTest {
         tapNode(compose.onNode(hasContentDescription("Subtitles")))
         compose.waitUntilAtLeastOneExists(hasTestTag("panel-subtitles-0"), 5_000)
         waitFor("Reeltinee Preferred")
+    }
+
+    /** Restart stream, in the player's options: the panel closes and the film plays again from where it was. */
+    @Test fun restartStreamReopensTheFilm() {
+        launch { action = Intent.ACTION_VIEW; data = android.net.Uri.parse(film) }
+        waitForLabel("Settings")
+        tapNode(compose.onNode(hasContentDescription("Settings")))
+        compose.waitUntilAtLeastOneExists(hasTestTag("panel-list"), 5_000)
+        compose.onNode(hasTestTag("panel-list")).performScrollToNode(hasTestTag("panel-stream-0"))
+        tapNode(compose.onNode(hasTestTag("panel-stream-0")))
+        compose.waitUntilDoesNotExist(hasTestTag("panel-stream-0"), 5_000)
+        waitForLabel("Forward 30 seconds", 20_000)
     }
 
     @Test fun pairingSignsThePhoneIn() {

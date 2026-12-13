@@ -150,7 +150,8 @@ fun LiveChannelsScreen(openGuide: () -> Unit) {
         tv.refresh(reloadRows = false)
     }
     var now by remember { mutableStateOf(Instant.now()) }
-    LaunchedEffect(Unit) { while (true) { delay(30_000); now = Instant.now() } }
+    // Each tick also fetches the rows again once their guide window is about to run out.
+    LaunchedEffect(Unit) { while (true) { delay(30_000); now = Instant.now(); tv.freshen(now) } }
 
     // The channel focus is on (set on each move, read by nobody's composition) and the one the
     // preview pane describes: the last one focus rested on.
@@ -198,13 +199,23 @@ fun LiveChannelsScreen(openGuide: () -> Unit) {
     DisposableEffect(lifecycle, preview) {
         val observer = LifecycleEventObserver { _, e ->
             when (e) {
-                Lifecycle.Event.ON_STOP -> preview.stop()
-                Lifecycle.Event.ON_START -> wake.intValue++
+                // A tune still waiting for focus to rest must not start behind the launcher.
+                Lifecycle.Event.ON_STOP -> preview.background()
+                Lifecycle.Event.ON_START -> {
+                    preview.resume()
+                    now = Instant.now()
+                    tv.freshen(now)
+                    wake.intValue++
+                }
                 else -> {}
             }
         }
         lifecycle.addObserver(observer)
-        onDispose { lifecycle.removeObserver(observer) }
+        onDispose {
+            lifecycle.removeObserver(observer)
+            // Leaving Live TV in the background mustn't leave the preview refusing tunes for good.
+            preview.resume()
+        }
     }
     // Back from fullscreen: the preview describes the channel playing (the switcher may have changed it), and focus goes back to it.
     var wasExpanded by remember { mutableStateOf(false) }

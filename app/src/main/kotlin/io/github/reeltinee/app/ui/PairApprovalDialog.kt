@@ -40,6 +40,14 @@ internal sealed interface ApprovalStep {
     data class Error(val message: String, val retry: ApprovalStep? = null) : ApprovalStep
 }
 
+/**
+ * Whether a TV sign-in to approve waits: while "Who's watching?" ([picker]) or a people step
+ * ([step]: a PIN, the panel) is up, the person may not have been let in, so approving now could sign the TV
+ * in as them without their PIN. The link stays pending and shows once they're in.
+ */
+internal fun approvalWaits(phase: Phase, picker: String?, step: Any?): Boolean =
+    phase == Phase.SignedIn && (picker != null || step != null)
+
 @Composable
 internal fun PairApprovalDialog(session: Session, link: PairLink) {
     val dismiss = { session.pendingPair = null }

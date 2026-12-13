@@ -25,6 +25,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -71,6 +72,14 @@ internal fun ChannelSwitcher(
     var waitingFor by remember { mutableStateOf<Int?>(null) }
     val current = remember { FocusRequester() }
     val firstCategory = remember { FocusRequester() }
+    // Live TV started from Home, the guide or Sports: the categories and favorites load here too.
+    LaunchedEffect(tv) { tv?.start() }
+    // The list is Live TV's shown category (from Channels, or chosen here): it pages on like Channels.
+    val follows = tv != null && followsRows(lineup, tv.rows?.map { it.channel.ref })
+    LaunchedEffect(tv?.rows?.size) {
+        val rows = tv?.rows ?: return@LaunchedEffect
+        if (rows.size > lineup.size && followsRows(lineup, rows.map { it.channel.ref })) onLineup(tv.lineup())
+    }
     LaunchedEffect(tv?.loads, waitingFor) {
         val w = waitingFor ?: return@LaunchedEffect
         if (tv == null || tv.loads == w || tv.rows == null) return@LaunchedEffect
@@ -123,7 +132,14 @@ internal fun ChannelSwitcher(
             return@Column
         }
         val state = rememberLazyListState(initialFirstVisibleItemIndex = (lineup.indexOfFirst { it.ref == playing } - 3).coerceAtLeast(0))
-        LaunchedEffect(lineup) { withFrameNanos { }; runCatching { current.requestFocus() } }
+        // A new list takes focus to the channel playing; a page added at its end leaves focus where it is.
+        LaunchedEffect(lineup.firstOrNull()?.ref) { withFrameNanos { }; runCatching { current.requestFocus() } }
+        LaunchedEffect(state, follows) {
+            if (!follows) return@LaunchedEffect
+            snapshotFlow { (state.layoutInfo.visibleItemsInfo.lastOrNull()?.index ?: 0) to state.layoutInfo.totalItemsCount }.collect { (last, total) ->
+                if (last >= total - NEAR_END) tv?.loadMore()
+            }
+        }
         val focusAt = lineup.indexOfFirst { it.ref == playing }.coerceAtLeast(0)
         LazyColumn(state = state, verticalArrangement = Arrangement.spacedBy(2.dp), contentPadding = PaddingValues(bottom = 24.dp)) {
             itemsIndexed(lineup, key = { _, c -> c.ref }) { i, c ->
@@ -141,6 +157,12 @@ internal fun ChannelSwitcher(
         }
     }
 }
+
+private const val NEAR_END = 10
+
+/** Whether [lineup] is Live TV's shown rows (or their first pages), in their order. */
+internal fun followsRows(lineup: List<Channel>, rows: List<String>?): Boolean =
+    rows != null && lineup.isNotEmpty() && lineup.size <= rows.size && lineup.indices.all { lineup[it].ref == rows[it] }
 
 @Composable
 private fun SwitcherRow(modifier: Modifier, tag: String, onClick: () -> Unit, content: @Composable androidx.compose.foundation.layout.RowScope.() -> Unit) {

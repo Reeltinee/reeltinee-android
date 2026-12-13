@@ -1,5 +1,7 @@
 package io.github.reeltinee.app.playback
 
+import android.content.Context
+import android.content.SharedPreferences
 import io.github.reeltinee.app.api.ClientError
 import io.github.reeltinee.app.api.SubtitleResult
 import java.util.Locale
@@ -7,13 +9,48 @@ import java.util.concurrent.ConcurrentHashMap
 
 /**
  * How far text subtitles are shifted, in milliseconds: positive shows them later.
- * Steps of 0.1 s within plus and minus 10 s, remembered per item until the app closes.
+ * Steps of 0.1 s within plus and minus 10 s, remembered per film or episode for each person
+ * ([owner]) on this device ([Store], kept across launches once the player [attach]es it).
  */
 object SubtitleTiming {
     const val STEP_MS = 100L
     const val MAX_MS = 10_000L
 
-    private val perItem = ConcurrentHashMap<String, Long>()
+    /** Where offsets are kept: memory until [attach], then the device's preferences. */
+    interface Store {
+        fun get(key: String): Long?
+        fun put(key: String, ms: Long)
+        fun remove(key: String)
+    }
+
+    class MemoryStore : Store {
+        private val map = ConcurrentHashMap<String, Long>()
+        override fun get(key: String) = map[key]
+        override fun put(key: String, ms: Long) { map[key] = ms }
+        override fun remove(key: String) { map.remove(key) }
+    }
+
+    private class PrefsStore(private val prefs: SharedPreferences) : Store {
+        override fun get(key: String) = if (prefs.contains(key)) prefs.getLong(key, 0) else null
+        override fun put(key: String, ms: Long) = prefs.edit().putLong(key, ms).apply()
+        override fun remove(key: String) = prefs.edit().remove(key).apply()
+    }
+
+    @Volatile private var store: Store = MemoryStore()
+    @Volatile private var attached = false
+
+    /** Keeps offsets in the device's preferences from now on (once per app). */
+    fun attach(context: Context) {
+        if (attached) return
+        synchronized(this) {
+            if (attached) return
+            store = PrefsStore(context.applicationContext.getSharedPreferences("subtitle_timing", Context.MODE_PRIVATE))
+            attached = true
+        }
+    }
+
+    /** Tests: a store of their own. */
+    fun useStore(s: Store) { store = s }
 
     fun clamp(ms: Long): Long = ms.coerceIn(-MAX_MS, MAX_MS)
 
@@ -34,12 +71,15 @@ object SubtitleTiming {
     /** The cue time to render against the player's [positionUs] when subtitles are shifted by [offsetMs]. */
     fun renderPositionUs(positionUs: Long, offsetMs: Long): Long = positionUs - offsetMs * 1000
 
-    fun get(ref: String?): Long = if (ref == null) 0 else perItem[ref] ?: 0
+    /** The key an item's offset is kept under: the person, then the item. */
+    fun key(ref: String, owner: String?): String = "${owner.orEmpty()}|$ref"
 
-    fun set(ref: String?, ms: Long) {
+    fun get(ref: String?, owner: String? = null): Long = if (ref == null) 0 else clamp(store.get(key(ref, owner)) ?: 0)
+
+    fun set(ref: String?, ms: Long, owner: String? = null) {
         if (ref == null) return
         val v = clamp(ms)
-        if (v == 0L) perItem.remove(ref) else perItem[ref] = v
+        if (v == 0L) store.remove(key(ref, owner)) else store.put(key(ref, owner), v)
     }
 }
 

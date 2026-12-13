@@ -126,7 +126,8 @@ internal class SportsState(private val client: ReeltineeClient, private val nav:
     var view by mutableStateOf<SportsView?>(null)
     var message by mutableStateOf<String?>("Loading the games…")
     var followed by mutableStateOf<List<FollowedTeam>>(emptyList())
-    var hide by mutableStateOf(false)
+    /** Hide scores: on until the preferences say otherwise, and on when they can't be read (no spoilers). */
+    var hide by mutableStateOf(true)
     var revealed by mutableStateOf<Set<String>>(emptySet())
     var filter by mutableStateOf<Filter>(Filter.LiveNow)
     var teamsOpen by mutableStateOf(false)
@@ -140,10 +141,16 @@ internal class SportsState(private val client: ReeltineeClient, private val nav:
         if (hide && SportsModel.hasScore(g)) revealed = SportsModel.reveal(revealed, g.id)
     }
 
+    // Saves one at a time, newest wins: quick changes can't land on the server out of order.
+    private val hideSave = LatestSave(true)
+    private val teamsSave = LatestSave<List<FollowedTeam>>(emptyList())
+
     suspend fun loadPrefs() {
         runCatching { client.preferences() }.onSuccess { p ->
             followed = p.sportsTeams.orEmpty()
             hide = p.sportsHideScores
+            teamsSave.reset(followed)
+            hideSave.reset(hide)
         }.onFailure { if (it is CancellationException) throw it }
     }
 
@@ -157,40 +164,30 @@ internal class SportsState(private val client: ReeltineeClient, private val nav:
             .onFailure { if (view == null) message = it.message ?: "Couldn't load the games." }
     }
 
-    /** Saves Hide scores at once; a failed save puts it back. */
+    /** Saves Hide scores at once; a failed save of the newest choice puts back what the server has. */
     fun saveHide(on: Boolean) {
-        val before = hide
         hide = on
         saveError = null
+        val n = hideSave.ask()
         scope.launch {
-            try {
-                client.setSportsHideScores(on)
-            } catch (e: CancellationException) {
-                throw e
-            } catch (_: Exception) {
-                hide = before
-                saveError = "Couldn't save Hide scores. Try again."
-            }
+            val back = hideSave.send(n, on, failed = nav.onError) { client.setSportsHideScores(it) } ?: return@launch
+            hide = back
+            saveError = "Couldn't save Hide scores. Try again."
         }
     }
 
-    /** Follows or unfollows a team at once; a failed save puts the list back. */
+    /** Follows or unfollows a team at once; a failed save of the newest list puts back what the server has. */
     fun toggle(team: FollowedTeam) {
-        val before = followed
-        val next = SportsModel.toggle(before, team)
+        val next = SportsModel.toggle(followed, team)
         followed = next
         view = view?.let { SportsModel.withFollowed(it, next) }
         saveError = null
+        val n = teamsSave.ask()
         scope.launch {
-            try {
-                client.setSportsTeams(next)
-            } catch (e: CancellationException) {
-                throw e
-            } catch (_: Exception) {
-                followed = before
-                view = view?.let { SportsModel.withFollowed(it, before) }
-                saveError = "Couldn't save your teams. Try again."
-            }
+            val back = teamsSave.send(n, next, failed = nav.onError) { client.setSportsTeams(it) } ?: return@launch
+            followed = back
+            view = view?.let { SportsModel.withFollowed(it, back) }
+            saveError = "Couldn't save your teams. Try again."
         }
     }
 }

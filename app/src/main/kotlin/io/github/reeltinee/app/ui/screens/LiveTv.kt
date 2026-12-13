@@ -89,6 +89,8 @@ class LiveTv(
         private set
 
     private var next: String? = null
+    /** Where the shown rows' guide window ends: past it, they no longer know what's on. */
+    private var until: Instant? = null
     private var loadJob: Job? = null
     private var refreshJob: Job? = null
     private var moreJob: Job? = null
@@ -144,6 +146,7 @@ class LiveTv(
         rows = null
         message = null
         next = null
+        until = null
         val c = category
         val targets = when (c) {
             FAVORITES -> favorites
@@ -160,6 +163,7 @@ class LiveTv(
                     rows = page.channels
                     next = page.next?.ifEmpty { null }
                 }
+                until = to
                 if (rows.isNullOrEmpty()) message = emptyText(c)
                 loads++
             } catch (e: CancellationException) {
@@ -168,6 +172,55 @@ class LiveTv(
                 onError(e)
                 message = e.message ?: "Couldn't load the channels."
                 rows = emptyList()
+            }
+        }
+    }
+
+    /**
+     * The shown rows again, quietly, when their guide window is about to run out (or has, after a
+     * night in the background): what's on, time left and progress would go blank otherwise. The
+     * rows stay on screen until the new ones come, as many as were shown, and focus stays put.
+     */
+    fun freshen(now: Instant = Instant.now()) {
+        val end = until ?: return
+        if (now.isBefore(end.minus(FRESHEN_AHEAD))) return
+        if (loadJob?.isActive == true || refreshJob?.isActive == true) return
+        moreJob?.cancel()
+        moreJob = null
+        val c = category
+        val shown = rows?.size ?: 0
+        val targets = when (c) {
+            FAVORITES -> favorites
+            RECENT -> recent
+            else -> null
+        }
+        loadJob = scope.launch {
+            val (from, to) = window(now)
+            try {
+                if (targets != null) {
+                    rows = if (targets.isEmpty()) emptyList() else collect(targets, from, to)
+                } else {
+                    // The pages that were shown, so a list scrolled far down doesn't shrink under focus.
+                    val got = ArrayList<GuideRow>()
+                    var cursor: String? = null
+                    var pages = 0
+                    do {
+                        val page = loadGuide(from, to, c, cursor)
+                        got += page.channels
+                        cursor = page.next?.ifEmpty { null }
+                        pages++
+                    } while (cursor != null && got.size < shown && pages < MAX_PAGES)
+                    if (category != c) return@launch
+                    rows = got.distinctBy { it.channel.ref }
+                    next = cursor
+                }
+                until = to
+                message = if (rows.isNullOrEmpty()) emptyText(c) else null
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                // The old rows stay; the next tick tries again.
+                onError(e)
             }
         }
     }
@@ -214,6 +267,8 @@ class LiveTv(
         const val FAVORITES = "reeltinee:favorites"
         const val RECENT = "reeltinee:recent"
         private const val MAX_PAGES = 20
+        /** How long before the guide window ends the rows are fetched again. */
+        val FRESHEN_AHEAD: Duration = Duration.ofHours(1)
 
         /** From the half hour now is in to four hours on: what's on, and what's next. */
         fun window(now: Instant): Pair<Instant, Instant> = floorHalfHour(now) to now.plus(Duration.ofHours(4))
@@ -262,8 +317,25 @@ class LivePreview(private val make: () -> PlayerController) {
     var expanded by mutableStateOf(false)
     /** The channel last played, kept through [release]: Live TV puts focus back on it. */
     var last: String? = null
+    /**
+     * False while the app is in the background: a tune that was waiting for focus to rest lands
+     * then and must not start a stream behind the launcher.
+     */
+    var foreground = true
+        private set
+
+    /** The app went to the background: stop, and refuse tunes until [resume]. */
+    fun background() {
+        foreground = false
+        stop()
+    }
+
+    fun resume() {
+        foreground = true
+    }
 
     fun tune(c: Channel) {
+        if (!foreground) return
         val p = controller ?: make().also { controller = it }
         if (channel?.ref == c.ref) return
         channel = c

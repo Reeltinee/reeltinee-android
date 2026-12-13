@@ -10,7 +10,7 @@ phone, for touch).
 
 *Every day's a matinee.*
 
-> **Early build (0.17.1).** It has been tested on the Google TV and phone
+> **Early build (0.18.0).** It has been tested on the Google TV and phone
 > emulators and against a real Reeltinee server, but not yet on real TV hardware: a box's own
 > decoders, HDR, Dolby Vision, surround sound and performance are untested.
 > There is no store listing yet: install the signed APK from
@@ -44,11 +44,16 @@ phone, for touch).
   device, it doesn't come back. Someone whose media server account isn't
   linked yet sees a note on Home that live TV works now and films and series
   follow once the server's admin links it.
-- **Live TV**: a full-screen guide made for the D-pad. Up and down change
-  channel, left and right move through programs and through time, and
-  channel categories sit in a row of chips. A program on now plays live; a
-  past one in the channel's archive plays from its start, and Start over
-  takes a program on now back to its beginning.
+- **Live TV** opens on **Channels**: categories on the left (Favorites and
+  Recently watched first), the chosen one's channels with what's on and the
+  time left, and a live preview of the channel focus rests on. Select goes
+  fullscreen on the same picture, and Back comes back to it still playing.
+  The **Guide** sits beside Channels: a full-screen grid made for the D-pad,
+  where up and down move between channels, left and right move through
+  programs and through time, and channel categories sit in a row of chips.
+  A program on now plays live; a past one in the channel's archive plays from
+  its start, and Start over takes a program on now back to its beginning.
+  Settings, Live TV chooses whether the tab opens on Channels or the Guide.
 - **Recordings** (with a server that records): Record a program or the whole
   series from the guide; Recordings and Series Rules sit beside the guide, and a
   finished recording plays like any title.
@@ -67,8 +72,10 @@ phone, for touch).
   pages with Resume, Favorite and Mark watched; seasons and episodes; More like
   this; search with the TV's keyboard or voice.
 - **Player**: AndroidX Media3 (ExoPlayer) with HLS. With the controls hidden,
-  left and right skip, and on live TV up and down (or the remote's channel
-  buttons) change channel. Skip intro and recap where the server marks them.
+  left and right skip. On live TV, Up shows the controls and Down opens the
+  channel list over the picture (Left there shows the categories); the
+  remote's channel buttons change channel. **Channel surfing** (Settings, Live
+  TV) makes Up and Down change channel instead. Skip intro and recap where the server marks them.
   If the server restarts mid-play, the picture holds with "Reconnecting…" and
   playback carries on where it was (a channel at its live edge) once the server
   is back, for up to five minutes; a play the server ended on purpose says why.
@@ -77,6 +84,18 @@ phone, for touch).
   **Subtitle brightness in HDR** (Settings: 100%, 85%, 70% or 55%; 70% by
   default) dims the subtitle text, not its background, while HDR10 or HLG video
   plays on a screen that shows HDR. Each TV or phone keeps its own choice.
+  Subtitle timing (earlier or later, in the Subtitles menu) is remembered for
+  each film or episode, per person, on that device.
+- **Languages** (Settings, with a server that keeps them): up to four audio and
+  four subtitle languages in order, for the profile on every device. Videos
+  start in the first audio language they have; subtitles are off, on, or
+  automatic (on only when the audio isn't one of your languages). Tracks are
+  named by language.
+- **Playback choices on each device**: live delay (the live edge, or 10, 20 or
+  30 seconds behind it) and night mode (a compressor that brings quiet voices up
+  and loud scenes down). Restart stream, in the player's options, starts a
+  channel again or reopens a film where it was. When every connection to a
+  channel is in use, the player says so and keeps trying for about a minute.
 - **Continue watching on the home screen**: what you stopped part-way through
   appears in Google TV's own Continue watching row, and opens where you left it.
 - **Sign-in without typing a password**: type your server's address once, then
@@ -209,6 +228,26 @@ the server's fixtures change, copy them in again with its `sync.sh <this checkou
 app/src/androidTest/assets/playback-fixtures`. A mode the server adds fails the test until it is
 played here or listed as one the app is never handed.
 
+### Screenshots
+
+`ScreenshotTest` (`app/src/test`, Roborazzi on Robolectric: no emulator) takes pictures of the
+app's screens on a 1080p Google TV with the demo catalog at a fixed time: Home, the Live TV guide
+at the top, middle and bottom of a long channel list with a short and a long category list, the
+player's controls over the picture, "Who's watching?" and the profile switcher. CI compares them
+with the approved baselines in `app/src/test/screenshots` and fails when more than 1% of a
+picture's pixels changed. A failed run keeps each changed screen's baseline, new picture and
+difference side by side as its `screenshot-diffs` artifact (the job's log names them).
+
+```sh
+./gradlew :app:verifyRoborazziDebug    # compare (what CI runs)
+./gradlew :app:recordRoborazziDebug    # approve: record new baselines, then commit app/src/test/screenshots
+```
+
+A changed screen that is meant: record and commit the new baselines in the pull request, or run
+the `screenshots` workflow on the pull request's branch (Actions, screenshots, Run workflow), which
+records them, pushes them to the branch as one commit and starts CI on it. A reviewer sees the
+change in the pull request's image diff.
+
 To look around the demo catalog yourself, or take screenshots
 (`tools/shots.sh <dir>`):
 
@@ -221,6 +260,8 @@ drawn on the device, so screenshots never show anyone else's artwork or logos.
 Add `--ez phone true` for the phone layout on a TV, `--ez signedOut true` for the sign-in screen, `--ez noServer true` for first
 run, `--ez sunset true` for the other theme, and `--es kids pin` (or `nopin`) for the kids
 lock: Morgan, a grown-up with PIN 1234 (or none), and Sam, a Kids profile, watching.
+`--ez longRows true` and `--ez longCategories true` make the channel list and the guide's
+categories long.
 `--es profiles household` (or `mia`, `kids`, `off`) shows household profiles: Sam (PIN 1234),
 Alex, and the kids Mia and Leo, with Sam or Mia watching, a kids-only TV, or a server that
 turned profiles off again.

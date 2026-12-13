@@ -50,6 +50,17 @@ class SubtitleTimingTest {
         assertEquals(0L, SubtitleTiming.get(null))
     }
 
+    @Test fun offsetsAreKeptPerPersonInTheStore() {
+        val store = SubtitleTiming.MemoryStore()
+        SubtitleTiming.useStore(store)
+        SubtitleTiming.set("ep-1", 700, owner = "ada")
+        assertEquals(700L, SubtitleTiming.get("ep-1", owner = "ada"))
+        assertEquals(0L, SubtitleTiming.get("ep-1", owner = "sam"))
+        assertEquals(700L, store.get(SubtitleTiming.key("ep-1", "ada")))
+        SubtitleTiming.set("ep-1", 0, owner = "ada")
+        assertEquals(null, store.get(SubtitleTiming.key("ep-1", "ada")))
+    }
+
     @Test fun theSearchLanguageComesFromTheAccountThenTheDevice() {
         assertEquals("fra", SubtitleSearchText.defaultLanguage("fra", Locale.US))
         assertEquals("eng", SubtitleSearchText.defaultLanguage("", Locale.US))

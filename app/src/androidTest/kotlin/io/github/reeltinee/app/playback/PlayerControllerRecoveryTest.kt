@@ -75,6 +75,8 @@ class PlayerControllerRecoveryTest {
     @Volatile private var progressGone = false
     @Volatile private var progressEnded = false
     @Volatile private var live = false
+    /** The seek request's answer: a refusal ([seekRefusal] status) instead of the server's move. */
+    @Volatile private var seekRefusal: Int? = null
     /** Every ticket's media fails with an older server's 404. */
     @Volatile private var legacy404 = false
     /** Tickets whose media fails with the server's 410. */
@@ -99,6 +101,8 @@ class PlayerControllerRecoveryTest {
                         val id = "t${tickets.incrementAndGet()}"
                         json(200, """{"id":"$id","method":"hls","url":"/api/v1/playback/$id/main.m3u8","live":$live}""")
                     }
+                    path.endsWith("/seek") && seekRefusal != null ->
+                        json(seekRefusal!!, """{"error":{"code":"forbidden","message":"that part isn't kept"}}""")
                     path.endsWith("/progress") && progressEnded ->
                         json(409, """{"error":{"code":"ticket_ended","message":"your account started another play, so this one stopped"}}""")
                     path.endsWith("/progress") && progressGone ->
@@ -299,5 +303,29 @@ class PlayerControllerRecoveryTest {
         until { c.ticket?.id == "t2" && ready(c) }
         assertFalse(plays()[1].second.contains("start_ms"))
         assertTrue(main { c.player.playWhenReady })
+    }
+
+    /**
+     * A catch-up seek the server refuses (reeltinee-android issue 111): the hold stayed, paused
+     * behind the spinner, until another seek or leaving. It plays on where it was, and says why.
+     */
+    @Test fun aRefusedCatchupSeekPlaysOnWhereItWasAndSaysWhy() {
+        seekRefusal = 403
+        val c = controller()
+        val now = java.time.Instant.now()
+        val past = io.github.reeltinee.app.api.Programme(now.minusSeconds(7_200).toString(), now.minusSeconds(3_600).toString(), "Earlier")
+        main { c.play(Source.Catchup(Channel("c1", title = "C1"), past)) }
+        until { ready(c) && c.player.isPlaying }
+        main { c.seekTo(20 * 60_000L) }
+        // A fake server refuses at once: the hold can come and go between two looks, so wait for the outcome.
+        until { requests.any { it.first.endsWith("/seek") } && c.message != null }
+        assertFalse("no spinner left behind", c.seekWaiting)
+        assertFalse(c.failed)
+        assertTrue("it plays on", main { c.player.playWhenReady })
+        assertTrue(c.playing)
+        assertEquals("Couldn't jump there: that part isn't kept.", c.message)
+        assertEquals("no new ticket", 1, plays().size)
+        // The word goes after a while; another seek still works.
+        until(PlayerController.NOTE_MS + 3_000) { c.message == null }
     }
 }

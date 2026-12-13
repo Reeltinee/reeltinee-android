@@ -60,7 +60,10 @@ sealed interface Unlock {
 }
 
 /** A pairing in progress: its own client, whose token goes to the person once approved. */
-class Pairing(val client: ReeltineeClient, internal val tokens: TokenStore)
+class Pairing(val client: ReeltineeClient, internal val tokens: TokenStore, internal val server: String = "") {
+    /** Whether this pairing was made with [current], the server in use: a sign-in from another mustn't be kept there. */
+    fun belongsTo(current: String): Boolean = server.isNotEmpty() && server == current
+}
 
 /**
  * Which Reeltinee server the app talks to, who on this TV is signed in there, and who's
@@ -370,17 +373,21 @@ class Session(private val context: Context, demo: Demo.Mode?) {
     /** A new pairing, with its own client: nobody's token goes along until it's approved. */
     fun newPairing(): Pairing {
         val tokens = TokenStore.Memory()
-        return Pairing(ReeltineeClient.forAddress(server, tokens, baseHttp, allowAssets = demoMode != null), tokens)
+        return Pairing(ReeltineeClient.forAddress(server, tokens, baseHttp, allowAssets = demoMode != null), tokens, server)
     }
 
     /**
      * A pairing was approved: that account is added to this TV and watching now. An account
-     * already on this TV isn't added twice: the TV switches to it, and the new sign-in ends.
+     * already on this TV isn't added twice: the TV switches to it, keeping the new sign-in (the
+     * old one may be why they paired again). A pairing made with another server than the one in
+     * use now (Use another server while this was under way) is dropped.
      */
     suspend fun paired(pairing: Pairing, user: Me) {
         // A server with household profiles: this sign-in is the household's, and replaces every
         // per-person one on this TV (the one re-pairing before a household switches profiles on).
-        householdOf(pairing)?.let { list ->
+        val list = householdOf(pairing)
+        if (!pairing.belongsTo(server)) { drop(pairing); return }
+        list?.let { list ->
             val token = pairing.tokens.read() ?: return
             pairing.client.retire()
             signOutEveryone()
@@ -391,17 +398,43 @@ class Session(private val context: Context, demo: Demo.Mode?) {
             return
         }
         val me = try { pairing.client.me() } catch (e: CancellationException) { throw e } catch (_: Exception) { user }
+        if (!pairing.belongsTo(server)) { drop(pairing); return }
         val existing = store.byId(me.id)
+        val token = pairing.tokens.read()
         if (existing != null) {
-            pairing.client.signOut()
+            if (token == null) {
+                pairing.client.retire()
+                store.update(existing.key, me)
+                become(existing.key)
+                return
+            }
+            // The fresh sign-in replaces the stored one, which ends on the server too (if it still works).
+            val old = store.tokens(existing.key).read()
             pairing.client.retire()
+            store.tokens(existing.key).write(token)
             store.update(existing.key, me)
-            become(existing.key)
+            become(existing.key, via = newClient(existing.key))
+            if (old != null && old != token) {
+                val stale = ReeltineeClient.forAddress(server, TokenStore.Memory(old), baseHttp, allowAssets = demoMode != null)
+                scope.launch {
+                    try { stale.signOut() } catch (e: CancellationException) { throw e } catch (_: Exception) {}
+                    stale.retire()
+                }
+            }
             return
         }
-        val token = pairing.tokens.read() ?: return
+        token ?: return
         pairing.client.retire()
         become(store.add(me, token))
+    }
+
+    /** A pairing for a server no longer in use: its sign-in ends there, and nothing of it is kept. */
+    private fun drop(pairing: Pairing) {
+        val c = pairing.client
+        scope.launch {
+            try { c.signOut() } catch (e: CancellationException) { throw e } catch (_: Exception) {}
+            c.retire()
+        }
     }
 
     /**

@@ -162,7 +162,13 @@ fun PlayerScreen(requested: Play, session: Session) {
     val borrowed = remember {
         preview != null && (requested as? Play.Live)?.fromPreview == true && preview.controller != null && preview.channel?.ref == requested.channel.ref
     }
-    val controller = remember { if (borrowed) preview!!.controller!! else PlayerController(context, client, session.profile, session.scope, nav.onError) }
+    val controller = remember { if (borrowed) preview!!.controller!! else PlayerController(context, client, session.profile, session.scope, nav.onError, owner = { session.current?.key }) }
+    // The profile's languages (server preferences): audio, and subtitles by the profile's rule. Unreadable, the server's choice stands.
+    LaunchedEffect(controller, client) {
+        val prefs = try { client.preferences() } catch (e: kotlinx.coroutines.CancellationException) { throw e } catch (_: Exception) { null }
+        // The player is the main thread's: the request may resume this effect on a worker thread (in tests it does).
+        prefs?.let { withContext(Dispatchers.Main) { controller.setLanguages(io.github.reeltinee.app.playback.LanguagePrefs.of(it)) } }
+    }
     var titlePlay by remember { mutableStateOf(play as? Play.Title) }
     fun saveWatching(title: Play.Title?) {
         if (title == null || controller.ticket == null) return
@@ -834,7 +840,7 @@ private const val START_OVER_RESPONSE_MS = 10_000L
 /** Behind the live edge by more than this, the pill turns gray and Jump to live appears. */
 private const val BEHIND_MS = 5_000L
 
-enum class PanelSection(val title: String) { Audio("Audio"), Subtitles("Subtitles"), Quality("Quality"), SaveData("Save data"), PlayOn("Play on") }
+enum class PanelSection(val title: String) { Audio("Audio"), Subtitles("Subtitles"), Quality("Quality"), SaveData("Save data"), NightMode("Night mode"), Stream("Stream"), PlayOn("Play on") }
 
 @Composable
 private fun LivePill(atEdge: Boolean) {
@@ -883,8 +889,8 @@ private fun Scrubber(fraction: Float, seeking: Boolean, modifier: Modifier = Mod
 
 /**
  * Media3's settings panel, sliding in from the side: Audio and Subtitles each begin with
- * Reeltinee Preferred (the account's languages, which the server applies), then the tracks
- * Media3 reports; then Quality, Save data and Play on.
+ * Reeltinee Preferred (the profile's languages), then the tracks Media3 reports; then Quality,
+ * Save data, Night mode, Restart stream and Play on.
  */
 @Composable
 private fun SettingsPanel(controller: PlayerController, start: PanelSection, modifier: Modifier, canSearch: Boolean, onSearch: () -> Unit, onDone: () -> Unit) {
@@ -895,16 +901,17 @@ private fun SettingsPanel(controller: PlayerController, start: PanelSection, mod
     val heights = remember(tracks) { controller.heights() }
     val phone = LocalPhone.current
     var version by remember { mutableIntStateOf(0) }
-    val rows = remember(tracks, version, controller.maxHeight, controller.saveData, controller.subtitleOffsetMs, canSearch) {
+    val playerPrefs = io.github.reeltinee.app.playback.PlayerPrefs.get(LocalContext.current)
+    val rows = remember(tracks, version, controller.maxHeight, controller.saveData, controller.subtitleOffsetMs, canSearch, playerPrefs.nightMode, controller.live) {
         buildList {
             fun section(s: PanelSection, items: List<PanelRow>) { add(PanelRow(s, -1, s.title, null, false) {}); addAll(items) }
             val audioPref = !controller.overridden(C.TRACK_TYPE_AUDIO)
-            section(PanelSection.Audio, listOf(PanelRow(PanelSection.Audio, 0, "Reeltinee Preferred", "Your languages from Settings → Playback", audioPref) { controller.selectTrack(C.TRACK_TYPE_AUDIO, null) }) +
+            section(PanelSection.Audio, listOf(PanelRow(PanelSection.Audio, 0, "Reeltinee Preferred", "Your languages from Settings", audioPref) { controller.selectTrack(C.TRACK_TYPE_AUDIO, null) }) +
                 audio.mapIndexed { i, o -> PanelRow(PanelSection.Audio, i + 1, o.label, null, !audioPref && o.selected) { controller.selectTrack(C.TRACK_TYPE_AUDIO, o) } })
             val off = controller.subtitlesOff
             val textPref = !off && !controller.overridden(C.TRACK_TYPE_TEXT)
             section(PanelSection.Subtitles, listOf(
-                PanelRow(PanelSection.Subtitles, 0, "Reeltinee Preferred", "Your languages from Settings → Playback", textPref) { controller.selectTrack(C.TRACK_TYPE_TEXT, null) },
+                PanelRow(PanelSection.Subtitles, 0, "Reeltinee Preferred", "Your languages from Settings", textPref) { controller.selectTrack(C.TRACK_TYPE_TEXT, null) },
                 PanelRow(PanelSection.Subtitles, 1, "Off", null, off) { controller.turnSubtitlesOff() },
             ) + text.mapIndexed { i, o -> PanelRow(PanelSection.Subtitles, i + 2, o.label, null, !textPref && !off && o.selected) { controller.selectTrack(C.TRACK_TYPE_TEXT, o) } } +
                 subtitleActions(controller, text.size + 2, off || text.isEmpty(), canSearch, onSearch))
@@ -913,6 +920,17 @@ private fun SettingsPanel(controller: PlayerController, start: PanelSection, mod
             section(PanelSection.SaveData, listOf(
                 PanelRow(PanelSection.SaveData, 0, "Off", null, !controller.saveData) { controller.changeSaveData(false) },
                 PanelRow(PanelSection.SaveData, 1, "On", "Up to 720p and 3 Mbps", controller.saveData) { controller.changeSaveData(true) },
+            ))
+            // The same switch as Settings › Playback, kept on this device.
+            section(PanelSection.NightMode, listOf(
+                PanelRow(PanelSection.NightMode, 0, "Off", null, !playerPrefs.nightMode) { playerPrefs.chooseNightMode(false); controller.applyNightMode() },
+                PanelRow(PanelSection.NightMode, 1, "On", "Quiet voices louder, loud scenes softer", playerPrefs.nightMode) { playerPrefs.chooseNightMode(true); controller.applyNightMode() },
+            ))
+            section(PanelSection.Stream, listOf(
+                PanelRow(PanelSection.Stream, 0, "Restart stream", if (controller.live) "Start this channel again" else "Open this again from here", false, action = true) {
+                    onDone()
+                    controller.restartStream()
+                },
             ))
             // Android TV has no cast target yet: this TV only.
             section(PanelSection.PlayOn, listOf(if (phone) PanelRow(PanelSection.PlayOn, 0, "This phone", "Other screens aren't offered on Android yet", true) {}
@@ -930,7 +948,7 @@ private fun SettingsPanel(controller: PlayerController, start: PanelSection, mod
     Box(modifier.fillMaxHeight().width(if (LocalPhone.current) minOf(380.dp, LocalConfiguration.current.screenWidthDp.dp * 0.85f) else 380.dp).background(Color(0xF2141618))) {
         LazyColumn(
             state = list,
-            modifier = Modifier.fillMaxSize().focusProperties { onExit = { cancelFocusChange() } },
+            modifier = Modifier.fillMaxSize().testTag("panel-list").focusProperties { onExit = { cancelFocusChange() } },
             contentPadding = PaddingValues(vertical = 32.dp),
         ) {
             itemsIndexed(rows) { i, r ->

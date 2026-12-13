@@ -68,8 +68,13 @@ class PlayerController(
     newPlayer: ((Context) -> ExoPlayer)? = null,
     /** Tests: shorter waits. */
     private val timing: RecoveryTiming = RecoveryTiming(),
+    /** Who is watching (a person's key): subtitle timing is remembered per person. */
+    private val owner: () -> String? = { null },
 ) {
     private var released = false
+    /** Live delay and night mode, this device's. */
+    private val prefs = PlayerPrefs.get(context)
+    private val night = NightMode()
     private val renderers = SubtitleOffsetRenderersFactory(context)
     val player: ExoPlayer = newPlayer?.invoke(context) ?: ExoPlayer.Builder(context)
         .setRenderersFactory(
@@ -218,6 +223,7 @@ class PlayerController(
     private var continuedFrom: Long? = null
 
     init {
+        SubtitleTiming.attach(context)
         player.addListener(object : Player.Listener {
             override fun onIsPlayingChanged(isPlaying: Boolean) { playing = hold.shownPlaying(isPlaying) }
             override fun onPlaybackStateChanged(state: Int) {
@@ -238,8 +244,10 @@ class PlayerController(
             override fun onCues(cueGroup: androidx.media3.common.text.CueGroup) { cues = cueGroup.cues }
             override fun onTracksChanged(t: Tracks) {
                 tracks = t
+                applyTextLanguages(t)
                 videoColorTransfer = selectedVideoTransfer(t) ?: player.videoFormat?.colorInfo?.colorTransfer
             }
+            override fun onAudioSessionIdChanged(audioSessionId: Int) { applyNightMode() }
             override fun onPlayerError(error: PlaybackException) {
                 // Paused or rewound past what the server keeps of a live channel: back to the live edge.
                 if (error.errorCode == PlaybackException.ERROR_CODE_BEHIND_LIVE_WINDOW) {
@@ -299,7 +307,8 @@ class PlayerController(
         seekTarget = null
         endHold()
         cues = emptyList()
-        applySubtitleOffset(SubtitleTiming.get((next as? Source.Title)?.ref))
+        applySubtitleOffset(SubtitleTiming.get((next as? Source.Title)?.ref, owner()))
+        applyNightMode()
         ended = false
         ticket = null
         aired = null
@@ -313,6 +322,8 @@ class PlayerController(
         startJob = scope.launch {
             val startScope = this
             var tries = 0
+            // When a busy channel was first refused, this start.
+            var busySince: Long? = null
             while (isActive) {
                 try {
                     // The ticket arrives even if the viewer has moved on meanwhile, so it can be ended.
@@ -326,6 +337,18 @@ class PlayerController(
                 } catch (e: ClientError.Busy) {
                     // A late answer for a source left behind says nothing about the one playing now.
                     if (stale(next)) return@launch
+                    if (ChannelBusy.applies(e, next is Source.Live && next.recordingRef == null)) {
+                        // Every feed of the channel is in use: say so, and ask again for about a minute.
+                        val since = busySince ?: now().also { busySince = it }
+                        val wait = ChannelBusy.nextDelayMs(e.retryAfterSeconds, now() - since)
+                        if (wait == null) {
+                            fail(ChannelBusy.FINAL)
+                            return@launch
+                        }
+                        message = ChannelBusy.MESSAGE
+                        delay(wait)
+                        continue
+                    }
                     if (++tries > 6 || e.retryAfterSeconds > 30) {
                         // Out of tries: say so rather than "Trying again…" for good.
                         fail("The server stayed busy. Try again in a minute.")
@@ -505,7 +528,8 @@ class PlayerController(
                         return@launch
                     }
                     if (Recovery.retryableRequest(e)) {
-                        // A 429 or 503 says when to come back.
+                        // A 429 or 503 says when to come back; a busy channel says why it's waiting.
+                        if (ChannelBusy.applies(e, request is Source.Live && request.recordingRef == null)) message = ChannelBusy.MESSAGE
                         if (e is ClientError.Busy) delay(e.retryAfterSeconds.coerceIn(1, 30) * 1000)
                         continue
                     }
@@ -594,6 +618,10 @@ class PlayerController(
             })
         }
         if (t.method != "direct") item.setMimeType(MimeTypes.APPLICATION_M3U8)
+        // Live delay (Settings): Media3 holds the picture this far behind the live edge; unset, the stream's own.
+        if (t.live) PlayerPrefs.targetOffsetMs(prefs.liveDelaySeconds)?.let {
+            item.setLiveConfiguration(MediaItem.LiveConfiguration.Builder().setTargetOffsetMs(it).build())
+        }
         // A live stream that ends (the server restarted it) starts again rather than leaving a black screen.
         player.repeatMode = if (t.live) Player.REPEAT_MODE_ONE else Player.REPEAT_MODE_OFF
         if (t.live) player.setMediaItem(item.build()) else player.setMediaItem(item.build(), localMs)
@@ -651,6 +679,66 @@ class PlayerController(
     fun overridden(type: Int): Boolean = player.trackSelectionParameters.overrides.values.any { it.type == type }
     val subtitlesOff: Boolean get() = C.TRACK_TYPE_TEXT in player.trackSelectionParameters.disabledTrackTypes
 
+    /** The profile's languages, once the screen has read them; null leaves the choice to the server and Media3. */
+    var languages: LanguagePrefs? = null
+        private set
+
+    /**
+     * Follows the profile's languages: audio in the first of them the video has, and subtitles as
+     * [LanguagePrefs.textLanguagesFor] says once the audio's language is known ([applyTextLanguages]).
+     * A track the viewer picked in the panel still wins.
+     */
+    fun setLanguages(prefs: LanguagePrefs?) {
+        languages = prefs
+        if (prefs == null) return
+        val b = player.trackSelectionParameters.buildUpon()
+        if (prefs.audio.isNotEmpty()) b.setPreferredAudioLanguages(*prefs.audio.toTypedArray())
+        player.trackSelectionParameters = b.build()
+        applyTextLanguages(tracks)
+    }
+
+    /**
+     * Subtitles for the audio playing: the preferred text languages in order (Media3 takes the first the
+     * video has), or none but forced ones. Decided again as tracks change, so a different audio track
+     * can bring them on or off; parameters that wouldn't change aren't set again.
+     */
+    private fun applyTextLanguages(t: Tracks) {
+        val p = languages ?: return
+        if (p.mode == null) return
+        val want = p.textLanguagesFor(selectedAudioLanguage(t))
+        val cur = player.trackSelectionParameters
+        val next = cur.buildUpon()
+            .setPreferredTextLanguages(*want.orEmpty().toTypedArray())
+            // Off: a track the stream marks as default doesn't come on by itself; forced ones still do.
+            .setIgnoredTextSelectionFlags(if (want == null) C.SELECTION_FLAG_DEFAULT else 0)
+            .build()
+        if (next != cur) player.trackSelectionParameters = next
+    }
+
+    private fun selectedAudioLanguage(t: Tracks): String? = t.groups.asSequence().filter { it.type == C.TRACK_TYPE_AUDIO && it.isSelected }
+        .flatMap { g -> (0 until g.length).asSequence().filter { g.isTrackSelected(it) }.map { g.getTrackFormat(it).language } }
+        .firstOrNull()
+
+    /** Night mode (Settings or the panel) on this player's audio session, as the setting is now. */
+    fun applyNightMode() {
+        if (released) return
+        night.apply(prefs.nightMode, player.audioSessionId)
+    }
+
+    /**
+     * Restart stream: a fresh ticket. A channel starts again at its live edge; a film, an episode, a
+     * past program or a recording reopens where it is.
+     */
+    fun restartStream() {
+        val next = source ?: return
+        val at = positionMs
+        when (next) {
+            is Source.Title -> play(next.copy(startMs = at))
+            is Source.Catchup -> play(next, at)
+            is Source.Live -> if (next.recordingRef != null && ticket?.live == false) play(next, at) else play(next.copy(recordingRef = null))
+        }
+    }
+
     /** null: Reeltinee Preferred, the tracks the server chose from the account's languages. */
     fun selectTrack(type: Int, option: TrackOption?) {
         val p = player.trackSelectionParameters.buildUpon().setTrackTypeDisabled(type, false)
@@ -665,7 +753,7 @@ class PlayerController(
     fun nudgeSubtitles(steps: Int) {
         val ref = timedRef ?: return
         val next = if (steps == 0) 0 else SubtitleTiming.nudge(subtitleOffsetMs, steps)
-        SubtitleTiming.set(ref, next)
+        SubtitleTiming.set(ref, next, owner())
         applySubtitleOffset(next)
         // The text renderer has read ahead of the old offset; seeking in place makes it read again.
         if (ticket != null && !live && player.playbackState != Player.STATE_IDLE) player.seekTo(player.currentPosition)
@@ -709,9 +797,9 @@ class PlayerController(
     }
 
     private fun trackLabel(f: androidx.media3.common.Format, type: Int): String {
-        val lang = f.language?.takeIf { it.isNotEmpty() && it != C.LANGUAGE_UNDETERMINED }?.let { java.util.Locale.forLanguageTag(it).displayLanguage }
         val channels = if (type == C.TRACK_TYPE_AUDIO && f.channelCount > 0) when (f.channelCount) { 1 -> "Mono"; 2 -> "Stereo"; 6 -> "5.1"; 8 -> "7.1"; else -> "${f.channelCount} ch" } else null
-        return listOfNotNull(f.label ?: lang, if (f.label != null) lang?.takeIf { it != f.label } else null, channels).joinToString(" · ").ifEmpty { "Track ${f.id ?: ""}".trim() }
+        // By language ("Spanish"), not a raw code; the stream's own label when it says more ("Commentary · English").
+        return listOfNotNull(TrackNames.name(f.label, f.language), channels).joinToString(" · ").ifEmpty { "Track ${f.id ?: ""}".trim() }
     }
 
     fun togglePause() {
@@ -746,6 +834,18 @@ class PlayerController(
         if (!hold.active) return
         hold.drop()
         playing = player.isPlaying
+    }
+
+    private var noteJob: Job? = null
+
+    /** A passing word over the picture, gone after [NOTE_MS] unless something else is said meanwhile. */
+    private fun note(text: String) {
+        message = text
+        noteJob?.cancel()
+        noteJob = scope.launch {
+            delay(NOTE_MS)
+            if (message == text && !failed && !reconnecting) message = null
+        }
     }
 
     /** Moves by [deltaMs] from where a pending seek is going; presses in quick succession add up. Live moves within its window. */
@@ -803,7 +903,16 @@ class PlayerController(
                     val v = Recovery.of(e)
                     if (v != Recovery.Verdict.Other && recover(if (v == Recovery.Verdict.Maybe) Recovery.Verdict.Gone else v)) return@launch
                     seekTarget = null
-                    (source as? Source.Title)?.let { play(it.copy(startMs = target)) }
+                    val title = source as? Source.Title
+                    if (title != null) {
+                        play(title.copy(startMs = target))
+                        return@launch
+                    }
+                    // Catch-up or a recording the server won't move: it plays on where it was (or
+                    // stays paused, if the viewer paused), and says why, rather than holding for good.
+                    if (failed) return@launch
+                    landHold()
+                    note(refusedSeekText(e))
                     return@launch
                 }
             }
@@ -812,6 +921,15 @@ class PlayerController(
     }
 
     companion object {
+        /** How long a passing word ([note]) stays over the picture. */
+        const val NOTE_MS = 4_000L
+
+        /** What a refused seek says: the server's reason when it gave one. */
+        fun refusedSeekText(e: Throwable): String {
+            val why = (e as? ClientError.Server)?.message?.trim()?.trimEnd('.')?.takeIf { it.isNotEmpty() }
+            return if (why == null) "Couldn't jump there." else "Couldn't jump there: $why."
+        }
+
         /** Within this of what has aired, a started-over program goes live. */
         const val START_OVER_EDGE_MS = 5_000L
         /** A started-over run that ended further than this before what has aired asks for the rest. */
@@ -901,6 +1019,7 @@ class PlayerController(
         val t = ticket
         val at = positionMs
         val wasTitle = reportsPosition && !live
+        night.release()
         player.release()
         if (t != null && !ticketStopped) scope.launch { client.stop(t.id, if (wasTitle) at else null) }
     }

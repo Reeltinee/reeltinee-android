@@ -36,12 +36,13 @@ class KidsLockFlowTest {
     private val instrumentation = InstrumentationRegistry.getInstrumentation()
     private var scenario: ActivityScenario<MainActivity>? = null
 
-    private fun launch(kids: String = "pin", phone: Boolean = true) {
+    private fun launch(kids: String = "pin", phone: Boolean = true, link: String? = null) {
         val intent = Intent(instrumentation.targetContext, MainActivity::class.java)
             .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TASK)
             .putExtra("demo", true)
             .putExtra("kids", kids)
             .putExtra("phone", phone)
+        if (link != null) intent.setAction(Intent.ACTION_VIEW).setData(android.net.Uri.parse(link))
         scenario = ActivityScenario.launch(intent)
     }
 
@@ -85,6 +86,23 @@ class KidsLockFlowTest {
     private fun home() {
         waitFor("Continue Watching")
         waitForLabel("Switch person, Sam watching")
+    }
+
+    /**
+     * A TV's sign-in QR code scanned at "Who's watching?" (reeltinee-android issue 115): the
+     * approval opened at once and signed the TV in as the grown-up without their PIN. It waits
+     * until they're in.
+     */
+    @Test fun aTvSignInWaitsForTheGrownUpsPin() {
+        launch(kids = "grownup", link = pairLinkUrl(Demo.SERVER, "ABCDEFGH"))
+        waitFor("Who's watching?")
+        absent("Approve sign-in on")
+        tap("Morgan")
+        waitFor("Morgan's PIN")
+        absent("Approve sign-in on")
+        typePin("1234")
+        // "Approve sign-in on a TV" while the code is checked, then "Approve sign-in on <the TV>?".
+        waitFor("Approve sign-in on")
     }
 
     /** The last person has a PIN, so "Who's watching?" opens at launch: choosing them asks it. */

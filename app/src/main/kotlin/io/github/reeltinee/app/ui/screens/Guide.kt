@@ -157,6 +157,14 @@ internal fun recordingLabel(state: String): String = when (state) {
 /** What the member may remove: the server's word, or an older server that sent none. */
 internal fun recordingCanBeRemoved(mark: ProgrammeRecording?): Boolean = mark?.canDelete != false
 
+/**
+ * Whether the dialog knows whose recording it is: the mark says what the member may do, or the
+ * recording itself was read ([detailRead]). Until then Cancel and Stop wait, so another member's
+ * recording can't be stopped before its "this is X's recording" question can be asked.
+ */
+internal fun recordingOwnerKnown(mark: ProgrammeRecording?, detailRead: Boolean): Boolean =
+    mark?.id == null || mark.canDelete != null || detailRead
+
 /** Another member's recording asks before it is stopped or deleted. */
 internal fun recordingNeedsConfirmation(mark: ProgrammeRecording?): Boolean = mark?.mine == false
 
@@ -516,10 +524,24 @@ private fun RecordDialog(
         // The guide's mark says only the state: who scheduled it and what this
         // member may do come from the recording itself.
         var detail by remember(mark?.id) { mutableStateOf<io.github.reeltinee.app.api.Recording?>(null) }
-        LaunchedEffect(mark?.id) {
+        // Read (or an older server with no such call, which says nothing more than the mark).
+        var detailRead by remember(mark?.id) { mutableStateOf(false) }
+        var detailFailed by remember(mark?.id) { mutableStateOf(false) }
+        var detailTries by remember(mark?.id) { mutableStateOf(0) }
+        LaunchedEffect(mark?.id, detailTries) {
             val markId = mark?.id
             if (markId != null && mark?.canDelete == null) {
-                detail = try { client.recording(markId) } catch (e: kotlinx.coroutines.CancellationException) { throw e } catch (_: Exception) { null }
+                detailFailed = false
+                try {
+                    detail = client.recording(markId)
+                    detailRead = true
+                } catch (e: kotlinx.coroutines.CancellationException) {
+                    throw e
+                } catch (e: io.github.reeltinee.app.api.ClientError.Server) {
+                    if (e.status == 404) detailRead = true else detailFailed = true
+                } catch (_: Exception) {
+                    detailFailed = true
+                }
             }
         }
         val current = mark?.let { m ->
@@ -528,7 +550,16 @@ private fun RecordDialog(
         val id = current?.id
         // Kids neither record nor stop or cancel recordings (client-api.md).
         val kids = io.github.reeltinee.app.ui.LocalKids.current
-        val canRemove = recordingCanBeRemoved(current) && !kids
+        val ownerKnown = recordingOwnerKnown(mark, detailRead)
+        if (!ownerKnown && !kids) {
+            if (detailFailed) {
+                Text("Couldn't check whose recording this is.", style = MaterialTheme.typography.bodyMedium, color = LocalBrand.current.textMuted)
+                ChoiceButton("Try again", focusOnce()) { detailTries++ }
+            } else {
+                Text("Checking whose recording this is…", style = MaterialTheme.typography.bodyMedium, color = LocalBrand.current.textMuted)
+            }
+        }
+        val canRemove = ownerKnown && recordingCanBeRemoved(current) && !kids
         fun removeIt(verb: String, work: () -> Unit) =
             remove(recordingNeedsConfirmation(current), current?.owner?.name, verb, work)
         if (id != null && current != null && current.state == "scheduled" && canRemove) {
@@ -552,7 +583,7 @@ private fun RecordDialog(
             }
         }
         val series = seriesRuleToCancel(current)
-        if (series != null && !kids) {
+        if (series != null && !kids && ownerKnown) {
             ChoiceButton("Cancel series", focusOnce()) {
                 removeIt("Cancel series") { act { client.deleteRecordingSeries(series); null to null } }
             }

@@ -1,6 +1,7 @@
 package io.github.reeltinee.app.api
 
 import io.github.reeltinee.app.playback.AutoSkip
+import io.github.reeltinee.app.playback.ChannelBusy
 
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
@@ -43,7 +44,8 @@ import java.util.concurrent.TimeUnit
 sealed class ClientError(message: String) : IOException(message) {
     class Server(val status: Int, val code: String, message: String) : ClientError(message)
     /** [status]: 429 (busy), or 503 (restarting, or the proxy in front has no server). */
-    class Busy(val retryAfterSeconds: Long, message: String = "Your server is busy starting another channel for you. Trying again…", val status: Int = 429) :
+    /** [code]: the server's error code when it sent one (a 503's `channel_busy` or `busy`). */
+    class Busy(val retryAfterSeconds: Long, message: String = "Your server is busy starting another channel for you. Trying again…", val status: Int = 429, val code: String? = null) :
         ClientError(message)
     class SignedOut : ClientError("You're signed out.")
     class BadResponse : ClientError("Your server sent an answer the app doesn't understand.")
@@ -393,6 +395,20 @@ class ReeltineeClient(
         return send("PATCH", "/api/v1/me/preferences", json.encodeToString(JsonObject.serializer(), JsonObject(mapOf("guide_categories" to value))))
     }
 
+    /**
+     * Saves the profile's languages (a newer server): audio and subtitle languages in order, and
+     * when subtitles show ("off", "on" or "auto"). Other preferences stay as they are.
+     */
+    suspend fun setLanguages(audio: List<String>, subtitles: List<String>, mode: String): Preferences {
+        require(mode in io.github.reeltinee.app.playback.LanguagePrefs.MODES) { "not a subtitle choice: $mode" }
+        fun list(v: List<String>) = kotlinx.serialization.json.JsonArray(v.take(io.github.reeltinee.app.playback.LanguagePrefs.MAX).map { JsonPrimitive(it) })
+        return send("PATCH", "/api/v1/me/preferences", json.encodeToString(JsonObject.serializer(), JsonObject(mapOf(
+            "audio_languages" to list(audio),
+            "subtitle_languages" to list(subtitles),
+            "subtitles" to JsonPrimitive(mode),
+        ))))
+    }
+
     // Sports (server 1.17.0)
 
     /**
@@ -622,8 +638,11 @@ class ReeltineeClient(
                 throw ClientError.Busy(res.header("Retry-After")?.toLongOrNull() ?: 5)
             }
             // 503: the server is restarting (`draining`) or the proxy in front of it has no server yet.
+            // A channel whose feeds are all in use says so (`channel_busy`), as does a full server (`busy`).
             if (res.code == 503) {
-                throw ClientError.Busy(res.header("Retry-After")?.toLongOrNull() ?: 5, "Your server is restarting. Trying again…", 503)
+                val code = runCatching { json.decodeFromString<ApiErrorBody>(text).error.code }.getOrNull()
+                val message = if (code == ChannelBusy.CODE) ChannelBusy.MESSAGE else "Your server is restarting. Trying again…"
+                throw ClientError.Busy(res.header("Retry-After")?.toLongOrNull() ?: 5, message, 503, code)
             }
             if (res.code !in 200..299) {
                 if (res.code == 401 && auth) throw ClientError.SignedOut()

@@ -11,8 +11,10 @@ import io.github.reeltinee.app.api.LibraryItem
 import io.github.reeltinee.app.api.Preferences
 import io.github.reeltinee.app.api.Programme
 import io.github.reeltinee.app.ui.screens.GuideCategoryEditor
+import io.github.reeltinee.app.ui.screens.LivePreview
 import io.github.reeltinee.app.ui.screens.LiveTv
 import io.github.reeltinee.app.ui.screens.categoryEntries
+import io.github.reeltinee.app.ui.screens.followsRows
 import io.github.reeltinee.app.ui.screens.sortedByName
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.test.advanceUntilIdle
@@ -22,6 +24,7 @@ import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import java.time.Duration
 import java.time.Instant
 
 /** The channels screen's lists and rows (Fjord parity, section A). */
@@ -148,5 +151,75 @@ class LiveTvTest {
         again.sortByName()
         advanceUntilIdle()
         assertNull(saves.last())
+    }
+
+    @Test fun rowsAreFetchedAgainQuietlyBeforeTheirGuideWindowRunsOut() = runTest {
+        val guide = FakeGuide()
+        val t = tv(guide)
+        t.start()
+        advanceUntilIdle()
+        t.loadMore()
+        advanceUntilIdle()
+        val loads = t.loads
+        guide.asked.clear()
+        // An hour on, the window still has hours left: nothing asked.
+        t.freshen(Instant.now().plus(Duration.ofHours(1)))
+        advanceUntilIdle()
+        assertTrue(guide.asked.isEmpty())
+        // Three and a half hours on (or the next day, back from the background): asked again,
+        // both pages that were shown, with the old rows on screen meanwhile and focus left alone.
+        t.freshen(Instant.now().plus(Duration.ofMinutes(210)))
+        assertEquals(listOf("c1", "c2", "c3", "c4"), t.rows?.map { it.channel.ref })
+        advanceUntilIdle()
+        assertEquals(listOf<Pair<String?, String?>>(null to null, null to "p2"), guide.asked)
+        assertEquals(listOf("c1", "c2", "c3", "c4"), t.rows?.map { it.channel.ref })
+        assertEquals(loads, t.loads)
+        // The new window counts from then: the next tick asks nothing.
+        guide.asked.clear()
+        t.freshen(Instant.now().plus(Duration.ofMinutes(211)))
+        advanceUntilIdle()
+        assertTrue(guide.asked.isEmpty())
+    }
+
+    @Test fun aFailedFreshenKeepsTheRowsAndTriesAgainNextTick() = runTest {
+        var fail = false
+        var asked = 0
+        val t = LiveTv(
+            this, loadCategories = { emptyList() }, loadHome = { HomeRows(emptyList()) },
+            loadGuide = { _, _, _, _ -> asked++; if (fail) error("offline") else GuidePage("a", "b", listOf(row("c1"))) },
+        )
+        t.start()
+        advanceUntilIdle()
+        fail = true
+        t.freshen(Instant.now().plus(Duration.ofHours(5)))
+        advanceUntilIdle()
+        assertEquals(listOf("c1"), t.rows?.map { it.channel.ref })
+        fail = false
+        t.freshen(Instant.now().plus(Duration.ofHours(5)))
+        advanceUntilIdle()
+        assertEquals(3, asked)
+    }
+
+    @Test fun aPreviewWaitingToTuneDoesNotStartInTheBackground() {
+        var made = 0
+        val preview = LivePreview { made++; error("no player in a unit test") }
+        preview.background()
+        preview.tune(Channel("c1", title = "C1"))
+        assertEquals(0, made)
+        assertNull(preview.channel)
+        preview.resume()
+        assertTrue(runCatching { preview.tune(Channel("c1", title = "C1")) }.isFailure)
+        assertEquals(1, made)
+    }
+
+    @Test fun theSwitcherFollowsLiveTvsRowsOnlyWhenItShowsThem() {
+        fun ch(vararg refs: String) = refs.map { Channel(it, title = it) }
+        assertTrue(followsRows(ch("c1", "c2"), listOf("c1", "c2", "c3")))
+        assertTrue(followsRows(ch("c1", "c2"), listOf("c1", "c2")))
+        // Home's channels, or another category: not Live TV's list, so it doesn't page.
+        assertFalse(followsRows(ch("c2", "c1"), listOf("c1", "c2", "c3")))
+        assertFalse(followsRows(ch("c1", "c2", "c3"), listOf("c1", "c2")))
+        assertFalse(followsRows(ch("c1"), null))
+        assertFalse(followsRows(emptyList(), listOf("c1")))
     }
 }

@@ -1,6 +1,9 @@
 package io.github.reeltinee.app.ui.screens
 
 import androidx.compose.runtime.Immutable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.setValue
+import kotlinx.coroutines.launch
 import io.github.reeltinee.app.api.Channel
 import io.github.reeltinee.app.api.HomeRows
 import io.github.reeltinee.app.api.LibraryItem
@@ -228,4 +231,33 @@ object HomeModel {
      */
     fun mergeNowNext(refs: List<String>, held: Map<String, NowNext>, fresh: Map<String, NowNext>): Map<String, NowNext> =
         refs.mapNotNull { r -> (fresh[r] ?: held[r])?.let { r to it } }.toMap()
+}
+
+/**
+ * Ready for you cards dismissed on Home: each leaves at once, before the server answers, and
+ * comes back with [error] said when the server doesn't take it (a lost sign-in is the app's to
+ * handle, so the card stays gone then). [scope] runs on the main thread.
+ */
+@androidx.compose.runtime.Stable
+class ReadyDismissals(private val scope: kotlinx.coroutines.CoroutineScope, private val send: suspend (String) -> Unit) {
+    var dismissed by androidx.compose.runtime.mutableStateOf(emptySet<String>())
+        private set
+    var error by androidx.compose.runtime.mutableStateOf<String?>(null)
+
+    fun dismiss(id: String) {
+        dismissed = dismissed + id
+        error = null
+        scope.launch {
+            try {
+                send(id)
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
+            } catch (e: io.github.reeltinee.app.api.ClientError.SignedOut) {
+                // Signed out: the app goes to sign-in.
+            } catch (e: Exception) {
+                dismissed = dismissed - id
+                error = "Couldn't dismiss that. Try again."
+            }
+        }
+    }
 }

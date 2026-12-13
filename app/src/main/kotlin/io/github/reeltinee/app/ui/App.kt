@@ -182,7 +182,9 @@ fun ReeltineeApp(session: Session) {
         }
     }
     if (session.phase == Phase.SignedIn) PeopleSteps(session)
-    if (LocalPhone.current) {
+    // A TV sign-in waits behind "Who's watching?" and its PIN: approving signs the TV in as the
+    // session's person, who hasn't been let in yet.
+    if (LocalPhone.current && !approvalWaits(session.phase, session.picker, session.step)) {
         session.pendingPair?.let { link ->
             androidx.compose.runtime.key(link) { PairApprovalDialog(session, link) }
         }
@@ -283,7 +285,7 @@ private fun SignedIn(session: Session) {
     }
     val livePreview = remember(client) {
         io.github.reeltinee.app.ui.screens.LivePreview {
-            io.github.reeltinee.app.playback.PlayerController(context, client, session.profile, session.scope, nav.onError)
+            io.github.reeltinee.app.playback.PlayerController(context, client, session.profile, session.scope, nav.onError, owner = { session.current?.key })
         }
     }
     androidx.compose.runtime.DisposableEffect(livePreview) { onDispose { livePreview.release() } }

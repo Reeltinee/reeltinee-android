@@ -189,7 +189,7 @@ fun DetailScreen(ref: String) {
                     Spacer(Modifier.height(24.dp))
                     // The one primary button, then the quieter ones: From the start, Favorite, Mark watched.
                     val resume = if (d.played == true) 0L else (d.resumeSeconds ?: 0) * 1000
-                    Row(horizontalArrangement = Arrangement.spacedBy(14.dp), modifier = Modifier.focusRestorer()) {
+                    TitleActions(Modifier.focusRestorer()) {
                         when {
                             d.kind == "series" -> {
                                 // Without /next, upNext falls back to the loaded episodes (the first unwatched,
@@ -564,7 +564,7 @@ internal object TitlePage {
 }
 
 @Composable
-private fun ActionButton(
+internal fun ActionButton(
     label: String, icon: ImageVector, primary: Boolean = false, modifier: Modifier = Modifier,
     /** False: dimmed and doing nothing, yet still focusable, so the page's first focus has somewhere to land. */
     enabled: Boolean = true,
@@ -588,6 +588,21 @@ private fun ActionButton(
         Spacer(Modifier.width(8.dp))
         Text(label, style = MaterialTheme.typography.labelLarge)
     }
+}
+
+/**
+ * The title page's buttons: one line on a TV, wrapping onto a second on a phone held upright
+ * (about 328 dp across), where one row squeezed the last buttons and wrapped their labels.
+ */
+@OptIn(androidx.compose.foundation.layout.ExperimentalLayoutApi::class)
+@Composable
+internal fun TitleActions(modifier: Modifier = Modifier, content: @Composable androidx.compose.foundation.layout.FlowRowScope.() -> Unit) {
+    androidx.compose.foundation.layout.FlowRow(
+        modifier,
+        horizontalArrangement = Arrangement.spacedBy(14.dp),
+        verticalArrangement = Arrangement.spacedBy(12.dp),
+        content = content,
+    )
 }
 
 @Composable

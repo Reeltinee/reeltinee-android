@@ -86,8 +86,14 @@ fun SettingsScreen(session: Session) {
     val nav = LocalNav.current
     // A lost sign-in signs the app out, as after any other call, not "Couldn't save".
     val signedOut = { e: Exception -> if (e is ClientError.SignedOut) nav.onError(e) }
+    // The profile's languages (a newer server); device-local playback choices.
+    val languages = remember(client) {
+        LanguageSettingsState(scope, save = { client.setLanguages(it.audio, it.subtitles, it.mode ?: io.github.reeltinee.app.playback.LanguagePrefs.OFF) }, failed = { e -> signedOut(e) })
+    }
+    val playerPrefs = io.github.reeltinee.app.playback.PlayerPrefs.get(androidx.compose.ui.platform.LocalContext.current)
     LaunchedEffect(client, known) {
         val prefs = try { client.preferences() } catch (e: CancellationException) { throw e } catch (e: Exception) { signedOut(e); null }
+        languages.load(prefs)
         rows = prefs?.homeRows?.let { HomeRowOrder.resolve(it, knownBy(it)) }
         serverRows = prefs?.homeRows.orEmpty()
         autoSkip = prefs?.autoSkipIntros?.takeIf { it in AutoSkip.CHOICES }
@@ -180,6 +186,8 @@ fun SettingsScreen(session: Session) {
                     )
                 }
             }
+            languageSettings(languages, colors)
+            playbackSettings(playerPrefs, colors)
             // Live TV on a TV: where the tab opens, and what Up and Down do in the player.
             if (live != null && !phone) {
                 item { Header("Live TV") }

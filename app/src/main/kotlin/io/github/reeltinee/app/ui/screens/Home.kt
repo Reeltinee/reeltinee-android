@@ -33,6 +33,8 @@ import io.github.reeltinee.app.ui.ArtSize
 import io.github.reeltinee.app.ui.Caption
 import kotlinx.coroutines.flow.collectLatest
 import androidx.compose.ui.draw.clip
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.onClick
@@ -149,7 +151,8 @@ fun HomeScreen() {
     var games by remember { mutableStateOf<SportsView?>(null) }
     // The library's landing (Featured lists and Collections, server PR 514); null until it answers or from a server without it.
     var landing by remember { mutableStateOf<LibraryLanding?>(null) }
-    var hideScores by remember { mutableStateOf(false) }
+    // Hidden until the preferences say otherwise, and kept hidden when they can't be read (no spoilers).
+    var hideScores by remember { mutableStateOf(true) }
     // Games revealed by a long press while Home is up; never saved.
     var revealed by remember { mutableStateOf<Set<String>>(emptySet()) }
     val covered = LocalCovered.current
@@ -161,7 +164,11 @@ fun HomeScreen() {
     val notices = LocalReadyNotices.current
     val scope = rememberCoroutineScope()
     // Ready for you notices dismissed here: their cards leave at once, before the server answers.
-    var dismissed by remember { mutableStateOf(emptySet<String>()) }
+    val dismissals = remember(client) { ReadyDismissals(scope) { id -> nav.load { client.dismissNotice(id) }.getOrThrow() } }
+    val dismissed = dismissals.dismissed
+    // A dismiss the server didn't take: said under Home's rows for a few seconds.
+    val dismissError = dismissals.error
+    LaunchedEffect(dismissError) { if (dismissError != null) { kotlinx.coroutines.delay(5_000); dismissals.error = null } }
     // A Ready for you card the remote's long press asked to dismiss (TV).
     var askDismiss by remember { mutableStateOf<LibraryItem?>(null) }
     // Who's watching, asked with Home: the library notice and the first run read it.
@@ -184,7 +191,7 @@ fun HomeScreen() {
             val loaded = nav.load { client.home() }
             val p = prefs.await()
             rowPrefs = p?.homeRows
-            hideScores = p?.sportsHideScores ?: false
+            hideScores = p?.sportsHideScores ?: hideScores
             me = who.await() ?: me
             loaded
                 .onSuccess { home = it; message = null }
@@ -380,10 +387,9 @@ fun HomeScreen() {
     // Hides the card at once and tells the server; on a TV, focus goes back to Home's first card.
     fun dismiss(item: LibraryItem) {
         val id = item.ready?.id ?: return
-        dismissed = dismissed + id
+        dismissals.dismiss(id)
         if ((focus.value as? ReadyCard)?.item == item) focus.value = null
         if (!phone) refocus++
-        scope.launch { nav.load { client.dismissNotice(id) } }
     }
 
     val brand = LocalBrand.current
@@ -539,6 +545,14 @@ fun HomeScreen() {
                     }
                 }
             }
+        }
+        dismissError?.let {
+            Text(
+                it, style = MaterialTheme.typography.bodyMedium, color = brand.text,
+                modifier = Modifier.align(Alignment.BottomCenter).padding(bottom = 28.dp)
+                    .clip(RoundedCornerShape(12.dp)).background(brand.surfaceRaised).padding(horizontal = 20.dp, vertical = 10.dp)
+                    .testTag("home.dismiss-error"),
+            )
         }
     }
     askDismiss?.let { item ->
