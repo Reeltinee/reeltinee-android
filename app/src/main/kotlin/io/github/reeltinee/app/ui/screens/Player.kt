@@ -658,8 +658,18 @@ fun PlayerScreen(requested: Play, session: Session) {
                 }
             }
         } else if (skip != null && !overlay) {
-            Box(Modifier.align(Alignment.BottomEnd).padding(gutter).clip(RoundedCornerShape(14.dp)).background(Color.White).tap { controller.seekTo(skip.endMs) }.padding(horizontal = 22.dp, vertical = 12.dp)) {
-                Text(if (phone) skip.skipLabel else "${skip.skipLabel}  ·  OK", style = MaterialTheme.typography.labelLarge, color = Color.Black)
+            // A community database's times (IntroDB, SkipDB) say so under the button, as their license asks.
+            Column(Modifier.align(Alignment.BottomEnd).padding(gutter), horizontalAlignment = Alignment.End) {
+                Box(Modifier.clip(RoundedCornerShape(14.dp)).background(Color.White).tap { controller.seekTo(skip.endMs) }.padding(horizontal = 22.dp, vertical = 12.dp)) {
+                    Text(if (phone) skip.skipLabel else "${skip.skipLabel}  ·  OK", style = MaterialTheme.typography.labelLarge, color = Color.Black)
+                }
+                skip.creditCaption?.let {
+                    Text(
+                        it, style = MaterialTheme.typography.labelSmall, color = Color.White.copy(alpha = 0.8f),
+                        modifier = Modifier.padding(top = 6.dp).clip(RoundedCornerShape(6.dp)).background(Color.Black.copy(alpha = 0.5f))
+                            .padding(horizontal = 8.dp, vertical = 3.dp).testTag("skip-credit"),
+                    )
+                }
             }
         }
 

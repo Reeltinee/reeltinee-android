@@ -35,6 +35,16 @@ object HomeModel {
         data class Live(val channel: Channel, val now: Programme, val next: Programme?) : Card { override val key get() = "l-${channel.ref}" }
     }
 
+    /**
+     * What a Continue Watching card's warm-up asks for: the play its open() starts (a title where
+     * it was left, a next episode from its start); a channel warms nothing.
+     */
+    fun warmTarget(c: Card): Pair<String, Long>? = when (c) {
+        is Card.Resume -> c.item.ref to (c.item.positionMs ?: 0)
+        is Card.Next -> c.item.ref to 0L
+        is Card.Live -> null
+    }
+
     private fun row(home: HomeRows?, id: String) = home?.rows?.firstOrNull { it.id == id }?.items.orEmpty()
     private fun titles(home: HomeRows?, id: String) = row(home, id).filter { !it.isChannel }
     /** A row's titles, or null when the server didn't send that row (an older server). */

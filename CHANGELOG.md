@@ -3,6 +3,13 @@
 What changed for members in each release of Reeltinee for Android (Google TV and phones). Each
 entry starts with a **Members:** line, what someone using the app notices, then the details.
 
+## 0.19.0 (2026-12-18)
+
+- **Members:** films and episodes start sooner: a title page open for a moment, or a Continue Watching card you rest on (on a phone, one of the first two in sight), lets your server get the play ready first (a newer server; never on a metered connection or Data Saver, or while something plays).
+- **Members:** Favorite and Mark watched change the moment you press them. A save that fails puts the button back and says so.
+- **Members:** Skip intro and Skip credits say "Skip times from IntroDB" (or SkipDB) when the times come from a community database; those intros show the button but are never skipped automatically. Settings, About has Data sources.
+- **Members:** with a server that has dialog search, Search also finds lines spoken in your films and episodes: each shows where it's from, the line with the ones around it, and when; select it to play from just before the line.
+
 ## 0.18.0 (2026-12-13)
 
 - **Members:** Settings has Languages (with a server that keeps them): up to four audio and four subtitle languages in order, for your profile on every device. Videos start in the first audio language they have; subtitles are off, on, or automatic (on only when the audio isn't one of your languages). Tracks are named by language.

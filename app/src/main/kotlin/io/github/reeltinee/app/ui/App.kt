@@ -290,12 +290,22 @@ private fun SignedIn(session: Session) {
     }
     androidx.compose.runtime.DisposableEffect(livePreview) { onDispose { livePreview.release() } }
     val liveTvPrefs = remember { io.github.reeltinee.app.ui.screens.LiveTvPrefs(context) }
+    // Warming a likely play up (a title page open a moment, a Continue Watching card pointed at).
+    val titleWarmup = remember(client) {
+        TitleWarmup(
+            io.github.reeltinee.app.playback.PlayWarmup(
+                session.server, send = { client.preparePlay(it) },
+                allowed = { io.github.reeltinee.app.playback.WarmupGate.allowed(context) },
+            ),
+        ) { session.profile }
+    }
 
     androidx.compose.runtime.CompositionLocalProvider(
         LocalNav provides nav, LocalReturns provides returns.intValue, LocalKids provides (session.current?.kids == true), LocalGuideCategories provides guideCategories, LocalSportsAvailable provides sports, LocalReadyNotices provides notices,
         io.github.reeltinee.app.ui.screens.LocalLiveTv provides liveTv,
         io.github.reeltinee.app.ui.screens.LocalLivePreview provides livePreview,
         io.github.reeltinee.app.ui.screens.LocalLiveTvPrefs provides liveTvPrefs,
+        LocalTitleWarmup provides titleWarmup,
     ) {
         val top = routes.lastOrNull()
         // Registered before the screens, so a screen's own Back (the player's overlay) comes first.

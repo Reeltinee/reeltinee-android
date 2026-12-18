@@ -10,7 +10,7 @@ phone, for touch).
 
 *Every day's a matinee.*
 
-> **Early build (0.18.0).** It has been tested on the Google TV and phone
+> **Early build (0.19.0).** It has been tested on the Google TV and phone
 > emulators and against a real Reeltinee server, but not yet on real TV hardware: a box's own
 > decoders, HDR, Dolby Vision, surround sound and performance are untested.
 > There is no store listing yet: install the signed APK from
@@ -70,12 +70,18 @@ phone, for touch).
   added, top rated, Stream now (titles a library streams, marked STREAM) and
   genre; detail
   pages with Resume, Favorite and Mark watched; seasons and episodes; More like
-  this; search with the TV's keyboard or voice.
+  this; search with the TV's keyboard or voice. With a server that has dialog search, Search
+  also lists **Lines**: spoken lines with the words you typed, each playing from just before it.
 - **Player**: AndroidX Media3 (ExoPlayer) with HLS. With the controls hidden,
   left and right skip. On live TV, Up shows the controls and Down opens the
   channel list over the picture (Left there shows the categories); the
   remote's channel buttons change channel. **Channel surfing** (Settings, Live
-  TV) makes Up and Down change channel instead. Skip intro and recap where the server marks them.
+  TV) makes Up and Down change channel instead. Skip intro and recap where the server marks them;
+  times from a community database (IntroDB, SkipDB) say so by the button and are never skipped
+  automatically (Settings, About, Data sources).
+  A title page open for a moment, or a Continue Watching card rested on, asks the server to get
+  that play ready, so it starts sooner (not on a metered connection or Data Saver, nor while
+  something plays).
   If the server restarts mid-play, the picture holds with "Reconnecting…" and
   playback carries on where it was (a channel at its live edge) once the server
   is back, for up to five minutes; a play the server ended on purpose says why.

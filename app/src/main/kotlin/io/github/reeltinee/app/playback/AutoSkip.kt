@@ -42,13 +42,15 @@ object AutoSkip {
      * entered by playing (from [prevMs], before its start, to [nowMs], inside it, no further than
      * [STEP_MS]), or whose start a play begins at (within [START_WINDOW_MS]; [prevMs] null). A seek
      * into it is not entering it, its last second isn't worth a skip, and each segment is skipped
-     * once a play ([done] holds the start of those skipped), so Undo stays undone. Never live.
+     * once a play ([done] holds the start of those skipped), so Undo stays undone. Never live, and
+     * never a marker with a [Segment.credit] (from a community database, not the source).
      */
     fun entered(ticket: Ticket?, prevMs: Long?, nowMs: Long, done: Set<Long>): Segment? {
         val kinds = ticket?.autoSkip
         if (ticket == null || ticket.live || kinds.isNullOrEmpty()) return null
         for (s in ticket.segments.orEmpty()) {
-            if (s.type !in kinds || s.startMs in done) continue
+            // A community database's marker (IntroDB, SkipDB) only shows the button: never skipped by itself.
+            if (s.type !in kinds || s.credit != null || s.startMs in done) continue
             if (nowMs < s.startMs || nowMs >= s.endMs - 1000) continue
             val entered = if (prevMs == null) nowMs - s.startMs <= START_WINDOW_MS
             else prevMs < s.startMs && nowMs - prevMs <= STEP_MS

@@ -69,4 +69,22 @@ class AutoSkipTest {
         assertEquals("On", AutoSkip.choiceLabel("on", true))
         assertEquals("Off", AutoSkip.choiceLabel("off", true))
     }
+
+    @Test fun aCommunityIntroOnlyShowsTheButton() {
+        // IntroDB's or SkipDB's times: the button shows (with its caption), the player never skips by itself.
+        val community = Segment("intro", 60_000, 90_000, credit = "IntroDB", creditText = "Contains data from IntroDB")
+        val t = Ticket(id = "t", method = "hls", url = "/p", live = false, segments = listOf(community, credits), autoSkip = listOf("intro"))
+        assertNull(AutoSkip.entered(t, 59_800, 60_050, emptySet()))
+        assertNull(AutoSkip.entered(t, null, 60_000, emptySet()))
+        // The source's own intro beside it still skips.
+        val own = Segment("intro", 200_000, 230_000)
+        val both = t.copy(segments = listOf(community, own))
+        assertEquals(own, AutoSkip.entered(both, 199_800, 200_050, emptySet()))
+    }
+
+    @Test fun aCreditedSegmentSaysWhereItsTimesCameFrom() {
+        assertEquals("Skip times from SkipDB", Segment("credits", 0, 10_000, credit = "SkipDB").creditCaption)
+        assertNull(Segment("intro", 0, 10_000).creditCaption)
+        assertNull(Segment("intro", 0, 10_000, credit = " ").creditCaption)
+    }
 }

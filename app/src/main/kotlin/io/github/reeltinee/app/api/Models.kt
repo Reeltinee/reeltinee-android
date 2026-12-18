@@ -31,8 +31,12 @@ data class ServerInfo(
     /** Household profiles (the Netflix model): one sign-in per household, switched with `POST /profiles/switch`. */
     val hasProfiles: Boolean get() = capabilities?.contains(CAPABILITY_PROFILES) == true
 
+    /** Search finds spoken lines (GET /api/v1/search/dialogue) while the server has it on. */
+    val hasDialogueSearch: Boolean get() = capabilities?.contains(CAPABILITY_DIALOGUE_SEARCH) == true
+
     companion object {
         const val CAPABILITY_PROFILES = "profiles"
+        const val CAPABILITY_DIALOGUE_SEARCH = "dialogue_search"
     }
 }
 
@@ -333,6 +337,37 @@ data class ItemPage(val items: List<LibraryItem>, val next: String? = null, val 
 /** A search's films and shows; [incomplete] while a source is still searching (server 1.3.0). */
 data class SearchResult(val items: List<LibraryItem>, val incomplete: Boolean = false)
 
+/**
+ * A spoken line found by GET /api/v1/search/dialogue: the film or episode it is in ([item]; an
+ * episode has its series' title, season and number), when it is spoken, the line itself and the
+ * lines around it. [phrase]: the line has the words as typed, in that order.
+ */
+@Serializable
+data class DialogueHit(
+    val item: LibraryItem,
+    val startMs: Long,
+    val endMs: Long,
+    val line: String,
+    val before: String? = null,
+    val after: String? = null,
+    val phrase: Boolean = false,
+) {
+    /** Where Play from here starts: a little before the line, never before the start. */
+    val playFromMs: Long get() = (startMs - LEAD_IN_MS).coerceAtLeast(0)
+
+    companion object {
+        /** How long before the line Play from here starts, so the line isn't cut into. */
+        const val LEAD_IN_MS = 2_000L
+    }
+}
+
+@Serializable
+data class DialogueHits(val hits: List<DialogueHit> = emptyList())
+
+/** POST /api/v1/playback/prepare's answer: whether the play was warmed, and how it would play. */
+@Serializable
+data class PrepareResult(val prepared: Boolean = false, val method: String? = null)
+
 @Serializable
 data class HomeRow(
     val id: String,
@@ -499,7 +534,22 @@ data class PlayRequest(
 )
 
 @Serializable
-data class Segment(val type: String, val startMs: Long, val endMs: Long) {
+data class Segment(
+    val type: String,
+    val startMs: Long,
+    val endMs: Long,
+    /**
+     * The community skip-time database the marker came from ("IntroDB", "SkipDB"), when the
+     * source had none; absent for the source's own markers. Such a marker is never auto-skipped.
+     */
+    val credit: String? = null,
+    /** The attribution that database's license (ODbL) asks for. */
+    val creditText: String? = null,
+) {
+    /** The line beside the Skip button for a community marker: "Skip times from IntroDB". */
+    val creditCaption: String?
+        get() = credit?.trim()?.takeIf { it.isNotEmpty() }?.let { "Skip times from $it" }
+
     val skipLabel: String
         get() = when (type) {
             "intro" -> "Skip intro"

@@ -16,7 +16,9 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
+import androidx.compose.foundation.lazy.grid.GridItemSpan
 import androidx.compose.foundation.lazy.grid.items
+import androidx.compose.foundation.lazy.grid.itemsIndexed
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardOptions
@@ -37,9 +39,16 @@ import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.draw.alpha
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.tv.material3.Icon
+import androidx.tv.material3.ListItem
+import androidx.tv.material3.ListItemDefaults
 import androidx.tv.material3.MaterialTheme
 import androidx.tv.material3.Text
+import io.github.reeltinee.app.api.ClientError
+import io.github.reeltinee.app.api.DialogueHit
 import io.github.reeltinee.app.api.LibraryItem
 import io.github.reeltinee.app.api.SearchResult
 import io.github.reeltinee.app.ui.Gutter
@@ -47,9 +56,13 @@ import io.github.reeltinee.app.ui.LocalPhone
 import io.github.reeltinee.app.ui.LocalBrand
 import io.github.reeltinee.app.ui.LocalNav
 import io.github.reeltinee.app.ui.LocalServices
+import io.github.reeltinee.app.ui.Format
+import io.github.reeltinee.app.ui.Play
 import io.github.reeltinee.app.ui.PosterCard
+import io.github.reeltinee.app.ui.tap
 import io.github.reeltinee.app.ui.Route
 import io.github.reeltinee.app.ui.load
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.delay
 
 /** Search films and shows; the TV's own keyboard (and its voice button) types. */
@@ -62,6 +75,26 @@ fun SearchScreen() {
     var results by remember { mutableStateOf<List<LibraryItem>>(emptyList()) }
     var note by remember { mutableStateOf<String?>("Find a film or show by its title.") }
     var focused by remember { mutableStateOf(false) }
+
+    // Spoken lines too, when the server has dialogue search on (its capability; 404 dialogue_search_off hides them).
+    var dialogueOn by remember(client) { mutableStateOf(false) }
+    var lines by remember { mutableStateOf<List<DialogueHit>>(emptyList()) }
+    LaunchedEffect(client) {
+        dialogueOn = try { client.serverInfo().hasDialogueSearch } catch (e: CancellationException) { throw e } catch (_: Exception) { false }
+    }
+    LaunchedEffect(text, dialogueOn) {
+        val q = text.trim()
+        if (!dialogueOn || !DialogueSearch.valid(q)) { lines = emptyList(); return@LaunchedEffect }
+        delay(DialogueSearch.DEBOUNCE_MS)
+        lines = try {
+            client.searchDialogue(q)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            if (DialogueSearch.off(e)) dialogueOn = false else nav.onError(e)
+            emptyList()
+        }
+    }
 
     LaunchedEffect(text) {
         if (text.isBlank()) { results = emptyList(); note = "Find a film or show by its title."; return@LaunchedEffect }
@@ -109,7 +142,70 @@ fun SearchScreen() {
             modifier = Modifier.fillMaxSize().focusRestorer(),
         ) {
             items(results.distinctBy { it.ref }, key = { it.ref }) { item -> PosterCard(item, onClick = { nav.open(Route.Detail(item.ref)) }, onFocus = {}) }
+            if (lines.isNotEmpty()) {
+                item(key = "lines-heading", span = { GridItemSpan(maxLineSpan) }) {
+                    Text("Lines", style = MaterialTheme.typography.titleMedium, color = brand.textMuted, modifier = Modifier.padding(top = 8.dp))
+                }
+                val keys = uniqueKeys(lines.map { "line-${it.item.ref}-${it.startMs}" })
+                itemsIndexed(lines, key = { i, _ -> keys[i] }, span = { _, _ -> GridItemSpan(maxLineSpan) }) { _, hit ->
+                    DialogueRow(hit) { nav.open(Route.Player(DialogueSearch.play(hit))) }
+                }
+            }
         }
+    }
+}
+
+/** One spoken line: where it's from, the line with the ones around it dimmer, when, and Play from here. */
+@Composable
+private fun DialogueRow(hit: DialogueHit, onPlay: () -> Unit) {
+    val brand = LocalBrand.current
+    val colors = ListItemDefaults.colors(
+        containerColor = brand.surface.copy(alpha = 0.5f), contentColor = brand.text,
+        focusedContainerColor = brand.focus, focusedContentColor = brand.background,
+    )
+    ListItem(
+        selected = false, onClick = onPlay, colors = colors,
+        modifier = Modifier.fillMaxWidth().tap(onPlay).testTag("search.line"),
+        overlineContent = { Text(DialogueSearch.heading(hit.item), maxLines = 1, overflow = TextOverflow.Ellipsis) },
+        headlineContent = {
+            Column {
+                hit.before?.let { Text(it, style = MaterialTheme.typography.bodySmall, modifier = Modifier.alpha(0.6f), maxLines = 1, overflow = TextOverflow.Ellipsis) }
+                Text(hit.line, style = MaterialTheme.typography.bodyLarge, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                hit.after?.let { Text(it, style = MaterialTheme.typography.bodySmall, modifier = Modifier.alpha(0.6f), maxLines = 1, overflow = TextOverflow.Ellipsis) }
+            }
+        },
+        trailingContent = {
+            Column(horizontalAlignment = Alignment.End) {
+                Text(Format.clock(hit.startMs), style = MaterialTheme.typography.labelLarge)
+                Text("Play from here", style = MaterialTheme.typography.labelMedium)
+            }
+        },
+    )
+}
+
+/** Search's Lines (GET /api/v1/search/dialogue): which queries go, and what a line plays. */
+internal object DialogueSearch {
+    /** How long typing must pause before the lines are asked for. */
+    const val DEBOUNCE_MS = 500L
+
+    /** The server takes 3 to 200 characters with at least 2 letters. */
+    fun valid(q: String): Boolean = q.length in 3..200 && q.count { it.isLetter() } >= 2
+
+    /** The server has dialogue search off (or is too old to have it): the section goes. */
+    fun off(e: Throwable): Boolean = e is ClientError.Server && e.status == 404
+
+    /** "Show · S1 · E3 · Episode" for an episode, "Film (1999)" for a film. */
+    fun heading(item: LibraryItem): String {
+        if (item.kind != "episode") return item.year?.let { "${item.title} ($it)" } ?: item.title
+        val code = TitlePage.code(item.season?.toInt(), item.number?.toInt())
+        return listOf(item.seriesTitle.orEmpty(), code, item.title).filter { it.isNotBlank() }.joinToString(" · ")
+    }
+
+    /** The play Play from here starts: the title, a little before the line ([DialogueHit.playFromMs]). */
+    fun play(hit: DialogueHit): Play.Title {
+        val i = hit.item
+        val episode = i.kind == "episode"
+        return Play.Title(i.ref, i.title, if (episode) i.seriesTitle else null, hit.playFromMs, i.image, episode)
     }
 }
 

@@ -549,17 +549,22 @@ class ReeltineeClient(
 
     /** A film or an episode from [startMs] in. */
     suspend fun playItem(ref: String, profile: DeviceProfile, startMs: Long, startDurationMs: Long? = null, subtitleLanguage: String? = null): Ticket =
-        send(
-            "POST", "/api/v1/playback",
-            enc(
-                PlayRequest(
-                    item = ref, profile = profile, startMs = startMs.coerceAtLeast(0),
-                    startDurationMs = if (startMs > 0 && (startDurationMs ?: 0) > 0) startDurationMs else null,
-                    subtitleLanguage = subtitleLanguage,
-                ),
-            ),
-            slow = true,
-        )
+        send("POST", "/api/v1/playback", enc(titleRequest(ref, profile, startMs, startDurationMs, subtitleLanguage)), slow = true)
+
+    /**
+     * Warms a play up (a newer server): the server looks the item up and probes the version it would
+     * play, so the real play starts sooner; no ticket is made. [request] is the body the play would
+     * send ([titleRequest]). A server without it answers 404 or 405 (PlayWarmup stops asking).
+     */
+    suspend fun preparePlay(request: PlayRequest): PrepareResult =
+        send("POST", "/api/v1/playback/prepare", enc(request))
+
+    /**
+     * Spoken lines holding every word of [text] (server capability `dialogue_search`): phrase
+     * matches first. 404 `dialogue_search_off` while the server has it off.
+     */
+    suspend fun searchDialogue(text: String, limit: Int = DIALOGUE_LIMIT): List<DialogueHit> =
+        send<DialogueHits>("GET", "/api/v1/search/dialogue?q=${qv(text)}&limit=$limit").hits
 
     suspend fun progress(ticket: String, positionMs: Long, paused: Boolean) =
         sendUnit("POST", "/api/v1/playback/${q(ticket)}/progress", enc(PositionRequest(positionMs, paused)))
@@ -702,6 +707,20 @@ class ReeltineeClient(
 
     companion object {
         private const val NO_AUTH = "X-Reeltinee-No-Auth"
+        /** The most lines a dialogue search asks for (the server's own most). */
+        const val DIALOGUE_LIMIT = 20
+
+        /**
+         * The body of a film's or episode's play from [startMs] in: what [playItem] sends, and what
+         * a warm-up ([preparePlay]) for that play sends, so the server's probe matches the play.
+         */
+        fun titleRequest(ref: String, profile: DeviceProfile, startMs: Long, startDurationMs: Long? = null, subtitleLanguage: String? = null): PlayRequest =
+            PlayRequest(
+                item = ref, profile = profile, startMs = startMs.coerceAtLeast(0),
+                startDurationMs = if (startMs > 0 && (startDurationMs ?: 0) > 0) startDurationMs else null,
+                subtitleLanguage = subtitleLanguage,
+            )
+
         /** Favorites asked for a page at a time (the server allows up to 500), and the most a list holds. */
         const val FAVORITES_PAGE = 200
         const val FAVORITES_MAX = 500

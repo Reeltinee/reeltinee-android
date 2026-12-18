@@ -285,6 +285,13 @@ fun SettingsScreen(session: Session) {
                     supportingContent = { Text("Needs a Reeltinee server ${ServerCompat.MINIMUM_VERSION} or newer. Apache License 2.0.") },
                 )
             }
+            // The community skip-time databases a server may take intro and credits times from (ODbL).
+            item { Header("Data sources") }
+            DATA_SOURCES.forEachIndexed { i, line ->
+                item(key = "data-source-$i") {
+                    ListItem(selected = false, onClick = {}, colors = colors, headlineContent = { Text(line, style = MaterialTheme.typography.bodyMedium) })
+                }
+            }
             if (phone) item { Notes(session) }
         }
         if (!phone) {
@@ -293,6 +300,12 @@ fun SettingsScreen(session: Session) {
         }
     }
 }
+
+/** The attribution lines the skip-time databases' license (ODbL) asks for. */
+internal val DATA_SOURCES = listOf(
+    "Contains data from IntroDB (introdb.app), available under the ODbL.",
+    "Contains data from SkipDB (skipdb.tv), available under the ODbL.",
+)
 
 @Composable
 private fun Notes(session: Session) {

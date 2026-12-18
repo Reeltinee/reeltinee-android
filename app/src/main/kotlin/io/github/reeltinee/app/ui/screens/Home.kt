@@ -449,7 +449,11 @@ fun HomeScreen() {
                             )
                         }
                         HomeRowOrder.CONTINUE_WATCHING -> row("cw", HomeRowOrder.label(id), cont, { it.key }, ::continueCaption, { continueArt(it, details) }, ArtSize.Wide) { i, c ->
-                            ContinueCard(c, details, now, entry("cw", i), onFocus = { focus.value = c }) { open(nav, c, lineup) }
+                            // Pointed at (a TV) or in sight (a phone): its play warms up.
+                            val warm = HomeModel.warmTarget(c)
+                            io.github.reeltinee.app.ui.WarmingCard(warm?.first, warm?.second ?: 0, i) {
+                                ContinueCard(c, details, now, entry("cw", i), onFocus = { focus.value = c }) { open(nav, c, lineup) }
+                            }
                         }
                         HomeRowOrder.UNFINISHED_SERIES -> row(
                             "unfinished", HomeRowOrder.label(id), seriesRow, { it.key },

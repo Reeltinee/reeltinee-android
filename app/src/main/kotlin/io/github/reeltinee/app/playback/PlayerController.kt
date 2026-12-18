@@ -225,7 +225,11 @@ class PlayerController(
     init {
         SubtitleTiming.attach(context)
         player.addListener(object : Player.Listener {
-            override fun onIsPlayingChanged(isPlaying: Boolean) { playing = hold.shownPlaying(isPlaying) }
+            override fun onIsPlayingChanged(isPlaying: Boolean) {
+                playing = hold.shownPlaying(isPlaying)
+                // Warm-ups wait while anything plays (PlayWarmup).
+                NowPlaying.set(this@PlayerController, isPlaying)
+            }
             override fun onPlaybackStateChanged(state: Int) {
                 loading = state == Player.STATE_BUFFERING
                 ended = state == Player.STATE_ENDED
@@ -1011,6 +1015,7 @@ class PlayerController(
 
     fun release() {
         released = true
+        NowPlaying.set(this, false)
         startJob?.cancel()
         progressJob?.cancel()
         seekJob?.cancel()

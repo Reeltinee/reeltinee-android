@@ -97,6 +97,7 @@ import io.github.reeltinee.app.ui.sideRoom
 import io.github.reeltinee.app.ui.tap
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.launch
+import androidx.lifecycle.lifecycleScope
 import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withPermit
 import java.time.LocalDate
@@ -162,6 +163,15 @@ fun DetailScreen(ref: String) {
             Centered(error ?: "Loading…")
             return@Box
         }
+        // Favorite and Mark watched flip at once and save in turn; the saves outlive the page.
+        val saveScope = androidx.lifecycle.compose.LocalLifecycleOwner.current.lifecycleScope
+        val favorite = remember(d.ref) { InstantToggle(d.favorite == true, TitlePage.FAVORITE_FAILED) { client.setFavorite(d.ref, it) } }
+        val watched = remember(d.ref) { InstantToggle(d.played == true, TitlePage.WATCHED_FAILED) { client.setPlayed(d.ref, it) } }
+        val playedNow = if (d.kind == "movie") watched.shown else d.played == true
+        // A moment on the page warms up what its Play would start.
+        TitlePage.warmTarget(d.kind, d.ref, if (playedNow) 0L else (d.resumeSeconds ?: 0) * 1000, up)?.let { (r, at) ->
+            io.github.reeltinee.app.ui.WarmPlay(r, at, io.github.reeltinee.app.playback.PlayWarmup.DETAIL_DWELL_MS)
+        }
         val seasonNumber = season?.number?.toInt()
         val playEpisode = { e: LibraryItem, at: Long -> nav.open(Route.Player(Play.Title(e.ref, e.title, d.title, at, e.image, episode = true))) }
         Backdrop(d.backdrop ?: d.image, heightFraction = 1f)
@@ -188,7 +198,7 @@ fun DetailScreen(ref: String) {
                     d.overview?.let { Text(it, style = MaterialTheme.typography.bodyLarge, color = brand.text, maxLines = 4, overflow = TextOverflow.Ellipsis) }
                     Spacer(Modifier.height(24.dp))
                     // The one primary button, then the quieter ones: From the start, Favorite, Mark watched.
-                    val resume = if (d.played == true) 0L else (d.resumeSeconds ?: 0) * 1000
+                    val resume = if (playedNow) 0L else (d.resumeSeconds ?: 0) * 1000
                     TitleActions(Modifier.focusRestorer()) {
                         when {
                             d.kind == "series" -> {
@@ -212,19 +222,21 @@ fun DetailScreen(ref: String) {
                             }
                         }
                         // "Favorite", whether on or not (the app's name for My List); the heart says which.
-                        val fav = d.favorite == true
+                        val fav = favorite.shown
                         ActionButton(
                             "Favorite", if (fav) Icons.Filled.Favorite else Icons.Outlined.FavoriteBorder,
                             modifier = Modifier.semantics { stateDescription = if (fav) "In your favorites" else "Not in your favorites" },
-                        ) {
-                            scope.launch { nav.load { client.setFavorite(d.ref, !fav) }.onSuccess { detail = detail?.copy(favorite = !fav) } }
-                        }
+                        ) { favorite.toggle(saveScope) { nav.onError(it) } }
                         if (d.kind == "movie") {
-                            val played = d.played == true
+                            val played = watched.shown
                             ActionButton(if (played) "Watched" else "Mark watched", if (played) Icons.Filled.CheckCircle else Icons.Outlined.CheckCircle) {
-                                scope.launch { nav.load { client.setPlayed(d.ref, !played) }.onSuccess { detail = detail?.copy(played = !played) } }
+                                watched.toggle(saveScope) { nav.onError(it) }
                             }
                         }
+                    }
+                    (favorite.error ?: watched.error)?.let {
+                        Spacer(Modifier.height(8.dp))
+                        Text(it, style = MaterialTheme.typography.bodyMedium, color = brand.accentText)
                     }
                     // How far through and how long is left, under the button that resumes it.
                     val at = if (d.kind == "series") up?.resumeMs ?: 0 else resume
@@ -555,6 +567,19 @@ internal object TitlePage {
         listOfNotNull(airDate(state?.released ?: e.released), totalMs(e, state)?.let { Format.minutes(it) }).joinToString(" · ").ifEmpty { null }
 
     /** A season's name: the server's, else "Season 2". */
+    const val FAVORITE_FAILED = "Couldn't change Favorite. Try again."
+    const val WATCHED_FAILED = "Couldn't change Watched. Try again."
+
+    /**
+     * What a title page's Play would start, for its warm-up: a film or an episode from [resumeMs]
+     * (0 once watched); a show's up-next episode where it resumes. Null while a show has none yet.
+     */
+    fun warmTarget(kind: String, ref: String, resumeMs: Long, up: UpNext?): Pair<String, Long>? = when (kind) {
+        "series" -> up?.let { it.episode.ref to it.resumeMs }
+        "movie", "episode" -> ref to resumeMs
+        else -> null
+    }
+
     fun seasonName(s: LibraryItem): String = s.title.ifBlank { s.number?.toInt()?.let { "Season $it" } ?: "Season" }
 
     private val grounds = listOf(0xFF2E6F8E, 0xFFC0573E, 0xFF6A4C93, 0xFF5B6770, 0xFF35508F, 0xFF8E3B4F, 0xFF3F7D4E, 0xFFB8862B)
