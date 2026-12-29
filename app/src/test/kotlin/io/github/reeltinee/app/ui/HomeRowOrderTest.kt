@@ -142,7 +142,7 @@ class HomeRowOrderTest {
      */
     @Test fun channelAndTrendingRowsNeedAServerThatKnowsThem() {
         val four = listOf("recent_channels", "favorite_channels", "trending_movies", "trending_shows")
-        assertEquals(listOf("Recent channels", "Favorite channels", "Trending movies", "Trending shows"), four.map(HomeRowOrder::label))
+        assertEquals(listOf("Recent channels", "Saved channels", "Trending movies", "Trending shows"), four.map(HomeRowOrder::label))
         assertEquals(four.take(2), HomeRowOrder.DEFAULT.subList(4, 6))
         assertEquals(four.drop(2), HomeRowOrder.DEFAULT.subList(10, 12))
         assertEquals(emptyList<String>(), ids(HomeRowOrder.resolve(null)).filter { it in four })

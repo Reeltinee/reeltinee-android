@@ -221,6 +221,12 @@ data class NowNext(
 )
 
 @Serializable
+data class LocalTrailer(val ref: String, val title: String? = null)
+
+@Serializable
+data class KeepState(val state: String, val release: String? = null)
+
+@Serializable
 data class Ratings(val imdb: Double? = null, val tmdb: Double? = null, val rtCritic: Int? = null, val rtAudience: Int? = null)
 
 /**
@@ -303,6 +309,9 @@ data class ItemDetail(
     val favorite: Boolean? = null,
     val released: String? = null,
     val reportIssue: Boolean = false,
+    val keep: Boolean = false,
+    val trailer: String? = null,
+    val localTrailers: List<LocalTrailer>? = null,
     val owner: DvrOwner? = null,
     val mine: Boolean? = null,
     /** Server 1.11.0: the title's source can search subtitle providers. */
@@ -439,10 +448,16 @@ data class Preferences(
     val guideCategories: List<GuideCategoryPref>? = null,
     val sportsTeams: List<FollowedTeam>? = null,
     val sportsHideScores: Boolean = false,
+    /** "12", "24", or "" for the device setting. Absent on older servers. */
+    val clock: String? = null,
+    val hiddenChannels: List<String> = emptyList(),
 )
 
 @Serializable
 data class LandingGenre(val name: String, val count: Int? = null, val image: String? = null)
+
+@Serializable
+data class LandingDecade(val decade: Int)
 
 @Serializable
 data class LibraryLanding(
@@ -453,8 +468,11 @@ data class LibraryLanding(
      * Discover source, then by genre; absent when the viewer sees nothing streamed.
      */
     val streamNow: List<HomeRow>? = null,
+    /** Upcoming titles yet to be released (coming_soon), absent when none. */
+    val comingSoon: HomeRow? = null,
     /** The library's collections (box sets, franchises; Jellyfin and Emby), absent from a server without them. */
     val collections: List<LibraryCollection>? = null,
+    val decades: List<LandingDecade>? = null,
 )
 
 /** A collection as the landing lists it: its own poster, else its first titles' posters. */
@@ -531,6 +549,7 @@ data class PlayRequest(
     val startMs: Long? = null,
     val startDurationMs: Long? = null,
     val catchup: CatchupRequest? = null,
+    val trailer: Boolean? = null,
     /** An ISO 639-2 code the server prefers a version and subtitle track in (server 1.1x). */
     val subtitleLanguage: String? = null,
 )

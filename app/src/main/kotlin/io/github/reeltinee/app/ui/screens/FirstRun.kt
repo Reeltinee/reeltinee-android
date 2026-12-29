@@ -18,9 +18,9 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
-import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.semantics.heading
@@ -31,15 +31,18 @@ import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import androidx.tv.material3.Button
 import androidx.tv.material3.Checkbox
+import androidx.tv.material3.CheckboxDefaults
+import androidx.tv.material3.LocalContentColor
 import androidx.tv.material3.ListItem
 import androidx.tv.material3.ListItemDefaults
 import androidx.tv.material3.MaterialTheme
 import androidx.tv.material3.OutlinedButton
 import androidx.tv.material3.RadioButton
+import androidx.tv.material3.RadioButtonDefaults
 import androidx.tv.material3.Text
-import io.github.reeltinee.app.ui.Gutter
 import io.github.reeltinee.app.ui.LocalBrand
 import io.github.reeltinee.app.ui.LocalPhone
+import io.github.reeltinee.app.ui.requestWhenReady
 import io.github.reeltinee.app.ui.tap
 import io.github.reeltinee.app.ui.screens.FirstRunState.Step
 import kotlinx.coroutines.launch
@@ -49,7 +52,7 @@ import kotlinx.coroutines.launch
 internal fun LibraryNotice(notice: FirstRunModel.Notice, modifier: Modifier = Modifier) {
     val brand = LocalBrand.current
     Column(
-        modifier.padding(horizontal = Gutter).fillMaxWidth()
+        modifier.fillMaxWidth().testTag("home.notice")
             .background(brand.surface.copy(alpha = 0.7f), RoundedCornerShape(12.dp)).padding(horizontal = 16.dp, vertical = 12.dp),
     ) {
         Text(notice.title, style = MaterialTheme.typography.titleSmall, color = brand.text)
@@ -77,21 +80,21 @@ internal fun FirstRunDialog(state: FirstRunState, onClosed: () -> Unit) {
         focusedContainerColor = brand.focus, focusedContentColor = brand.background,
         selectedContainerColor = brand.surfaceRaised, selectedContentColor = brand.text,
     )
-    // Each step starts the remote somewhere useful: the first channel (Next while they load), the
-    // chosen language, Start watching.
-    val start = remember(state.step) { FocusRequester() }
-    val ready = state.step != Step.Channels || state.channels != null || state.loadFailed
-    if (!phone && ready) {
-        LaunchedEffect(state.step, state.channels) { withFrameNanos { }; runCatching { start.requestFocus() } }
-    }
     fun launch(work: suspend () -> Unit) { scope.launch { work() } }
 
     Dialog(
         onDismissRequest = { launch { state.back() } },
         properties = DialogProperties(usePlatformDefaultWidth = false, dismissOnClickOutside = false),
     ) {
+        // Request focus in the dialog's own composition. A request from Home can succeed
+        // on Next while the dialog still has its loading layout, before the first row exists.
+        val ready = state.step != Step.Channels || state.channels != null || state.loadFailed
+        val start = remember(state.step, ready) { FocusRequester() }
+        if (!phone && ready) {
+            LaunchedEffect(start) { start.requestWhenReady() }
+        }
         val shell = Modifier.fillMaxWidth(if (phone) 0.92f else 0.72f).heightIn(max = if (phone) 640.dp else 480.dp)
-            .background(brand.surface, RoundedCornerShape(24.dp)).padding(24.dp)
+            .background(brand.background, RoundedCornerShape(20.dp)).padding(24.dp)
         val status: @Composable ColumnScope.() -> Unit = {
             state.error?.let { Text(it, style = MaterialTheme.typography.bodyMedium, color = brand.accentText) }
         }
@@ -100,7 +103,7 @@ internal fun FirstRunDialog(state: FirstRunState, onClosed: () -> Unit) {
                 val list = state.channels
                 Steps(
                     shell, phone, "Welcome to Reeltinee",
-                    "Pick the channels you watch most. They go first in the guide and on Home under Your channels.",
+                    "Pick the channels you watch most. Find them in Saved and at the top of Channels in Live TV.",
                     status = {
                         Text(FirstRunModel.pickedText(state.picked.size), style = MaterialTheme.typography.bodySmall, color = brand.textMuted)
                         status()
@@ -125,7 +128,16 @@ internal fun FirstRunDialog(state: FirstRunState, onClosed: () -> Unit) {
                                     modifier = Modifier.tap(toggle).then(if (i == 0) Modifier.focusRequester(start) else Modifier),
                                     leadingContent = c.numberText?.let { n -> { Text(n, modifier = Modifier.width(44.dp), maxLines = 1) } },
                                     headlineContent = { Text(c.title, maxLines = 1, overflow = TextOverflow.Ellipsis) },
-                                    trailingContent = { Checkbox(checked = on, onCheckedChange = null) },
+                                    trailingContent = {
+                                        val ink = LocalContentColor.current
+                                        Checkbox(
+                                            checked = on, onCheckedChange = null,
+                                            colors = CheckboxDefaults.colors(
+                                                checkedColor = ink, uncheckedColor = ink,
+                                                checkmarkColor = if (ink == brand.background) brand.focus else brand.background,
+                                            ),
+                                        )
+                                    },
                                 )
                             }
                         }
@@ -153,7 +165,7 @@ internal fun FirstRunDialog(state: FirstRunState, onClosed: () -> Unit) {
                                 selected = code == state.subtitleLanguage, onClick = pick, colors = colors,
                                 modifier = Modifier.tap(pick).then(if (i == chosen) Modifier.focusRequester(start) else Modifier),
                                 headlineContent = { Text(name) },
-                                trailingContent = { RadioButton(selected = code == state.subtitleLanguage, onClick = null) },
+                                trailingContent = { SelectionMark(code == state.subtitleLanguage) },
                             )
                         }
                     }
@@ -174,6 +186,16 @@ internal fun FirstRunDialog(state: FirstRunState, onClosed: () -> Unit) {
     }
 }
 
+/** Match the row's ink on both a dark background and the TV's cream focus fill. */
+@Composable
+internal fun SelectionMark(selected: Boolean) {
+    val ink = LocalContentColor.current
+    RadioButton(
+        selected = selected, onClick = null,
+        colors = RadioButtonDefaults.colors(selectedColor = ink, unselectedColor = ink),
+    )
+}
+
 /**
  * One step's layout. TV: the title, text, status and buttons in a column on the left, [list] on
  * the right. Phone: one column, the list between the text and the buttons.
@@ -190,7 +212,7 @@ private fun Steps(
 ) {
     val brand = LocalBrand.current
     val text: @Composable ColumnScope.() -> Unit = {
-        Text(title, color = brand.text, style = MaterialTheme.typography.titleLarge, modifier = Modifier.semantics { heading() })
+        Text(title, color = brand.text, style = MaterialTheme.typography.headlineSmall, modifier = Modifier.semantics { heading() })
         Text(body, color = brand.textMuted, style = MaterialTheme.typography.bodyMedium)
     }
     if (phone || list == null) {

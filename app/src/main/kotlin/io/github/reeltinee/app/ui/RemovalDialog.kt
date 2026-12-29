@@ -18,7 +18,7 @@ internal enum class Removal(val question: String, val keep: String, val action: 
     Stop("Stop this recording?", "Keep recording", "Stop recording"),
     StopDelete("Stop and delete this recording?", "Keep recording", "Stop and delete"),
     Delete("Delete this recording?", "Keep", "Delete recording"),
-    CancelSeries("Cancel this series?", "Keep series", "Cancel series");
+    CancelSeries("Cancel recording rule?", "Keep rule", "Cancel rule");
 
     private fun effect(title: String): String = when (this) {
         Cancel -> "$title won't be recorded."
@@ -62,10 +62,12 @@ internal fun RemovalDialog(request: RemovalRequest, dismiss: () -> Unit) {
     val safe = remember { FocusRequester() }
     ChoiceDialog(request.removal.question, dismiss) {
         Text(request.removal.detail(request.title, request.scheduler), style = MaterialTheme.typography.bodyMedium, color = LocalBrand.current.textMuted)
-        ChoiceButton(request.removal.keep, safe, dismiss)
-        ChoiceButton(request.removal.action) {
-            dismiss()
-            request.perform()
+        ChoiceButtonRow {
+            ChoiceButton(request.removal.keep, safe, dismiss)
+            ChoiceButton(request.removal.action) {
+                dismiss()
+                request.perform()
+            }
         }
     }
 }

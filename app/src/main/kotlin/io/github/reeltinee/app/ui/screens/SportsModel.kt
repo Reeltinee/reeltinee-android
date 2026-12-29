@@ -66,7 +66,7 @@ object SportsModel {
 
     /** A final's channel line: where it plays from the start, or that none of the person's channels kept it. */
     fun replayLine(g: SportsGame): String =
-        replayable(g).firstOrNull()?.let { "From the start on ${it.channel.title}" } ?: "No replay on your channels"
+        replayable(g).firstOrNull()?.let { "Start over on ${it.channel.title}" } ?: "No replay on your channels"
 
     /**
      * A final's status: the source's result ("Final/OT") when scores show, else when it started, so

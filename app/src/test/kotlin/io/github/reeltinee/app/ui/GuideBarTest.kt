@@ -55,9 +55,19 @@ class GuideBarTest {
         assertEquals("Sun, Nov 1", GuideWindow.dayName(Instant.parse("2026-11-02T04:30:00Z"), Instant.parse("2026-10-30T12:00:00Z"), chicago, us))
     }
 
+    @Test fun explicitClockWinsAndTheDeviceSuppliesTheDefault() {
+        for (device in listOf(true, false)) {
+            assertEquals(true, use24Hours("24", device))
+            assertEquals(false, use24Hours("12", device))
+            assertEquals(device, use24Hours("", device))
+            assertEquals(device, use24Hours(null, device))
+        }
+    }
+
     @Test fun theLabelNamesTheDayAndTheTwoHours() {
         val start = Instant.parse("2026-12-11T02:00:00Z")
         assertEquals("Today · 8:00 PM – 10:00 PM", plain(GuideWindow.label(start, start.plus(twoHours), now, chicago, us)))
+        assertEquals("Today · 20:00 – 22:00", GuideWindow.label(start, start.plus(twoHours), now, chicago, us, is24 = true))
         val late = Instant.parse("2026-12-11T05:00:00Z")
         // A window over midnight is named by its start.
         assertEquals("Today · 11:00 PM – 1:00 AM", plain(GuideWindow.label(late, late.plus(twoHours), now, chicago, us)))

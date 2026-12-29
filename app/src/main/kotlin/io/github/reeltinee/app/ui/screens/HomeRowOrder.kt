@@ -25,7 +25,7 @@ object HomeRowOrder {
     /**
      * The channel and trending rows (as on Apple TV): the channels watched last,
      * the favorite channels as logo tiles, and the sources' trending films and series. After
-     * Continue Watching by default.
+     * Continue watching by default.
      */
     const val RECENT_CHANNELS = "recent_channels"
     const val FAVORITE_CHANNELS = "favorite_channels"
@@ -86,17 +86,17 @@ object HomeRowOrder {
     /** A row's name, as Home's heading and Settings show it. */
     fun label(id: String): String = when (id) {
         READY_FOR_YOU -> "Ready for you"
-        CONTINUE_WATCHING -> "Continue Watching"
-        UNFINISHED_SERIES -> "Unfinished series"
+        CONTINUE_WATCHING -> "Continue watching"
+        UNFINISHED_SERIES -> "Unfinished shows"
         YOUR_CHANNELS -> "Your channels"
-        FAVORITES -> "Favorites"
+        FAVORITES -> "Saved"
         TOP_RATED -> "Top rated you haven't seen"
-        NEW_FILMS -> "New films"
+        NEW_FILMS -> "New movies"
         BECAUSE_YOU_WATCHED -> "Because you watched"
         SPORTS_NOW -> "Games on now"
         TODAYS_PICK -> "Today's pick"
         RECENT_CHANNELS -> "Recent channels"
-        FAVORITE_CHANNELS -> "Favorite channels"
+        FAVORITE_CHANNELS -> "Saved channels"
         TRENDING_MOVIES -> "Trending movies"
         TRENDING_SHOWS -> "Trending shows"
         FEATURED_LISTS -> "Featured lists"

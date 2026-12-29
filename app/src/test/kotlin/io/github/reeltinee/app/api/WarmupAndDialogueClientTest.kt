@@ -25,6 +25,7 @@ class WarmupAndDialogueClientTest {
         server.dispatcher = object : Dispatcher() {
             override fun dispatch(request: RecordedRequest): MockResponse {
                 val target = request.url.encodedPath + (request.url.encodedQuery?.let { "?$it" } ?: "")
+                if (target == "/api/v1/me/preferences") return json("{}")
                 if (target == "/api/v1/auth/refresh") return json("""{"access_token":"a","refresh_token":"r","expires_in":900}""")
                 synchronized(paths) { paths += target; bodies[request.url.encodedPath] = request.body?.utf8() ?: "" }
                 return when {

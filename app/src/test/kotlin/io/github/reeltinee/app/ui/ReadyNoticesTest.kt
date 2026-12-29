@@ -16,7 +16,7 @@ import org.junit.Before
 import org.junit.Test
 import java.util.concurrent.atomic.AtomicInteger
 
-/** The Home tab's badge: its text, and the count behind it. */
+/** The Suggestions tile's badge: its text, and the count behind it. */
 class ReadyNoticesTest {
     private val server = MockWebServer()
     private val asked = AtomicInteger()
@@ -47,21 +47,23 @@ class ReadyNoticesTest {
 
     private fun notices() = ReadyNotices(ReeltineeClient(server.url("/"), TokenStore.Memory("r0")))
 
-    @Test fun theBadgeIsHiddenAtZeroAndOnHomeAndSays9PlusAboveNine() {
-        assertNull(homeBadge(0, homeIsOpen = false))
-        assertNull(homeBadge(-1, homeIsOpen = false))
-        assertNull(homeBadge(4, homeIsOpen = true))
-        assertEquals("1", homeBadge(1, homeIsOpen = false))
-        assertEquals("9", homeBadge(9, homeIsOpen = false))
-        assertEquals("9+", homeBadge(10, homeIsOpen = false))
-        assertEquals("9+", homeBadge(250, homeIsOpen = false))
-        assertEquals("Home, 3 new for you", homeTabDescription(3))
+    @Test fun theBadgeIsHiddenAtZeroAndWhenSuggestionsOpensAndSays9PlusAboveNine() {
+        assertNull(suggestionsBadge(0, suggestionsOpen = false))
+        assertNull(suggestionsBadge(-1, suggestionsOpen = false))
+        assertNull(suggestionsBadge(4, suggestionsOpen = true))
+        assertEquals("1", suggestionsBadge(1, suggestionsOpen = false))
+        assertEquals("9", suggestionsBadge(9, suggestionsOpen = false))
+        assertEquals("9+", suggestionsBadge(10, suggestionsOpen = false))
+        assertEquals("9+", suggestionsBadge(250, suggestionsOpen = false))
+        assertEquals("Suggestions, 3 new for you", suggestionsTileDescription(3))
     }
 
-    @Test fun countsTheUnseenAndClearsWhenHomeMarksThemSeen() = runBlocking {
+    @Test fun countsTheUnseenAndClearsWhenSuggestionsMarksThemSeen() = runBlocking {
         val n = notices()
         n.refresh()
         assertEquals(3, n.unseen)
+        assertEquals(0, n.visibleCount(emptyList()))
+        assertEquals(1, n.visibleCount(listOf("n1", "n1")))
         n.markSeen()
         assertEquals(0, n.unseen)
         unseen = 12

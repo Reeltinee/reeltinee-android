@@ -34,7 +34,20 @@ enum class Phase { NoServer, SignedOut, SignedIn }
 internal fun keepsSignIn(current: String, chosen: String): Boolean =
     current.isNotEmpty() && ServerCompat.normalize(current) == chosen
 
-enum class ThemeChoice(val label: String) { MidCentury("Mid-Century Modern"), Sunset("Sunset Matinee") }
+enum class ThemeChoice(val label: String) {
+    ColorTiles("Color Tiles"),
+    MidCentury("Mid-Century Modern"),
+    Sunset("Sunset Matinee"),
+}
+
+/**
+ * Resolves the active theme from stored preferences: someone who explicitly chose a palette keeps
+ * it; anyone who never chose gets Color Tiles.
+ */
+internal fun resolveTheme(saved: String?, demoSunset: Boolean = false): ThemeChoice = when {
+    demoSunset -> ThemeChoice.Sunset
+    else -> ThemeChoice.entries.firstOrNull { it.name == saved } ?: ThemeChoice.ColorTiles
+}
 
 /** A screen of the people flow, over whatever is showing. */
 sealed interface PeopleStep {
@@ -202,10 +215,7 @@ class Session(private val context: Context, demo: Demo.Mode?) {
     var unsupported by mutableStateOf<String?>(null)
         private set
 
-    var theme by mutableStateOf(
-        if (demo?.sunset == true) ThemeChoice.Sunset
-        else ThemeChoice.entries.firstOrNull { it.name == prefs.getString("theme", null) } ?: ThemeChoice.MidCentury,
-    )
+    var theme by mutableStateOf(resolveTheme(prefs.getString("theme", null), demo?.sunset == true))
         private set
 
     /** Subtitle brightness over HDR video on this device, in percent (HdrSubtitles). */
@@ -214,7 +224,8 @@ class Session(private val context: Context, demo: Demo.Mode?) {
     )
         private set
 
-    /** For work that outlives a screen: the last stop of a playback. */
+    val playback = io.github.reeltinee.app.playback.PlaybackOwner()
+    /** For work that outlives a screen, including the last stop of a playback. */
     val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main)
 
     val profile: DeviceProfile by lazy { Profiles.from(Profiles.readOrBasic { Profiles.read(context) }) }
@@ -295,6 +306,7 @@ class Session(private val context: Context, demo: Demo.Mode?) {
         val me = (try { asking.me() } catch (e: CancellationException) { throw e } catch (_: Exception) { null }) ?: return
         if (asking !== client || switching || !store.isHousehold) return
         permissions = null
+        playback.finish()
         store.endHousehold(me)
         val previous = client
         clientKey = store.currentKey
@@ -476,6 +488,7 @@ class Session(private val context: Context, demo: Demo.Mode?) {
         }
         val me = try { pairing.client.me() } catch (e: CancellationException) { throw e } catch (_: Exception) { user }
         if (!pairing.belongsTo(server)) { drop(pairing); return }
+        playback.finish()
         val existing = store.byId(me.id)
         val token = pairing.tokens.read()
         if (existing != null) {
@@ -644,7 +657,12 @@ class Session(private val context: Context, demo: Demo.Mode?) {
         return outcome
     }
 
-    private fun grant(why: Unlock) {
+    private suspend fun switchPerson(key: String, via: ReeltineeClient) {
+        if (via !== client) playback.finish()
+        become(key, via = via)
+    }
+
+    private suspend fun grant(why: Unlock) {
         when (why) {
             Unlock.Settings -> {
                 step = null
@@ -652,7 +670,7 @@ class Session(private val context: Context, demo: Demo.Mode?) {
                 pendingSettings = true
             }
             Unlock.Add -> step = PeopleStep.Add
-            is Unlock.Switch -> become(why.person.key, via = why.client)
+            is Unlock.Switch -> switchPerson(why.person.key, via = why.client)
             // Old model: no gate asks for this (signing out needs no PIN there).
             Unlock.SignOut, is Unlock.ChangeServer -> step = null
         }
@@ -699,6 +717,7 @@ class Session(private val context: Context, demo: Demo.Mode?) {
     private suspend fun performSwitch(target: Person, pin: String?, keypad: Boolean): PinOutcome {
         val asking = client
         val fresh = try {
+            playback.parkForSwitch()
             asking.switchProfile(target.key, pin)
         } catch (e: CancellationException) {
             throw e
@@ -713,7 +732,7 @@ class Session(private val context: Context, demo: Demo.Mode?) {
                 !keypad && code == "grown_up_pin_required" -> step = PeopleStep.GrownUpPin(Unlock.Switch(target, client))
                 code == "profile_not_found" || code == "profile_not_allowed" -> {
                     step = null
-                    notice = "${target.shownName} isn't on this TV anymore."
+                    notice = "${target.shownName} isn't on this device anymore."
                     scope.launch { refreshProfiles() }
                 }
                 !keypad -> notice = switchFailed(outcome)
@@ -722,6 +741,7 @@ class Session(private val context: Context, demo: Demo.Mode?) {
         }
         // The old client is retired by the switch; the new session's client starts with its access token.
         if (asking !== client) return PinOutcome.SignedOut
+        playback.completeSwitch()
         store.setActive(target.key, fresh.user?.profile, fresh.user?.kidsPinExempt)
         permissions = fresh.user?.permissions
         val next = newClient(target.key).also { it.prime(fresh.accessToken, fresh.expiresIn) }
@@ -791,7 +811,7 @@ class Session(private val context: Context, demo: Demo.Mode?) {
         sync()
         val now = store.find(key) ?: person
         when (KidsLock.switching(store.people, store.current, now)) {
-            KidsLock.Switch.Straight -> become(key, via = theirs)
+            KidsLock.Switch.Straight -> switchPerson(key, via = theirs)
             KidsLock.Switch.TheirPin -> step = PeopleStep.Pin(now, theirs)
             KidsLock.Switch.GrownUp -> step = PeopleStep.Gate(Unlock.Switch(now, theirs))
         }
@@ -819,7 +839,7 @@ class Session(private val context: Context, demo: Demo.Mode?) {
             try { target.client.verifyPin(pin); null } catch (e: CancellationException) { throw e } catch (e: Exception) { e },
         )
         when (outcome) {
-            PinOutcome.Ok -> become(target.person.key, via = target.client)
+            PinOutcome.Ok -> switchPerson(target.person.key, via = target.client)
             PinOutcome.SignedOut -> forget(target.person.key, keepStep = true)
             else -> {}
         }
@@ -840,7 +860,7 @@ class Session(private val context: Context, demo: Demo.Mode?) {
     private var lastActive = prefs.getLong("last_active", 0L)
     private var lastSaved = lastActive
 
-    /** A player is open: watching counts as being here. */
+    /** Foreground playback and system PiP count as watching. A parked player does not. */
     private var playing = false
 
     fun setPlaying(on: Boolean, nowMs: Long = System.currentTimeMillis()) {
@@ -903,6 +923,7 @@ class Session(private val context: Context, demo: Demo.Mode?) {
     /** Removes [key] from this TV: their sign-in here ends. The person watching: on to another, or sign-in. */
     suspend fun remove(key: String) {
         val theirs = clientFor(key)
+        if (theirs === client) playback.finish()
         theirs.signOut()
         if (theirs !== client) theirs.retire()
         forget(key)
@@ -980,6 +1001,7 @@ class Session(private val context: Context, demo: Demo.Mode?) {
     suspend fun pairForHousehold() = signOut()
 
     private suspend fun signOutEveryone(grownUpPin: String? = null) {
+        playback.finish()
         if (store.isHousehold) {
             val theirs = clientFor(store.currentKey)
             theirs.signOut(grownUpPin)

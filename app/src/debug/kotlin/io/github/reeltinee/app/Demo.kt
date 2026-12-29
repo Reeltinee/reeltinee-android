@@ -48,7 +48,7 @@ object Demo {
      * profile) watching, for the kids lock (`--es kids pin`); "grownup": Morgan, PIN 1234, watching.
      * [guidePage]: the guide answers in pages of this many channels (`--ei guidePage 12`), as a big lineup pages.
      */
-    data class Mode(val signedIn: Boolean, val noServer: Boolean, val sunset: Boolean, val pairPolls: Int = 20, val longRows: Boolean = false, val kids: String? = null, val profiles: String? = null, val longCategories: Boolean = false, val guidePage: Int = 0)
+    data class Mode(val signedIn: Boolean, val noServer: Boolean, val sunset: Boolean, val pairPolls: Int = 20, val longRows: Boolean = false, val kids: String? = null, val profiles: String? = null, val longCategories: Boolean = false, val guidePage: Int = 0, val catalog: String? = null)
 
     /**
      * Household profiles (server/docs/profiles.md, `--es profiles <mode>`): the contract's
@@ -61,6 +61,25 @@ object Demo {
 
     /** Times the series rules were asked for: a test's sign that a dialog looked one up. */
     val ruleLookups = java.util.concurrent.atomic.AtomicInteger()
+
+    /** Live playback requests, including any unintended retune after Leave. */
+    class PlaybackLog {
+        val starts = java.util.concurrent.CopyOnWriteArrayList<Pair<String, String>>()
+        val stops = java.util.concurrent.CopyOnWriteArrayList<String>()
+        @Volatile var preferencesOffline = false
+        @Volatile var hidden = emptyList<String>()
+        @Volatile var finalGuidePage = false
+        @Volatile var guideGate: java.util.concurrent.CountDownLatch? = null
+        @Volatile var lookupGate: java.util.concurrent.CountDownLatch? = null
+    }
+    @Volatile var playback = PlaybackLog()
+        private set
+    val liveStarts = java.util.concurrent.atomic.AtomicInteger()
+    @Volatile var lastTitleStart: Pair<String, Long>? = null
+    @Volatile var homeGate: java.util.concurrent.CountDownLatch? = null
+
+    /** Generated demo PNGs by path, shared across launches so screenshot runs never re-encode the same art. */
+    private val artCache = java.util.concurrent.ConcurrentHashMap<String, ByteArray>()
 
     private val demoProfiles = listOf(
         io.github.reeltinee.app.api.HouseholdProfile("pr_sam", "Sam", "grown_up", "owl", "teal", pinSet = true),
@@ -91,12 +110,13 @@ object Demo {
             profiles = intent.getStringExtra("profiles"),
             longCategories = intent.getBooleanExtra("longCategories", false),
             guidePage = intent.getIntExtra("guidePage", 0),
+            catalog = intent.getStringExtra("catalog"),
         )
     }
 
     fun http(context: Context, mode: Mode?): OkHttpClient {
         if (mode == null) return OkHttpClient()
-        return OkHttpClient.Builder().addInterceptor(Server(context.applicationContext, mode.pairPolls, mode.longRows, mode.kids, mode.profiles, mode.longCategories, mode.guidePage)).build()
+        return OkHttpClient.Builder().addInterceptor(Server(context.applicationContext, mode.pairPolls, mode.longRows, mode.kids, mode.profiles, mode.longCategories, mode.guidePage, mode.catalog)).build()
     }
 
     private class Title(
@@ -182,18 +202,22 @@ object Demo {
         Team("Mesa Rattlers", "Rattlers", "MSR", "#b8862b", "soccer"),
     )
 
-    private class Server(private val context: Context, private val approveAfter: Int, private val longRows: Boolean = false, private val kids: String? = null, private val profiles: String? = null, longCategories: Boolean = false, private val guidePage: Int = 0) : Interceptor {
+    private class Server(private val context: Context, private val approveAfter: Int, private val longRows: Boolean = false, private val kids: String? = null, private val profiles: String? = null, longCategories: Boolean = false, private val guidePage: Int = 0, private val catalog: String? = null) : Interceptor {
+        private val requests = PlaybackLog().also { it.preferencesOffline = catalog == "offlinePreferences"; playback = it }
+        private val noChannels = catalog in listOf("noLive", "empty", "onlyDvr")
         /** The guide's categories: the demo's, and with longCategories a dozen more. */
         private val categories = if (longCategories) Demo.categories + moreCategories else Demo.categories
         /** With [profiles]: the profile the request's session is on, from its token ("~pr_sam"). */
         private val asProfile = ThreadLocal<String?>()
         private var pairPolls = 0
+        private var episodeAttempts = 0
         /** One name longer than its line, in the long lineup and with no logo: the guide's strip shortens it to fit the hint. */
         private val LONG_CHANNEL = "Cinema Classics and Community Access Television for Greater Harbor Valley and the Islands"
         /** Series rules made here: id to channel and title. The guide marks what they cover, as a server does. */
         /** Titles by channel and start, of every airing listed: the lineup moves on every ten minutes, under an open dialog too. */
         private val listed = java.util.concurrent.ConcurrentHashMap<Pair<String, String>, String>()
         private val seriesRules = java.util.concurrent.ConcurrentHashMap<String, Pair<String, String>>()
+            .apply { if (catalog == "rules") put("weekly", "ch-harbor" to "The Evening Report") }
         /** Morgan's PIN with [kids] (null: none yet); PUT /me/pin sets it. */
         private var morganPin: String? = if (kids == "pin" || kids == "grownup") DEMO_PIN else null
         /** Whose access token the request on this thread carries: Sam's (the Kids profile), else Morgan's. */
@@ -201,7 +225,7 @@ object Demo {
         private val sam: Boolean get() = asSam.get() == true
         /** The channels the guide lists: with longRows, five times the demo's (copies numbered a hundred on). */
         private val lineup: List<Station> by lazy {
-            if (!longRows) stations else (1..5).flatMap { n ->
+            if (!longRows) stations else (1..(if (catalog == "deepNews") 15 else 5)).flatMap { n ->
                 stations.map { s -> if (n == 1) s else Station("${s.ref}~$n", if (n == 3 && s.ref == "ch-cinema") LONG_CHANNEL else "${s.title} $n", s.mark, s.number + 100 * (n - 1), s.category, s.shows, s.art) }
             }
         }
@@ -209,6 +233,7 @@ object Demo {
         private var guideCategories: List<Pair<String, Boolean>> = emptyList()
         // The sports choices, kept while the app runs, as the server keeps them.
         private var hideScores = false
+        private var clockPreference = ""
         // The profile's languages (a newer server's ordered lists and the automatic subtitle choice).
         private var audioLanguages = listOf("eng")
         private var subtitleLanguages = listOf<String>()
@@ -320,6 +345,8 @@ object Demo {
                 if (team == null || team.abbr == "MSR") return Triple(404, "image/png", png(Bitmap.createBitmap(size, size, Bitmap.Config.ARGB_8888)))
                 return Triple(200, "image/png", png(teamLogo(team, size)))
             }
+            if (method == "DELETE" && path.startsWith("/api/v1/playback/")) requests.stops.add(path.substringAfterLast('/'))
+            if (method == "GET" && path == "/api/v1/dvr/recordings") requests.lookupGate?.await(10, java.util.concurrent.TimeUnit.SECONDS)
             val parts = path.split('/').filter { it.isNotEmpty() }
             if (method == "DELETE" && path.startsWith("/api/v1/recording-series/")) seriesRules.remove(parts[3])
             if (method == "DELETE" && (path.startsWith("/api/v1/recordings/") || path.startsWith("/api/v1/recording-series/"))) return Triple(204, "application/json", ByteArray(0))
@@ -351,8 +378,12 @@ object Demo {
                 }
                 "POST /api/v1/auth/logout" -> return ok(JSONObject())
                 "GET /api/v1/me" -> return ok(
-                    if (sam) JSONObject(mapOf("id" to "u2", "username" to "sam", "display_name" to "Sam", "kids" to true, "pin_set" to false))
-                    else JSONObject(mapOf("id" to "u1", "username" to "demo", "display_name" to "Morgan", "pin_set" to (morganPin != null))),
+                    if (sam) JSONObject(mapOf("id" to "u2", "username" to "sam", "display_name" to "Sam", "kids" to true, "pin_set" to false)).apply {
+                        if (catalog in listOf("onlyDvr", "recordingsOnly")) put("library", "not_connected")
+                    }
+                    else JSONObject(mapOf("id" to "u1", "username" to "demo", "display_name" to "Morgan", "new_member" to (catalog == "firstRun"), "library" to (if (catalog in listOf("noLibrary", "empty", "recordingsOnly", "onlyDvr")) "not_connected" else "connected"), "pin_set" to (morganPin != null))).apply {
+                        if (catalog == "viewer") put("permissions", JSONObject().put("record", false))
+                    },
                 )
                 "POST /api/v1/me/pin/verify" -> {
                     val pin = sent?.let { runCatching { JSONObject(it).optString("pin") }.getOrNull() }
@@ -363,7 +394,11 @@ object Demo {
                     if (kids != null && !sam) morganPin = sent?.let { runCatching { JSONObject(it).optString("pin").ifEmpty { null } }.getOrNull() }
                     return Triple(204, "application/json", ByteArray(0))
                 }
-                "GET /api/v1/home" -> return ok(home())
+                "GET /api/v1/home" -> {
+                    if (catalog == "loading") homeGate?.await(30, java.util.concurrent.TimeUnit.SECONDS)
+                    if (catalog == "failed") return Triple(503, "application/json", ByteArray(0))
+                    return ok(home())
+                }
                 "GET /api/v1/sports" -> return ok(sports(q("live") == "1", q("finals") == "1"))
                 "GET /api/v1/sports/teams" -> return ok(JSONObject(mapOf("teams" to JSONArray(teams.map { t ->
                     JSONObject(mapOf("name" to t.name, "abbr" to t.abbr, "color" to t.color, "sport" to t.sport, "league" to league(t.sport), "followed" to (t.name in followed), "logo" to logoPath(t)))
@@ -372,16 +407,18 @@ object Demo {
                     stat("Total yards", "312", "268", 0.54), stat("Possession", "58%", "42%", 0.58),
                     stat("Turnovers", "1", "2", 0.33), stat("3rd down", "6/10", "4/9", 0.55),
                 )))))
-                "GET /api/v1/recordings" -> return ok(JSONObject(mapOf("recordings" to JSONArray(listOf(
-                    JSONObject(mapOf("id" to "r1", "item" to films[4].ref, "title" to "Tidewater Live", "subtitle" to "Saturday night", "channel_name" to stations[0].title, "channel_image" to "/fixture-art/logo/${stations[0].ref}", "state" to "finished", "duration_ms" to 3_600_000, "position_ms" to 900_000)),
-                    JSONObject(mapOf("id" to "r2", "item" to films[6].ref, "title" to "The Coastline Hour", "channel_name" to stations[1].title, "channel_image" to "/fixture-art/logo/${stations[1].ref}", "state" to "finished", "duration_ms" to 3_600_000)),
+                "GET /api/v1/recordings" -> if (catalog == "empty") return ok(JSONObject().put("recordings", JSONArray()))
+                    else if (catalog == "failedRecordings") return Triple(503, "application/json", ByteArray(0)) else return ok(JSONObject(mapOf("recordings" to JSONArray(listOf(
+                    JSONObject(mapOf("id" to "r1", "can_delete" to true, "item" to films[4].ref, "title" to "Tidewater Live", "subtitle" to "Saturday night", "channel_name" to stations[0].title, "channel_image" to "/fixture-art/logo/${stations[0].ref}", "state" to "finished", "duration_ms" to 3_600_000, "position_ms" to 900_000)),
+                    JSONObject(mapOf("id" to "r2", "can_delete" to false, "item" to films[6].ref, "title" to "The Coastline Hour", "channel_name" to stations[1].title, "channel_image" to "/fixture-art/logo/${stations[1].ref}", "state" to "finished", "duration_ms" to 3_600_000)),
                 )))))
                 // The DVR: everyone records, series allowed, and Stop keeps what was recorded.
                 "GET /api/v1/recording-series" -> {
                     ruleLookups.incrementAndGet()
                     return ok(JSONObject(mapOf("series" to JSONArray(seriesRules.map { (id, rule) -> seriesRule(id, rule.second) }))))
                 }
-                "GET /api/v1/dvr" -> return ok(JSONObject(mapOf("enabled" to true, "can_record" to true, "series" to true, "visibility" to "shared", "stop" to true)))
+                "GET /api/v1/dvr" -> if (catalog == "noDvr") return ok(JSONObject().put("enabled", false))
+                else if (catalog == "failedDvr") return Triple(503, "application/json", ByteArray(0)) else return ok(JSONObject(mapOf("enabled" to true, "can_record" to true, "series" to true, "visibility" to "shared", "stop" to true)))
                 "POST /api/v1/recordings" -> {
                     val ask = JSONObject(sent ?: "{}")
                     val rec = JSONObject(mapOf("id" to "r${System.nanoTime()}", "title" to "Recording", "channel" to ask.optString("channel"), "state" to "scheduled"))
@@ -408,7 +445,10 @@ object Demo {
                         }
                     }))))
                 }
-                "GET /api/v1/me/preferences" -> return ok(preferences())
+                "GET /api/v1/me/preferences" -> {
+                    if (requests.preferencesOffline) return Triple(503, "application/json", ByteArray(0))
+                    return ok(preferences())
+                }
                 "PATCH /api/v1/me/preferences" -> {
                     val ask = JSONObject(sent ?: "{}")
                     if (ask.has("guide_categories")) {
@@ -427,6 +467,7 @@ object Demo {
                         // As the server does: a row the list leaves out comes back, shown.
                         homeRows = saved + DEFAULT_HOME_ROWS.filter { id -> saved.none { it.first == id } }.map { it to false }
                     }
+                    if (ask.has("clock")) clockPreference = ask.getString("clock")
                     if (ask.has("sports_hide_scores")) hideScores = ask.getBoolean("sports_hide_scores")
                     ask.optJSONArray("audio_languages")?.let { list -> audioLanguages = (0 until list.length()).map { list.getString(it) }.take(4) }
                     ask.optJSONArray("subtitle_languages")?.let { list -> subtitleLanguages = (0 until list.length()).map { list.getString(it) }.take(4) }
@@ -435,35 +476,57 @@ object Demo {
                     return ok(preferences())
                 }
                 "GET /api/v1/guide" -> {
-                    val all = q("category")?.let { c -> lineup.filter { it.category == c } } ?: lineup
+                    val all = if (noChannels) emptyList() else
+                        q("category")?.let { c -> lineup.filter { it.category == c } } ?: lineup
                     // With guidePage, pages of that many: the cursor is where the next one starts.
                     val at = q("cursor")?.toIntOrNull() ?: 0
-                    val rows = if (guidePage > 0) all.drop(at).take(guidePage) else all
+                    if (at > 0) requests.guideGate?.await(30, java.util.concurrent.TimeUnit.SECONDS)
+                    val ordered = if (catalog == "lateChannel") all.sortedBy { it.ref == "ch-harbor" } else all
+                    val rows = if (guidePage > 0) ordered.drop(at).take(guidePage) else ordered
                     val next = if (guidePage > 0 && at + guidePage < all.size) "${at + guidePage}" else null
+                    if (next == null && at > 0) requests.finalGuidePage = true
                     return ok(JSONObject(mapOf("from" to stamp(halfHour()), "to" to stamp(halfHour() + 8 * 3600), "next" to next, "channels" to JSONArray(rows.map { JSONObject(mapOf("channel" to channel(it), "programmes" to JSONArray(programmes(it)), "recordable" to true)) }))))
                 }
                 "GET /api/v1/library/landing" -> {
+                    if (catalog == "failedLanding") return Triple(503, "application/json", ByteArray(0))
                     val pool = when (q("kind")) { "series" -> shows; "movie" -> films; else -> all }
                     val genres = pool.groupBy { it.genre }.toSortedMap()
                     // Stream now: Top rated to stream (the library's) and one curated list (Home's Featured lists);
                     // two collections (Home's Collections row).
                     val streamNow = listOf(
                         JSONObject(mapOf("id" to "stream_top_rated", "title" to "Top rated to stream", "items" to JSONArray(pool.take(3).map(::item)))),
+                        JSONObject(mapOf("id" to "stream_drama", "title" to "Drama to stream", "items" to JSONArray(pool.filter { it.genre == "Drama" }.map(::item)))),
                         JSONObject(mapOf("id" to "stream_source_1", "title" to "Holiday Classics", "items" to JSONArray(listOf(films[2], films[0], films[5]).map(::item)))),
                     )
                     return ok(JSONObject(mapOf(
                         "genres" to JSONArray(genres.map { (g, list) -> JSONObject(mapOf("name" to g, "count" to list.size, "image" to poster(list[0]))) }),
                         "favorites_count" to myFavoriteFilms.size + myFavoriteShows.size,
                         "stream_now" to JSONArray(streamNow),
+                        "coming_soon" to JSONObject(mapOf("id" to "coming_soon", "title" to "Coming soon", "items" to JSONArray(pool.takeLast(2).map(::item)))),
                         "collections" to JSONArray(collections.map { (ref, c) -> JSONObject(mapOf("ref" to ref, "name" to c.first, "count" to c.second.size, "owned_count" to c.second.size, "images" to JSONArray(c.second.take(3).map(::poster)))) }),
                     )))
                 }
                 "GET /api/v1/favorites" -> {
-                    val list = when (q("kind")) { "movie" -> myFavoriteFilms; "series" -> myFavoriteShows; else -> myFavoriteFilms + myFavoriteShows }
+                    if (q("kind") == "channel") {
+                        val saved = if (noChannels || catalog == "firstRun") emptyList()
+                            else listOf(0, 3, 4).filterNot { it == 0 && catalog == "removedChannel" }.map { channelNow(stations[it]) }
+                        return ok(JSONObject(mapOf("items" to JSONArray(saved))))
+                    }
+                    val list = if (catalog == "emptySaved" || catalog == "onlyDvr") emptyList() else when (q("kind")) { "movie" -> myFavoriteFilms; "series" -> myFavoriteShows; else -> synchronized(favoriteRefs) {
+                        val titles = films + shows
+                        favoriteRefs.mapNotNull { ref -> titles.find { it.ref == ref } } +
+                            if (catalog == "manySaved") titles.filterNot { it.ref in favoriteRefs } else emptyList()
+                    } }
                     return ok(JSONObject(mapOf("items" to JSONArray(list.map(::item)))))
                 }
-                "GET /api/v1/movies" -> return ok(page(filtered(films, q("genre"))))
+                "GET /api/v1/movies" -> {
+                    if (catalog == "sparse" && q("limit") == "60" && q("cursor") == null) {
+                        return ok(page(listOf(films[3])).put("next", "next"))
+                    }
+                    return ok(page(filtered(films, q("genre"))))
+                }
                 "GET /api/v1/collections/col-lights", "GET /api/v1/collections/col-night" -> {
+                    if (catalog == "failedCollection") return Triple(503, "application/json", ByteArray(0))
                     val ref = path.substringAfterLast('/')
                     val (name, titles) = collections.getValue(ref)
                     return ok(JSONObject(mapOf(
@@ -483,8 +546,12 @@ object Demo {
                     val ref = ask.optString("item")
                     val t = all.firstOrNull { it.ref == ref }
                     val live = lineup.any { it.ref == ref } && !ask.has("catchup")
+                    val ticket = "t${System.nanoTime()}"
+                    requests.starts.add(ticket to ref)
+                    if (live) liveStarts.incrementAndGet()
                     val start = ask.optLong("start_ms", 0)
-                    return ok(JSONObject(mapOf("id" to "t${System.nanoTime()}", "method" to "direct", "url" to "asset:///demo/clip.mp4", "live" to live)).apply {
+                    if (!live) lastTitleStart = ref to start
+                    return ok(JSONObject(mapOf("id" to ticket, "method" to "direct", "url" to "asset:///demo/clip.mp4", "live" to live)).apply {
                         if (!live) {
                             // The clip runs 30 s: a title asked from part-way starts 10 s into it, so -10 s has room.
                             put("start_offset_ms", (start - 10_000).coerceAtLeast(0))
@@ -525,6 +592,7 @@ object Demo {
                     return ok(JSONObject(mapOf("items" to JSONArray((1..2).map { n -> JSONObject(mapOf("ref" to "${show.ref}-s$n", "kind" to "season", "title" to "Season $n", "number" to n, "parent" to show.ref, "image" to poster(show))) }))))
                 }
                 if (show != null && parts.size == 7) {
+                    if (catalog == "retryEpisodes" && episodeAttempts++ == 0) return Triple(503, "application/json", ByteArray(0))
                     val season = parts[5].substringAfterLast("-s").toIntOrNull() ?: 1
                     return ok(JSONObject(mapOf("items" to JSONArray(EPISODES.mapIndexed { i, name ->
                         JSONObject(mapOf("ref" to "${parts[5]}-e${i + 1}", "kind" to "episode", "title" to name, "number" to i + 1, "parent" to parts[5], "image" to wide(show.art + i), "duration_ms" to show.minutes * 60_000, "position_ms" to episodePosition(show, season, i + 1)))
@@ -549,11 +617,13 @@ object Demo {
         }
 
         private fun preferences() = JSONObject(mapOf(
+            "hidden_channels" to JSONArray(requests.hidden),
             "subtitle_language" to subtitleLanguages.firstOrNull().orEmpty(),
             "subtitle_languages" to JSONArray(subtitleLanguages),
             "audio_language" to audioLanguages.firstOrNull().orEmpty(),
             "audio_languages" to JSONArray(audioLanguages),
             "subtitles" to subtitlesMode,
+            "clock" to clockPreference,
             "home_rows" to JSONArray(homeRows.map { JSONObject(mapOf("id" to it.first, "hidden" to it.second)) }),
             "guide_categories" to JSONArray(guideCategories.map { JSONObject(mapOf("id" to it.first, "hidden" to it.second)) }),
             "sports_hide_scores" to hideScores,
@@ -596,7 +666,7 @@ object Demo {
                 }
             val tomorrow = java.time.LocalDate.now().plusDays(1).atTime(13, 0).atZone(java.time.ZoneId.systemDefault()).toEpochSecond()
             val live = listOf(
-                game("g1", 0, 1, now - 5400, "live", "24" to "17", "Q3 · 4:12", "4:12", 3, listOf(on(1, "Sunday Football: Gulls at Foxes", now - 5400), on(0, "Gulls at Foxes (regional)", now - 5400))),
+                game("g1", 0, 1, now - 5400, "live", if (catalog == "bigScores") "128" to "117" else "24" to "17", "Q3 · 4:12", "4:12", 3, listOf(on(1, "Sunday Football: Gulls at Foxes", now - 5400), on(0, "Gulls at Foxes (regional)", now - 5400))),
                 game("g2", 2, 3, now - 3600, "live", "51" to "58", "2nd · 6:40", "6:40", 2, listOf(on(6, "Comets at Ironworks", now - 3600))),
                 game("g3", 4, 5, now - 2700, "live", "1" to "1", "P2 · 11:05", "11:05", 2, listOf(on(3, "Pilots at Elks", now - 2700), on(7, "Hockey Night", now - 2700))),
                 game("g4", 6, 7, now - 2400, "live", null, null, null, 0, listOf(on(4, "Owls at Rattlers", now - 2400))),
@@ -628,12 +698,14 @@ object Demo {
 
         private fun filtered(list: List<Title>, genre: String?) = if (genre.isNullOrEmpty()) list else list.filter { it.genre == genre }
         private fun page(list: List<Title>) = JSONObject(mapOf("items" to JSONArray(list.map(::item)).let { if (longRows) longer(it) else it }))
-        private fun poster(t: Title) = "/fixture-art/poster/${t.art}/${t.ref}"
+        private fun poster(t: Title) = if (catalog == "plainPosters" || catalog == "rtlTitles") "/fixture-art/poster/${t.art}" else "/fixture-art/poster/${t.art}/${t.ref}"
         private fun wide(art: Int) = "/fixture-art/wide/$art"
 
-        private fun item(t: Title) = JSONObject(mapOf("ref" to t.ref, "kind" to t.kind, "title" to t.title, "year" to t.year, "genres" to JSONArray(listOf(t.genre)), "owned" to true, "image" to poster(t), "ratings" to JSONObject(mapOf("imdb" to t.imdb))))
+        private fun item(t: Title) = JSONObject(mapOf("ref" to t.ref, "kind" to t.kind,
+            "title" to if (catalog == "rtlTitles" && t.ref == "s-harbour") "האורות של הנמל בלילה ארוך" else t.title, "year" to t.year, "genres" to JSONArray(listOf(t.genre)), "owned" to true, "image" to poster(t), "ratings" to JSONObject(mapOf("imdb" to t.imdb))))
 
         private fun detail(t: Title): JSONObject = item(t).apply {
+            if (catalog == "future") put("released", "2099-12-24")
             put("overview", t.overview)
             put("backdrop", wide(t.art))
             put("favorite", synchronized(favoriteRefs) { t.ref in favoriteRefs })
@@ -701,7 +773,11 @@ object Demo {
         /** An hour earlier (in the archive), then the station's shows: the first started 20 minutes ago. */
         private fun programmes(s: Station): List<JSONObject> {
             val start = Instant.now().epochSecond / 600 * 600 - 20 * 60 - 3600
-            val titles = listOf("Earlier Today") + s.shows + s.shows.map { "$it (Encore)" }
+            val shows = if (catalog == "longLive" && s.ref == "ch-harbor") listOf(
+                "The Evening Report from Harbor City and the Islands",
+                "Late Headlines from the Harbor City Newsroom and the Weather Center",
+            ) else s.shows
+            val titles = listOf("Earlier Today") + shows + shows.map { "$it (Encore)" }
             return titles.mapIndexed { i, title ->
                 // Varied lengths so the guide looks like a guide: 30, 60 and 90 minutes.
                 val a = start + i * 3600L
@@ -722,7 +798,7 @@ object Demo {
             }
             val rows = listOf(
                 JSONObject(mapOf("id" to "continue_watching", "title" to "Continue watching", "items" to JSONArray(listOf(watching(films[0], 0.3), watching(films[3], 0.6), watching(films[5], 0.15))))),
-                JSONObject(mapOf("id" to "up_next", "title" to "Up next", "items" to JSONArray(listOf(JSONObject(mapOf("ref" to "${shows[0].ref}-s1-e2", "kind" to "episode", "title" to "High Tide", "series" to shows[0].ref, "series_title" to shows[0].title, "image" to wide(shows[0].art + 1), "duration_ms" to shows[0].minutes * 60_000)))))),
+                JSONObject(mapOf("id" to "up_next", "title" to "Up next", "items" to JSONArray(listOf(JSONObject(mapOf("ref" to "${shows[0].ref}-s1-e2", "kind" to "episode", "title" to "High Tide", "season" to 1, "number" to 2, "series" to shows[0].ref, "series_title" to shows[0].title, "image" to wide(shows[0].art + 1), "duration_ms" to shows[0].minutes * 60_000)))))),
                 JSONObject(mapOf("id" to "on_now", "title" to "On now", "items" to JSONArray(chans))),
                 // Recordings are Live TV's: the app leaves this row out of Home.
                 JSONObject(mapOf("id" to "recordings", "title" to "Recordings", "items" to JSONArray(listOf(item(films[4]))))),
@@ -731,14 +807,41 @@ object Demo {
                 JSONObject(mapOf("id" to "shelf_demo_trending_series", "title" to "Trending series", "items" to JSONArray(shows.map(::item)))),
                 JSONObject(mapOf("id" to "recently_added", "title" to "Recently added", "items" to JSONArray(listOf(films[7], shows[1], films[2], shows[0], films[6], shows[2]).map(::item)))),
                 JSONObject(mapOf("id" to "because_you_watched", "title" to "Because you watched The Long Light", "because" to item(films[0]), "items" to JSONArray(listOf(films[1], films[4], films[6], films[2]).map(::item)))),
-                JSONObject(mapOf("id" to "favorites", "title" to "Favorites", "items" to JSONArray(listOf(chans[0], chans[3], chans[4]) + (myFavoriteFilms + myFavoriteShows).map(::item)))),
+                JSONObject(mapOf("id" to "favorites", "title" to "Favorites", "items" to JSONArray((if (catalog == "firstRun") emptyList() else listOf(chans[0], chans[3], chans[4])) + (myFavoriteFilms + myFavoriteShows).map(::item)))),
                 JSONObject(mapOf("id" to "top_rated", "title" to "Top rated you haven't seen", "items" to JSONArray(listOf(films[6], films[1], films[4]).map { item(it).put("rating", 8.7) }))),
                 JSONObject(mapOf("id" to "recent_channels", "title" to "Recently watched", "items" to JSONArray(chans.take(2)))),
-                // Home's rows since 2026-12-01: series to start, and recently added split by kind.
+                // Home's newer rows: series to start, and recently added split by kind.
                 JSONObject(mapOf("id" to "start_series", "title" to "Start a series", "items" to JSONArray(listOf(item(shows[1]).put("rating", 8.5), item(shows[2]).put("rating", 8.1))))),
                 JSONObject(mapOf("id" to "new_films", "title" to "New films", "items" to JSONArray(listOf(films[7], films[2], films[6]).map(::item)))),
                 JSONObject(mapOf("id" to "new_series", "title" to "New episodes", "items" to JSONArray(listOf(shows[1], shows[0], shows[2]).map(::item)))),
             )
+            // Avoid exhausting the small catalog before later suggestion reasons get a turn.
+            if (catalog == "reasons") {
+                val subsets = mapOf(
+                    "new_films" to films[7], "new_series" to shows[2],
+                    "because_you_watched" to films[1], "shelf_demo_trending_movie" to films[4],
+                    "shelf_demo_trending_series" to shows[0],
+                )
+                for (row in rows) subsets[row.getString("id")]?.let {
+                    row.put("items", JSONArray().put(item(it)))
+                }
+            }
+            if (catalog == "recordingsOnly") {
+                val item = JSONObject(mapOf("ref" to films[4].ref, "kind" to "recording", "title" to "Tidewater Live",
+                    "duration_ms" to 3_600_000, "position_ms" to 900_000,
+                    "ready" to JSONObject(mapOf("id" to "ready1", "kind" to "recording", "body" to "Recording finished"))))
+                val watchRows = listOf("continue_watching", "ready_for_you").map {
+                    JSONObject().put("id", it).put("items", JSONArray().put(item))
+                }
+                return JSONObject().put("rows", JSONArray(watchRows + rows.filter { it.getString("id") == "on_now" }))
+            }
+            if (catalog == "empty" || catalog == "onlyDvr") return JSONObject().put("rows", JSONArray())
+            if (catalog == "noLive") {
+                for (row in rows) {
+                    val items = row.getJSONArray("items")
+                    for (i in items.length() - 1 downTo 0) if (items.getJSONObject(i).optString("kind") == "channel") items.remove(i)
+                }
+            }
             if (longRows) rows.forEach { r -> r.put("items", longer(r.getJSONArray("items"))) }
             return JSONObject(mapOf("rows" to JSONArray(rows)))
         }
@@ -778,10 +881,10 @@ object Demo {
 
         private val cream = Color.rgb(242, 227, 194)
         private val display: Typeface by lazy {
-            ResourcesCompat.getFont(context, R.font.barlow_condensed_bold) ?: Typeface.DEFAULT_BOLD
+            ResourcesCompat.getFont(context, R.font.bricolage_grotesque_display) ?: Typeface.DEFAULT_BOLD
         }
 
-        private fun art(path: String): ByteArray {
+        private fun art(path: String): ByteArray = artCache.getOrPut(path) {
             val parts = path.split('/').filter { it.isNotEmpty() }
             val bmp = when (parts.getOrNull(1)) {
                 "poster" -> scene(parts[2].toInt(), 600, 900, all.firstOrNull { it.ref == parts.getOrNull(3)?.substringBefore('~') }?.title)
@@ -790,7 +893,7 @@ object Demo {
                 "title" -> titleLogo(all.firstOrNull { it.ref == parts.getOrNull(2)?.substringBefore('~') }?.title ?: "?")
                 else -> scene(parts.getOrNull(2)?.toIntOrNull() ?: 0, 1280, 720, null)
             }
-            return ByteArrayOutputStream().also { bmp.compress(Bitmap.CompressFormat.PNG, 100, it) }.toByteArray()
+            ByteArrayOutputStream().also { bmp.compress(Bitmap.CompressFormat.PNG, 100, it) }.toByteArray()
         }
 
         private fun logoPath(t: Team) = "/api/v1/sports/logos/demo/${t.abbr.lowercase()}.png"

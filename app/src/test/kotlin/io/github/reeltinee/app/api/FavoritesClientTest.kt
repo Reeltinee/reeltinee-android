@@ -34,10 +34,10 @@ class FavoritesClientTest {
                         val cursor = Regex("cursor=([^&]+)").find(target)?.groupValues?.get(1)
                         val limit = Regex("limit=(\\d+)").find(target)!!.groupValues[1].toInt()
                         val from = cursor?.toInt() ?: 0
-                        // 450 favorites; the second page repeats one from the first.
-                        val to = minOf(from + limit, 450)
+                        // 551 favorites; the second page repeats one from the first.
+                        val to = minOf(from + limit, 551)
                         val items = (from until to).map { item(it) } + if (from > 0) listOf(item(0)) else emptyList()
-                        val next = if (to < 450) "\"$to\"" else "null"
+                        val next = if (to < 551) "\"$to\"" else "null"
                         json("""{"items":[${items.joinToString(",")}],"next":$next}""")
                     }
                     target.startsWith("/api/v1/library/landing") -> json(
@@ -58,12 +58,17 @@ class FavoritesClientTest {
 
     private fun client() = ReeltineeClient(server.url("/"), TokenStore.Memory("r0"))
 
-    @Test fun allFavoritesPagesUpToTheCapWithoutRepeats() = runBlocking {
+    @Test fun allFavoritesPagesBeyondFiveHundredWithoutRepeats() = runBlocking {
         val all = client().allFavorites("movie")
-        assertEquals(450, all.size)
-        assertEquals(450, all.map { it.ref }.toSet().size)
-        assertEquals(listOf("/api/v1/favorites?kind=movie&limit=200", "/api/v1/favorites?kind=movie&limit=200&cursor=200", "/api/v1/favorites?kind=movie&limit=100&cursor=400"), paths)
+        assertEquals(551, all.size)
+        assertEquals(551, all.map { it.ref }.toSet().size)
+        assertEquals(listOf("/api/v1/favorites?kind=movie&limit=200", "/api/v1/favorites?kind=movie&limit=200&cursor=200", "/api/v1/favorites?kind=movie&limit=200&cursor=400"), paths)
         paths.clear()
+        val sizes = mutableListOf<Int>()
+        val mixed = client().allFavorites(null) { sizes += it.size }
+        assertEquals(listOf(200, 400), sizes)
+        assertEquals(all, mixed)
+        assertEquals("/api/v1/favorites?limit=200", paths.first())
         // The cap: never more than asked, the last page asking only for what's left.
         val capped = client().allFavorites("series", max = 250)
         assertEquals(250, capped.size)

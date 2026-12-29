@@ -1,106 +1,155 @@
 package io.github.reeltinee.app.ui
 
 import androidx.activity.compose.BackHandler
-import androidx.compose.foundation.Image
+import androidx.compose.animation.core.Animatable
 import androidx.compose.foundation.background
-import androidx.compose.foundation.focusGroup
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.focusable
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.navigationBars
+import androidx.compose.foundation.layout.asPaddingValues
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.width
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.outlined.Search
-import androidx.compose.material.icons.outlined.Settings
-import androidx.compose.runtime.Composable
-import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableIntStateOf
-import androidx.compose.runtime.mutableStateListOf
-import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberCoroutineScope
-import androidx.compose.runtime.saveable.rememberSaveable
-import androidx.compose.runtime.withFrameNanos
-import androidx.compose.runtime.setValue
-import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.fillMaxHeight
-import androidx.compose.foundation.layout.navigationBarsPadding
-import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.systemBarsPadding
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.outlined.BookmarkBorder
 import androidx.compose.material.icons.outlined.Home
 import androidx.compose.material.icons.outlined.LiveTv
 import androidx.compose.material.icons.outlined.Movie
-import androidx.compose.foundation.clickable
-import androidx.compose.ui.platform.testTag
+import androidx.compose.material.icons.outlined.Search
 import androidx.compose.material.icons.outlined.VideoLibrary
-import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.semantics.Role
-import androidx.compose.ui.semantics.contentDescription
-import androidx.compose.ui.semantics.role
-import androidx.compose.ui.semantics.selected
-import androidx.compose.ui.semantics.semantics
-import androidx.compose.ui.unit.sp
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.compositionLocalOf
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateListOf
+import androidx.compose.runtime.mutableStateMapOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.listSaver
+import androidx.compose.runtime.saveable.rememberSaveableStateHolder
+import androidx.compose.runtime.snapshots.SnapshotStateList
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
+import androidx.compose.runtime.staticCompositionLocalOf
+import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.FocusDirection
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusProperties
 import androidx.compose.ui.focus.focusRequester
-import androidx.compose.ui.focus.focusRestorer
 import androidx.compose.ui.focus.onFocusChanged
+import androidx.compose.ui.geometry.Rect
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalFocusManager
-import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.clearAndSetSemantics
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.role
+import androidx.compose.ui.semantics.selected
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.lifecycle.repeatOnLifecycle
 import androidx.tv.material3.Icon
-import androidx.tv.material3.MaterialTheme
-import androidx.tv.material3.Tab
-import androidx.tv.material3.TabDefaults
-import androidx.tv.material3.TabRow
-import androidx.tv.material3.TabRowDefaults
 import androidx.tv.material3.Text
 import io.github.reeltinee.app.Phase
 import io.github.reeltinee.app.Session
 import io.github.reeltinee.app.api.Channel
 import io.github.reeltinee.app.api.ClientError
-import androidx.compose.ui.input.pointer.pointerInput
+import io.github.reeltinee.app.api.DvrInfo
+import io.github.reeltinee.app.api.Permissions
 import io.github.reeltinee.app.api.Programme
+import io.github.reeltinee.app.playback.PlayWarmup
+import io.github.reeltinee.app.playback.PlayerController
+import io.github.reeltinee.app.playback.WatchNext
+import io.github.reeltinee.app.playback.Watching
+import kotlinx.coroutines.launch
+import io.github.reeltinee.app.playback.WarmupGate
+import io.github.reeltinee.app.ui.screens.CollectionScreen
+import io.github.reeltinee.app.ui.screens.dvrFor
+import io.github.reeltinee.app.ui.screens.ContinueWatchingScreen
 import io.github.reeltinee.app.ui.screens.DetailScreen
+import io.github.reeltinee.app.ui.screens.FavoritesScreen
 import io.github.reeltinee.app.ui.screens.GuideCategoriesScreen
 import io.github.reeltinee.app.ui.screens.GuideCategoryEditor
-import io.github.reeltinee.app.ui.screens.LocalGuideCategories
-import io.github.reeltinee.app.ui.screens.HomeScreen
-import io.github.reeltinee.app.ui.screens.CollectionScreen
-import io.github.reeltinee.app.ui.screens.FavoritesScreen
-import io.github.reeltinee.app.ui.screens.MoviesTab
-import io.github.reeltinee.app.ui.screens.ShowsTab
+import io.github.reeltinee.app.ui.screens.HomeStore
+import io.github.reeltinee.app.ui.screens.HomeTilesScreen
+import io.github.reeltinee.app.ui.screens.LivePreview
 import io.github.reeltinee.app.ui.screens.LiveScreen
+import io.github.reeltinee.app.ui.screens.LiveTv
+import io.github.reeltinee.app.ui.screens.ChannelLineup
+import io.github.reeltinee.app.ui.screens.LiveTvPrefs
+import io.github.reeltinee.app.ui.screens.LocalGuideCategories
+import io.github.reeltinee.app.ui.screens.LocalHomeStore
+import io.github.reeltinee.app.ui.screens.LocalLivePreview
+import io.github.reeltinee.app.ui.screens.LocalLiveTv
+import io.github.reeltinee.app.ui.screens.LocalLiveTvPrefs
+import io.github.reeltinee.app.ui.screens.MoviesTab
 import io.github.reeltinee.app.ui.screens.PairScreen
 import io.github.reeltinee.app.ui.screens.PeopleSteps
-import io.github.reeltinee.app.ui.screens.PhonePersonButton
-import io.github.reeltinee.app.ui.screens.SwitchPersonButton
-import io.github.reeltinee.app.ui.screens.WhoIsWatching
 import io.github.reeltinee.app.ui.screens.PlayerScreen
 import io.github.reeltinee.app.ui.screens.SearchScreen
 import io.github.reeltinee.app.ui.screens.ServerScreen
 import io.github.reeltinee.app.ui.screens.SettingsScreen
-import androidx.lifecycle.repeatOnLifecycle
-import kotlinx.coroutines.launch
+import io.github.reeltinee.app.ui.screens.ShowsTab
+import io.github.reeltinee.app.ui.screens.SuggestionsScreen
+import io.github.reeltinee.app.ui.screens.TileKind
+import io.github.reeltinee.app.ui.screens.TilePresence
+import io.github.reeltinee.app.ui.screens.WhoIsWatching
+import kotlinx.coroutines.delay
 
 /** What plays: a channel live (with the guide's channels to zap through), a past program, or a title. */
 sealed interface Play {
     /** [fromPreview]: the channels screen's preview player goes fullscreen as it is (LivePreview). */
-    data class Live(val channel: Channel, val lineup: List<Channel>, val fromPreview: Boolean = false) : Play
-    data class Catchup(val channel: Channel, val programme: Programme) : Play
+    data class Live(
+        val channel: Channel,
+        val lineup: ChannelLineup,
+        val fromPreview: Boolean = false,
+        val recording: io.github.reeltinee.app.api.Recording? = null,
+        val fromChannels: Boolean = fromPreview,
+    ) : Play {
+        constructor(
+            channel: Channel, lineup: List<Channel>, fromPreview: Boolean = false,
+            recording: io.github.reeltinee.app.api.Recording? = null, fromChannels: Boolean = fromPreview,
+        ) : this(channel, ChannelLineup.fixed(lineup), fromPreview, recording, fromChannels)
+    }
+    data class Catchup(val channel: Channel, val programme: Programme, val lineup: ChannelLineup = ChannelLineup(emptyList())) : Play {
+        constructor(channel: Channel, programme: Programme, lineup: List<Channel>) :
+            this(channel, programme, ChannelLineup.fixed(lineup))
+    }
     data class Title(
         val ref: String,
         val title: String,
@@ -109,18 +158,25 @@ sealed interface Play {
         val image: String? = null,
         val episode: Boolean = false,
         val attribution: String? = null,
+        val fromLink: Boolean = false,
     ) : Play
 }
 
 sealed interface Route {
-    data class Detail(val ref: String) : Route
+    data class Detail(val ref: String, val originRect: Rect? = null) : Route
     data class Player(val play: Play) : Route
     /** The guide categories editor, from Settings or the guide. */
     data object GuideCategories : Route
-    /** Every favorite film and show (Home's See all), on [kind]'s chip ("movie", "series"; null: films first). */
+    /** Every saved movie and show, on [kind]'s tab ("movie", "series"; null: all saved). */
     data class Favorites(val kind: String?) : Route
-    /** A collection's page with its hero band (Home's Collections row). */
+    /** A collection's page with its titles. */
     data class Collection(val ref: String, val name: String) : Route
+}
+
+/** Embedded Guide, Sports and Recordings replace playback. Back must never recreate it. */
+internal fun MutableList<Route>.openRoute(next: Route) {
+    if (lastOrNull() is Route.Player) removeAt(lastIndex)
+    add(next)
 }
 
 /** What a screen may do beyond itself. */
@@ -131,43 +187,116 @@ class Nav(
     val onError: (Throwable) -> Unit,
 )
 
-val LocalNav = androidx.compose.runtime.staticCompositionLocalOf<Nav> { error("no nav") }
+val LocalNav = staticCompositionLocalOf<Nav> { error("no nav") }
 
-/** Counts returns to the tabs from a screen on top, for screens that reload then. */
-val LocalReturns = androidx.compose.runtime.compositionLocalOf { 0 }
+/** Counts returns from a screen on top, for screens that reload then. */
+val LocalReturns = compositionLocalOf { 0 }
 
 /** Whether the server has the sports view (1.17.0): an older one answers 404 and Sports stays hidden. */
-val LocalSportsAvailable = androidx.compose.runtime.compositionLocalOf { false }
+val LocalSportsAvailable = compositionLocalOf { false }
 
 /**
  * A Kids profile is watching: Record, Keep and problem reports are hidden (client-api.md; the
  * server refuses them anyway). Kids see the same screens otherwise.
  */
-val LocalPermissions = androidx.compose.runtime.compositionLocalOf<io.github.reeltinee.app.api.Permissions?> { null }
-val LocalKids = androidx.compose.runtime.compositionLocalOf { false }
+val LocalPermissions = compositionLocalOf<Permissions?> { null }
+val LocalKids = compositionLocalOf { false }
 
-/** A screen (a detail, the player) covers the tabs: what refreshes on its own waits until it closes. */
-val LocalCovered = androidx.compose.runtime.compositionLocalOf { false }
+/** Change permissions only. The server filters the recordings each profile can watch. */
+internal val LocalDvr = compositionLocalOf { DvrInfo() }
+/** Only an explicit disabled DVR hides Recordings. Loading and retry states are still reachable. */
+internal val LocalDvrEnabled = compositionLocalOf<Boolean?> { null }
+internal val LocalRecordingPermissions = compositionLocalOf<Permissions?> { Permissions() }
+internal val LocalDvrRetry = compositionLocalOf<(() -> Unit)?> { null }
+
+internal fun DvrInfo.mayChange(canDelete: Boolean?) = canRecord && canDelete == true
+
+internal val LocalSaveWatching = staticCompositionLocalOf<(Play.Title, PlayerController) -> Unit> { { _, _ -> } }
+
+/** A screen (a detail, the player) covers the base layer: what refreshes on its own waits until it closes. */
+val LocalCovered = compositionLocalOf { false }
 
 /**
- * The app's places, as Apple TV has them since the top bar modeled on Fjord:
- * Home, Live TV, Movies and Shows in the bar's pill (a phone's tabs),
- * then Search and Settings on their own at the right (a phone's header). Sports and Recordings are
- * parts of Live TV.
+ * Every place in the Color Tiles app: Home's seven tiles plus Settings.
  */
-enum class Section(val label: String) { Home("Home"), Live("Live TV"), Movies("Movies"), Shows("Shows"), Search("Search"), Settings("Settings") }
+enum class Section(val label: String) {
+    Home("Home"),
+    Live("Live TV"),
+    Continue("Continue watching"),
+    Suggestions("Suggestions"),
+    Movies("Movies"),
+    Shows("Shows"),
+    Saved("Saved"),
+    Search("Search"),
+    Settings("Settings"),
+}
 
-/** The pill's places (a phone's tabs). */
-internal val PILL: List<Section> = listOf(Section.Home, Section.Live, Section.Movies, Section.Shows)
+/** The phone dock's six places, in order. */
+internal val DOCK: List<Section> = listOf(Section.Home, Section.Live, Section.Movies, Section.Shows, Section.Saved, Section.Search)
+
+/** The phone dock's visible items for [presence] (omits unavailable Live TV, Movies, or Shows). */
+internal fun dockItems(presence: TilePresence): List<Section> = DOCK.filter { s ->
+    when (s) {
+        Section.Home, Section.Search -> true
+        Section.Live -> presence.live
+        Section.Movies -> presence.movies
+        Section.Shows -> presence.shows
+        Section.Saved -> presence.saved
+        else -> false
+    }
+}
 
 /**
  * The place a stored section name opens, and the Live TV part it asks for: the old Library tab is
- * Movies, the old Sports tab Live TV with Sports open; anything unknown is Home.
+ * Movies, the old Sports tab Live TV with Sports open, Favorites is Saved; anything unknown is Home.
  */
 internal fun sectionFor(name: String?): Pair<Section, String?> = when (name) {
     "Library" -> Section.Movies to null
     "Sports" -> Section.Live to "Sports"
+    "Favorites" -> Section.Saved to null
     else -> (Section.entries.firstOrNull { it.name == name } ?: Section.Home) to null
+}
+
+/** Maps a Home tile to its place [Section]. */
+internal fun sectionOf(tile: TileKind): Section = when (tile) {
+    TileKind.Live -> Section.Live
+    TileKind.Continue -> Section.Continue
+    TileKind.Suggestions -> Section.Suggestions
+    TileKind.Movies -> Section.Movies
+    TileKind.Shows -> Section.Shows
+    TileKind.Saved -> Section.Saved
+    TileKind.Search -> Section.Search
+}
+
+/** Maps a place [Section] back to its origin Home tile, or null for Home and Settings. */
+internal fun tileOf(section: Section): TileKind? = when (section) {
+    Section.Live -> TileKind.Live
+    Section.Continue -> TileKind.Continue
+    Section.Suggestions -> TileKind.Suggestions
+    Section.Movies -> TileKind.Movies
+    Section.Shows -> TileKind.Shows
+    Section.Saved -> TileKind.Saved
+    Section.Search -> TileKind.Search
+    Section.Home, Section.Settings -> null
+}
+
+/** Determines what a system Back press should do so a second Back mid-close never exits the app. */
+internal enum class BackAction { PopRoute, ClosePlace, FinishClosingPlace, ExitApp }
+
+internal fun resolveBackAction(hasTopRoute: Boolean, placeOpen: Boolean, closingPlace: Boolean): BackAction = when {
+    hasTopRoute -> BackAction.PopRoute
+    placeOpen && closingPlace -> BackAction.FinishClosingPlace
+    placeOpen -> BackAction.ClosePlace
+    else -> BackAction.ExitApp
+}
+
+/** Horizontal slide direction when moving between places from the phone dock (-1, 0, or 1). */
+internal fun dockSlideDirection(from: Section, to: Section): Int {
+    if (from == Section.Home || to == Section.Home || from == to) return 0
+    val order = listOf(Section.Live, Section.Continue, Section.Suggestions, Section.Movies, Section.Shows, Section.Saved, Section.Search, Section.Settings)
+    val a = order.indexOf(from)
+    val b = order.indexOf(to)
+    return if (a < 0 || b < 0) 0 else if (b > a) 1 else -1
 }
 
 @Composable
@@ -178,8 +307,7 @@ fun ReeltineeApp(session: Session) {
             Phase.NoServer -> ServerScreen(session)
             Phase.SignedOut -> ProvideServices(session.client) { PairScreen(session) }
             // Nobody's Home loads behind "Who's watching?"; each person's screens start afresh.
-            Phase.SignedIn -> if (session.picker != null) WhoIsWatching(session)
-            else androidx.compose.runtime.key(session.current?.key) { ProvideServices(session.client) { SignedIn(session) } }
+            Phase.SignedIn -> key(session.current?.key) { SignedInProfile(session) }
         }
     }
     if (session.phase == Phase.SignedIn) PeopleSteps(session)
@@ -187,82 +315,249 @@ fun ReeltineeApp(session: Session) {
     // session's person, who hasn't been let in yet.
     if (LocalPhone.current && !approvalWaits(session.phase, session.picker, session.step)) {
         session.pendingPair?.let { link ->
-            androidx.compose.runtime.key(link) { PairApprovalDialog(session, link) }
+            key(link) { PairApprovalDialog(session, link) }
         }
     }
     LaunchedEffect(session.server) { session.checkServer() }
 }
 
+/** The picker replaces the profile's pages. Keep its small player paused across that change,
+ * but release it when the profile, client or sign-in changes. */
+@Composable
+private fun SignedInProfile(session: Session) {
+    val client = session.client
+    val context = LocalContext.current
+    val phone = LocalPhone.current
+    val inPip = LocalInPip.current
+    // Snapshot the position before changing sources or releasing the ticket. A profile switch
+    // can finish while the launcher update waits for the previous write.
+    val saveWatching: (Play.Title, PlayerController) -> Unit = remember(client, context) {
+        { title, controller ->
+            if (controller.ticket != null && !client.isTrailer(title.ref)) {
+                val position = if (controller.ended) 0L else controller.positionMs
+                val w = Watching(title.ref, title.title, title.subtitle, title.image, title.episode, position, controller.durationMs)
+                session.scope.launch {
+                    WatchNext.update(context.applicationContext, client, w) { session.phase == Phase.SignedIn && session.client === client }
+                }
+            }
+        }
+    }
+
+    // Phone in-app small player (never created on TV).
+    val miniPlayer = remember(session.client, phone) { if (phone) MiniPlayerState(saveWatching = saveWatching) else null }
+    DisposableEffect(miniPlayer) { onDispose { miniPlayer?.stop() } }
+    // Anything that covers the small player (profile picker, PIN prompt, pair approval) pauses it so
+    // two sounds never play at once.
+    fun coversMiniPlayer() = session.picker != null || session.step != null || session.pendingPair != null
+    val covered = coversMiniPlayer()
+    LaunchedEffect(miniPlayer, miniPlayer?.active, covered) {
+        if (covered) miniPlayer?.pauseForCover() else miniPlayer?.resumeAfterCover()
+    }
+    val lifecycle = LocalLifecycleOwner.current.lifecycle
+    DisposableEffect(lifecycle, miniPlayer, inPip) {
+        val observer = LifecycleEventObserver { _, event ->
+            when (event) {
+                Lifecycle.Event.ON_STOP -> miniPlayer?.onBackground(inPip)
+                // The idle check can open the picker before Compose processes the cover change.
+                Lifecycle.Event.ON_START -> miniPlayer?.onForeground(coveredNow = coversMiniPlayer())
+                else -> {}
+            }
+        }
+        lifecycle.addObserver(observer)
+        onDispose { lifecycle.removeObserver(observer) }
+    }
+    if (session.picker != null) {
+        WhoIsWatching(session)
+    } else {
+        CompositionLocalProvider(LocalMiniPlayer provides miniPlayer, LocalSaveWatching provides saveWatching) {
+            ProvideServices(client) { SignedIn(session) }
+        }
+    }
+}
+
+// Save navigation identifiers only. Playback, its source and transient permission screens never reopen.
+internal fun savedPages(routes: List<Route>): List<String> = routes.flatMap { route ->
+    when (route) {
+        is Route.Detail -> listOf("title", route.ref, "")
+        is Route.Collection -> listOf("collection", route.ref, route.name)
+        is Route.Favorites -> listOf("saved", route.kind.orEmpty(), "")
+        else -> emptyList()
+    }
+}
+
+internal fun restoredPages(saved: List<String>): List<Route> = saved.chunked(3).mapNotNull { entry ->
+    if (entry.size != 3) return@mapNotNull null
+    when (entry[0]) {
+        "title" -> Route.Detail(entry[1])
+        "collection" -> Route.Collection(entry[1], entry[2])
+        "saved" -> Route.Favorites(entry[1].ifBlank { null })
+        else -> null
+    }
+}
+
+private val pagesSaver = listSaver<SnapshotStateList<Route>, String>(
+    save = { savedPages(it) },
+    restore = { mutableStateListOf<Route>().apply { addAll(restoredPages(it)) } },
+)
+
 @Composable
 private fun SignedIn(session: Session) {
-    val routes = remember { mutableStateListOf<Route>() }
-    val returns = remember { androidx.compose.runtime.mutableIntStateOf(0) }
-    // The open place by name; an old name (Library, Sports) lands where that place moved.
-    var sectionName by rememberSaveable { androidx.compose.runtime.mutableStateOf(Section.Home.name) }
+    val routes = rememberSaveable(saver = pagesSaver) { mutableStateListOf<Route>() }
+    val pages = rememberSaveableStateHolder()
+    fun clearPages() {
+        for (depth in 1..routes.size) pages.removeState(depth)
+        routes.clear()
+    }
+    val returns = remember { mutableIntStateOf(0) }
+    var sectionName by rememberSaveable { mutableStateOf(Section.Home.name) }
     val (section, oldRequest) = sectionFor(sectionName)
-    // A Live TV part asked for from outside (the old Sports address), handed to Live TV once.
-    var liveRequest by remember { androidx.compose.runtime.mutableStateOf<String?>(null) }
+    var liveRequest by remember { mutableStateOf<String?>(null) }
     LaunchedEffect(oldRequest) { if (oldRequest != null) { liveRequest = oldRequest; sectionName = section.name } }
+
+    // Tile origin rects and closing animation state for the tile-to-page movement.
+    val tileRects = remember { mutableStateMapOf<TileKind, Rect>() }
+    var closingPlace by remember { mutableStateOf(false) }
+    var slideDirection by remember { mutableIntStateOf(0) }
+    var restoreFocusTarget by remember { mutableStateOf<Any?>(null) }
+    var lastOpenedOrigin by remember { mutableStateOf<Any?>(null) }
+
     val activity = androidx.activity.compose.LocalActivity.current
     val nav = remember {
         Nav(
-            open = { routes.add(it) },
+            open = {
+                if (sectionName == Section.Home.name && routes.isEmpty() && (it as? Route.Player)?.play is Play.Live) {
+                    lastOpenedOrigin = TileKind.Live
+                }
+                routes.openRoute(it)
+            },
             back = {
-                if (routes.isNotEmpty()) routes.removeAt(routes.lastIndex)
-                // Back on the tabs: what's on them (Continue watching) may have moved.
+                if (routes.isNotEmpty()) {
+                    pages.removeState(routes.size)
+                    routes.removeAt(routes.lastIndex)
+                }
                 if (routes.isEmpty()) returns.intValue++
             },
             onError = { if (it is ClientError.SignedOut) session.lostSession() },
         )
     }
     val phone = LocalPhone.current
-    // Whether the server has the sports view: a 404 from an older server hides Sports everywhere.
-    var sports by remember(session.client) { androidx.compose.runtime.mutableStateOf(false) }
+
+    var sports by remember(session.client) { mutableStateOf(false) }
+    var dvrInfo by remember(session.client) { mutableStateOf<DvrInfo?>(null) }
+    var dvrFailed by remember(session.client) { mutableStateOf(false) }
+    var dvrRetry by remember(session.client) { mutableIntStateOf(0) }
     LaunchedEffect(session.client, returns.intValue) {
-        if (!sports) sports = runCatching { session.client.sports(live = true) != null }.getOrDefault(false)
+        if (!sports) sports = runCatching { session.client.supportsSports() }.getOrDefault(false)
     }
-    // Settings on a Kids profile: a grown-up's PIN first (KidsLock), then it opens.
-    val open: (Section) -> Unit = { if (it != Section.Settings || session.mayOpenSettings()) sectionName = it.name }
+    LaunchedEffect(session.client, returns.intValue, dvrRetry) {
+        nav.load { session.client.dvr() }
+            .onSuccess { dvrInfo = it; dvrFailed = false }
+            .onFailure { dvrInfo = null; dvrFailed = true }
+    }
+    val client = LocalServices.current.client
+    val context = LocalContext.current
+    val miniPlayer = LocalMiniPlayer.current
+    val covered = session.step != null || session.pendingPair != null
+    val small = miniPlayer?.controller
+    if (!covered && small != null && miniPlayer.active) {
+        io.github.reeltinee.app.ui.screens.PlaybackMonitor(small, small.live, miniPlayer::stop)
+    }
+    // Next episode continues right inside the small player without taking over the screen.
+    LaunchedEffect(miniPlayer, miniPlayer?.active, small, small?.ended, small?.watch?.deadline, covered) {
+        if (covered) return@LaunchedEffect
+        val mp = miniPlayer ?: return@LaunchedEffect
+        val c = mp.controller ?: return@LaunchedEffect
+        if (!mp.active || !c.ended || c.watch.deadline != null) return@LaunchedEffect
+        if ((mp.play as? Play.Live)?.recording != null) {
+            mp.jumpToLive()
+            return@LaunchedEffect
+        }
+        val t = mp.play as? Play.Title
+        if (t == null || !t.episode) {
+            mp.stop()
+            return@LaunchedEffect
+        }
+        val upcoming = nav.load { nextEpisodeOf(session.client, t) }.getOrNull()
+        if (!mp.active || mp.controller !== c) return@LaunchedEffect
+        if (upcoming != null) {
+            c.watch.timer.episodeAutoPlayed()
+            mp.advanceToEpisode(upcoming)
+        } else {
+            mp.stop()
+        }
+    }
+
+    fun openPlace(target: Section, fromDock: Boolean = false, liveTab: String? = null) {
+        if (target == Section.Settings && !session.mayOpenSettings()) return
+        clearPages()
+        if (target == Section.Home) {
+            if (section != Section.Home) closingPlace = true
+            return
+        }
+        if (liveTab != null) liveRequest = liveTab
+        slideDirection = if (fromDock) dockSlideDirection(section, target) else 0
+        closingPlace = false
+        lastOpenedOrigin = if (target == Section.Settings) "settings" else tileOf(target)
+        sectionName = target.name
+    }
+
+    fun finishClosePlace() {
+        closingPlace = false
+        slideDirection = 0
+        restoreFocusTarget = lastOpenedOrigin
+        sectionName = Section.Home.name
+        returns.intValue++
+    }
+
     LaunchedEffect(session.pendingSettings) {
-        if (session.pendingSettings) { session.pendingSettings = false; sectionName = Section.Settings.name }
+        if (session.pendingSettings) {
+            session.pendingSettings = false
+            closingPlace = false
+            slideDirection = 0
+            lastOpenedOrigin = "settings"
+            sectionName = Section.Settings.name
+        }
     }
-    // Leaving Settings locks it again; Settings restored on a Kids profile without the PIN shows Home.
-    var wasSettings by remember { androidx.compose.runtime.mutableStateOf(false) }
+
+    var wasSettings by remember { mutableStateOf(false) }
     LaunchedEffect(section) {
         if (wasSettings && section != Section.Settings) session.leftSettings()
         wasSettings = section == Section.Settings
     }
     LaunchedEffect(section, session.locked, session.settingsUnlocked, session.pendingSettings) {
-        if (section == Section.Settings && session.locked && !session.settingsUnlocked && !session.pendingSettings) sectionName = Section.Home.name
+        if (section == Section.Settings && session.locked && !session.settingsUnlocked && !session.pendingSettings) {
+            sectionName = Section.Home.name
+        }
     }
-    val tabFocus = remember { FocusRequester() }
-    // Down from any tab lands in that tab's screen, on its first control (Live TV: Guide | Recordings),
-    // wherever that control sits under the bar.
-    val contentFocus = remember { FocusRequester() }
-    var tabsFocused by remember { androidx.compose.runtime.mutableStateOf(false) }
 
-    // The Home tab's badge: asked when the app comes to the foreground, then every few minutes while it's open.
-    val client = LocalServices.current.client
+    val sessionScope = rememberCoroutineScope()
+    val homeStore = remember(client) { HomeStore(client, sessionScope, nav.onError) }
+    // A missing permission on a completed /me reply means legacy DVR permissions.
+    // A pending or failed /me reply must not enable changes in the meantime.
+    val permissions = session.permissions ?: homeStore.me?.permissions
+    val recordingPermissions = permissions ?: if (homeStore.me == null) Permissions() else null
+    val dvr = dvrFor(dvrInfo ?: DvrInfo(), session.current?.kids == true, recordingPermissions)
+    LaunchedEffect(homeStore, returns.intValue, homeStore.reloads) { homeStore.refresh() }
+    LaunchedEffect(homeStore, homeStore.home) { homeStore.loadNowNextLoop() }
+    LaunchedEffect(homeStore, homeStore.home) { homeStore.loadContinueBackdrops() }
+
     val notices = remember(client) { ReadyNotices(client) }
-    val lifecycle = androidx.lifecycle.compose.LocalLifecycleOwner.current.lifecycle
+    val lifecycle = LocalLifecycleOwner.current.lifecycle
     LaunchedEffect(notices, lifecycle) {
-        lifecycle.repeatOnLifecycle(androidx.lifecycle.Lifecycle.State.STARTED) {
+        lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) {
             while (true) {
                 notices.refresh()
                 if (!notices.supported) break
-                kotlinx.coroutines.delay(ReadyNotices.REFRESH_MS)
+                delay(ReadyNotices.REFRESH_MS)
             }
         }
     }
-    val badge = homeBadge(notices.unseen, homeIsOpen = section == Section.Home)
 
     // Google TV's Continue watching row opens the player where the viewer stopped.
     LaunchedEffect(session.pendingPlay) {
-        session.pendingPlay?.let { routes.clear(); routes.add(Route.Player(it)); session.pendingPlay = null }
+        session.pendingPlay?.let { clearPages(); routes.add(Route.Player(it)); session.pendingPlay = null }
     }
 
-    // The guide categories editor's state lives as long as the sign-in, so a save lands after the editor closes.
-    val sessionScope = rememberCoroutineScope()
     val guideCategories = remember(client) {
         GuideCategoryEditor(
             sessionScope,
@@ -273,103 +568,432 @@ private fun SignedIn(session: Session) {
         )
     }
 
-    // Live TV's channels screen: its lists, and the one preview player the fullscreen player borrows.
-    val context = androidx.compose.ui.platform.LocalContext.current
     val liveTv = remember(client) {
-        io.github.reeltinee.app.ui.screens.LiveTv(
+        LiveTv(
             sessionScope,
             loadCategories = { client.channelCategories() },
             loadHome = { client.home() },
+            loadFavorites = { cursor -> client.favorites("channel", cursor, limit = 500) },
+            rowOrder = { homeStore.shownRows },
             loadGuide = { from, to, category, cursor -> client.guide(from, to, category, cursor, io.github.reeltinee.app.ui.screens.GuidePaging.PAGE) },
             onError = { nav.onError(it) },
         )
     }
+    // Channels can be opened directly from Home or Search before the Channels page ever starts.
+    LaunchedEffect(liveTv) { liveTv.refreshFavorites() }
+    LaunchedEffect(homeStore.rowPrefs) { liveTv.updateOrder(homeStore.shownRows) }
     val livePreview = remember(client) {
-        io.github.reeltinee.app.ui.screens.LivePreview {
-            io.github.reeltinee.app.playback.PlayerController(context, client, session.profile, session.scope, nav.onError, owner = { session.current?.key })
+        LivePreview {
+            PlayerController(context, client, session.profile, session.scope, nav.onError, owner = { session.current?.key }, ownership = session.playback)
         }
     }
-    androidx.compose.runtime.DisposableEffect(livePreview) { onDispose { livePreview.release() } }
-    val liveTvPrefs = remember { io.github.reeltinee.app.ui.screens.LiveTvPrefs(context) }
-    // Warming a likely play up (a title page open a moment, a Continue Watching card pointed at).
+    DisposableEffect(livePreview) { onDispose { livePreview.release() } }
+    LaunchedEffect(client, liveTv, livePreview, miniPlayer) {
+        client.hiddenChannels.collect { hidden ->
+            if (hidden == null) return@collect
+            liveTv.updateVisibility(hidden)
+            if (livePreview.channel?.ref in hidden) livePreview.stop()
+            val smallChannel = when (val play = miniPlayer?.play) {
+                is Play.Live -> play.channel
+                is Play.Catchup -> play.channel
+                else -> null
+            }
+            if (smallChannel?.ref in hidden) miniPlayer?.stop()
+        }
+    }
+    val liveTvPrefs = remember { LiveTvPrefs(context) }
+
     val titleWarmup = remember(client) {
         TitleWarmup(
-            io.github.reeltinee.app.playback.PlayWarmup(
+            PlayWarmup(
                 session.server, send = { client.preparePlay(it) },
-                allowed = { io.github.reeltinee.app.playback.WarmupGate.allowed(context) },
+                allowed = { WarmupGate.allowed(context) },
             ),
         ) { session.profile }
     }
 
-    androidx.compose.runtime.CompositionLocalProvider(
-        LocalNav provides nav, LocalReturns provides returns.intValue, LocalKids provides (session.current?.kids == true), LocalPermissions provides session.permissions, LocalGuideCategories provides guideCategories, LocalSportsAvailable provides sports, LocalReadyNotices provides notices,
-        io.github.reeltinee.app.ui.screens.LocalLiveTv provides liveTv,
-        io.github.reeltinee.app.ui.screens.LocalLivePreview provides livePreview,
-        io.github.reeltinee.app.ui.screens.LocalLiveTvPrefs provides liveTvPrefs,
+    val clock by client.clockPreference.collectAsState()
+    CompositionLocalProvider(
+        LocalClock24 provides use24Hours(clock, android.text.format.DateFormat.is24HourFormat(context)),
+        LocalCardHighlights provides remember { CardHighlights() },
+        LocalWrapTitles provides wrapTitles(),
+        LocalNav provides nav,
+        LocalReturns provides returns.intValue,
+        LocalKids provides (session.current?.kids == true),
+        LocalPermissions provides permissions,
+        LocalRecordingPermissions provides recordingPermissions,
+        LocalDvr provides dvr,
+        LocalDvrEnabled provides dvrInfo?.enabled,
+        LocalDvrRetry provides if (dvrFailed) ({ dvrRetry++ }) else null,
+        LocalGuideCategories provides guideCategories,
+        LocalSportsAvailable provides sports,
+        LocalReadyNotices provides notices,
+        LocalLiveTv provides liveTv,
+        LocalLivePreview provides livePreview,
+        LocalLiveTvPrefs provides liveTvPrefs,
         LocalTitleWarmup provides titleWarmup,
+        LocalHomeStore provides homeStore,
     ) {
         val top = routes.lastOrNull()
-        // Registered before the screens, so a screen's own Back (the player's overlay) comes first.
-        // Google TV's Back: a screen on top closes; in a tab, focus goes back up to the tabs;
-        // on the tabs, back to Home; on Home's tab, the app goes to the background.
-        BackHandler(enabled = top == null) {
-            when {
-                // A phone: Back goes to Home, then leaves.
-                phone && section != Section.Home -> open(Section.Home)
-                phone -> activity?.moveTaskToBack(true)
-                !tabsFocused -> runCatching { tabFocus.requestFocus() }
-                section != Section.Home -> open(Section.Home)
-                else -> activity?.moveTaskToBack(true)
+        val placeOpen = section != Section.Home
+
+        // Back on Home itself moves the app to the background; pressing Back again while a place
+        // is mid-close finishes returning to Home immediately instead of exiting the Activity.
+        val action = resolveBackAction(top != null, placeOpen, closingPlace)
+        BackHandler(enabled = action != BackAction.ClosePlace) {
+            when (action) {
+                BackAction.PopRoute -> nav.back()
+                BackAction.FinishClosingPlace -> finishClosePlace()
+                BackAction.ExitApp -> activity?.moveTaskToBack(true)
+                BackAction.ClosePlace -> Unit // PlaceStage handles predictive Back.
             }
         }
-        BackHandler(enabled = top != null) { nav.back() }
-        // Closing the last screen on top gives focus back to the card or program it was opened
-        // from, not the first tab; the content keeps that place (focusRestorer).
-        var covering by remember { androidx.compose.runtime.mutableStateOf(false) }
-        LaunchedEffect(top == null) {
-            if (top == null && covering) { withFrameNanos { }; runCatching { contentFocus.requestFocus() } }
-            covering = top != null
+
+        // When a route closes back onto Home (e.g. Live TV player opened from Home's Live TV tile),
+        // restore TV focus directly to the tile that opened it.
+        var wasRouteOnHome by remember { mutableStateOf(false) }
+        LaunchedEffect(top == null, placeOpen) {
+            if (top == null && !placeOpen && wasRouteOnHome) {
+                restoreFocusTarget = lastOpenedOrigin ?: TileKind.Live
+            }
+            wasRouteOnHome = top != null && !placeOpen
         }
-        // The tabs stay composed under a detail or the player, so focus and scroll come back as they were.
+
+        val brand = LocalBrand.current
+        val fontScale = LocalDensity.current.fontScale
+        val showDockLabels = fontScale < 1.4f
+        val dockHeight = if (showDockLabels) 66.dp + ((fontScale - 1f).coerceAtLeast(0f) * 20f).dp else 56.dp
+        val detailSheetOnPhone = phone && top is Route.Detail
+        val dockVisible = phone && (top == null || detailSheetOnPhone) && section != Section.Settings
+        val dockPadding = if (dockVisible) {
+            dockHeight + WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
+        } else 0.dp
+
+        // Reveal the real tiles from ink once, without delaying input or a pending play.
+        var launched by rememberSaveable { mutableStateOf(false) }
+        val reveal = remember { Animatable(if (launched || placeOpen || top != null) 1f else 0f) }
+        val context = LocalContext.current
+        LaunchedEffect(Unit) {
+            if (isReduceMotion(context)) {
+                reveal.animateTo(1f, androidx.compose.animation.core.tween(TileMotion.REDUCE_MOTION_FADE_MS))
+            } else {
+                reveal.animateTo(1f, TileMotion.springSpec(TileMotion.OPEN_RESPONSE))
+            }
+            launched = true
+        }
         Box(Modifier.fillMaxSize()) {
-            // Under a screen on top, the tabs keep their state but are neither drawn nor read out (TalkBack).
-            val covered = if (top != null) Modifier.clearAndSetSemantics { }.graphicsLayer { alpha = 0f } else Modifier
-            androidx.compose.runtime.CompositionLocalProvider(LocalCovered provides (top != null)) {
-            Column(Modifier.fillMaxSize().then(covered)) {
-                // A phone: the brand at the top, the tabs at the bottom under a thumb.
-                if (phone) PhoneHeader(session, section, open)
-                else TopBar(session, section, open, tabFocus, contentFocus, onFocusChanged = { tabsFocused = it }, badge = badge, unseen = notices.unseen)
-                Box(Modifier.fillMaxWidth().weight(1f).focusRequester(contentFocus).focusRestorer().focusGroup()) {
-                    when (section) {
-                        Section.Home -> HomeScreen()
-                        Section.Live -> LiveScreen(liveRequest) { liveRequest = null }
-                        Section.Movies -> MoviesTab()
-                        Section.Shows -> ShowsTab()
-                        Section.Search -> SearchScreen()
-                        Section.Settings -> if (!session.locked || session.settingsUnlocked) SettingsScreen(session)
+            // Base layer: Home stays composed under open places and routes so tile positions and state stay ready.
+            val homeCovered = placeOpen || top != null
+            val placeOpaque = remember(section) { mutableStateOf(false) }
+            CompositionLocalProvider(LocalCovered provides homeCovered) {
+                Box(
+                    Modifier
+                        .fillMaxSize()
+                        .padding(bottom = if (phone) dockHeight else 0.dp)
+                        .graphicsLayer {
+                            alpha = if (placeOpaque.value || (top != null && !detailSheetOnPhone)) 0f else reveal.value
+                        }
+                        .then(if (homeCovered && !closingPlace) Modifier.clearAndSetSemantics { } else Modifier),
+                ) {
+                    HomeTilesScreen(
+                        session = session,
+                        active = !homeCovered,
+                        restoreTarget = restoreFocusTarget,
+                        onRestored = { restoreFocusTarget = null },
+                        onTileRect = { k, r -> tileRects[k] = r },
+                        onOpenTile = { kind, rect ->
+                            if (rect != null) tileRects[kind] = rect
+                            lastOpenedOrigin = kind
+                            openPlace(sectionOf(kind))
+                        },
+                        onOpenLiveTab = { tab ->
+                            lastOpenedOrigin = TileKind.Live
+                            openPlace(Section.Live, liveTab = tab)
+                        },
+                        onOpenSettings = { openPlace(Section.Settings) },
+                    )
+                }
+            }
+
+            // Opened place growing out of its tile (Settings stays on ink ground).
+            if (placeOpen) {
+                val placeBg = if (phone && section == Section.Live) brand.tileLive else placeBackground(brand, section)
+                val placeFg = if (section == Section.Search) brand.tileSearchText else brand.text
+                val origin = tileOf(section)?.let { tileRects[it] }
+                val placeFocus = remember(section) { FocusRequester() }
+                val focusManager = LocalFocusManager.current
+                LaunchedEffect(section, top == null, closingPlace) {
+                    if (!phone && top == null && !closingPlace) {
+                        withFrameNanos { }
+                        runCatching { placeFocus.requestFocus() }
                     }
                 }
-                if (phone) BottomBar(section, open, badge = badge, unseen = notices.unseen)
+                val tvSplitPlace = !phone && (
+                    section == Section.Continue || section == Section.Suggestions ||
+                        section == Section.Movies || section == Section.Shows || section == Section.Saved
+                    )
+                CompositionLocalProvider(LocalCovered provides (top != null || closingPlace || covered)) {
+                    Box(
+                        Modifier
+                            .fillMaxSize()
+                            .then(
+                                if (top != null) {
+                                    Modifier.clearAndSetSemantics { }
+                                        .then(if (detailSheetOnPhone) Modifier else Modifier.graphicsLayer { alpha = 0f })
+                                } else {
+                                    Modifier
+                                        .focusProperties { onExit = { cancelFocusChange() } }
+                                        .focusRequester(placeFocus)
+                                        .onFocusChanged { if (it.isFocused) runCatching { focusManager.moveFocus(FocusDirection.Enter) } }
+                                        .focusable()
+                                },
+                            ),
+                    ) {
+                        key(section) {
+                            PlaceStage(
+                                title = section.label,
+                                background = placeBg,
+                                foreground = placeFg,
+                                originRect = origin,
+                                phone = phone,
+                                closing = closingPlace,
+                                slideDirection = slideDirection,
+                                showHeader = phone || (section != Section.Live && !tvSplitPlace),
+                                handlesBack = top == null,
+                                onOpaqueChange = { placeOpaque.value = it },
+                                bottomDockPadding = dockPadding,
+                                onRequestClose = { closingPlace = true },
+                                onClosed = { finishClosePlace() },
+                            ) {
+                                when (section) {
+                                    Section.Live -> LiveScreen(liveRequest) { liveRequest = null }
+                                    Section.Continue -> ContinueWatchingScreen()
+                                    Section.Suggestions -> SuggestionsScreen()
+                                    Section.Movies -> MoviesTab()
+                                    Section.Shows -> ShowsTab()
+                                    Section.Saved -> FavoritesScreen(kind = null)
+                                    Section.Search -> SearchScreen()
+                                    Section.Settings -> if (!session.locked || session.settingsUnlocked) SettingsScreen(session)
+                                    Section.Home -> {}
+                                }
+                            }
+                        }
+                    }
+                }
             }
-            }
-            // Favorites stays composed, hidden, under a title opened from it, as the tabs do, so Back
-            // finds the grid where it was (its scroll and the card it opened), not built afresh.
+
+            // Routes on top (Detail, Player, GuideCategories, Favorites, Collection).
+            // On phone, Detail is a sheet rising behind the dock so the dock remains reachable.
             val favorites = routes.lastOrNull { it is Route.Favorites } as Route.Favorites?
             if (favorites != null) {
                 val shown = top is Route.Favorites
                 ScreenOnTop(favorites, shown, phone) {
-                    androidx.compose.runtime.key(favorites) { FavoritesScreen(favorites.kind, covered = !shown) }
+                    key(favorites) { FavoritesScreen(favorites.kind, covered = !shown) }
                 }
             }
             if (top != null && top !is Route.Favorites) {
                 ScreenOnTop(top, shown = true, phone) {
                     when (top) {
-                        is Route.Detail -> androidx.compose.runtime.key(top) { DetailScreen(top.ref) }
-                        is Route.Player -> androidx.compose.runtime.key(top) { PlayerScreen(top.play, session) }
+                        is Route.Detail -> pages.SaveableStateProvider(routes.size) { DetailScreen(top.ref, originRect = top.originRect, bottomDockPadding = dockPadding) }
+                        is Route.Player -> key(top) {
+                            PlayerScreen(
+                                requested = top.play,
+                                onLeaveLive = {
+                                    lastOpenedOrigin = TileKind.Live
+                                    openPlace(Section.Home)
+                                    returns.intValue++
+                                },
+                                session = session,
+                                onOpenLiveTab = { tab ->
+                                    clearPages()
+                                    livePreview.release()
+                                    openPlace(Section.Live, liveTab = tab)
+                                },
+                            )
+                        }
                         Route.GuideCategories -> GuideCategoriesScreen()
                         is Route.Favorites -> {}
-                        is Route.Collection -> androidx.compose.runtime.key(top) { CollectionScreen(top.ref, top.name) }
+                        is Route.Collection -> pages.SaveableStateProvider(routes.size) { CollectionScreen(top.ref, top.name) }
                     }
+                }
+            }
+
+            // Keep the dock steady while a place opens over Home or closes back into its tile.
+            if (phone) {
+                PhoneDock(
+                    activeSection = if (closingPlace) Section.Home else section,
+                    presence = homeStore.presence(),
+                    visible = dockVisible,
+                    showLabels = showDockLabels,
+                    dockHeight = dockHeight,
+                    onSelect = { target ->
+                        if (target == Section.Live) {
+                            // The dock's Live TV opens the Channels page, not a channel.
+                            openPlace(Section.Live, fromDock = placeOpen, liveTab = "Channels")
+                        } else {
+                            openPlace(target, fromDock = placeOpen)
+                        }
+                    },
+                    modifier = Modifier.align(Alignment.BottomCenter).graphicsLayer { alpha = reveal.value },
+                )
+            }
+
+            // Phone in-app small player above Home, places and the dock.
+            if (phone && miniPlayer != null && top !is Route.Player) {
+                MiniPlayerOverlay(
+                    state = miniPlayer,
+                    topInset = 56.dp,
+                    bottomInset = if (dockVisible) dockPadding + 8.dp else 16.dp,
+                    onExpand = { expandedPlay ->
+                        nav.open(Route.Player(expandedPlay))
+                    },
+                )
+            }
+        }
+    }
+}
+
+private fun placeBackground(brand: Brand, section: Section): Color = when (section) {
+    Section.Continue -> brand.tileContinue
+    Section.Suggestions -> brand.tileSuggestions
+    Section.Movies -> brand.tileMovies
+    Section.Shows -> brand.tileShows
+    Section.Saved -> brand.tileSaved
+    Section.Search -> brand.tileSearch
+    Section.Live, Section.Settings, Section.Home -> brand.background
+}
+
+/**
+ * Phone dock: Home, Live TV, Movies, Shows, Saved, Search, each icon on a chip of its tile's
+ * color, with the active chip raised and underscored by a short line.
+ */
+@Composable
+private fun PhoneDock(
+    activeSection: Section,
+    presence: TilePresence,
+    visible: Boolean,
+    showLabels: Boolean,
+    dockHeight: Dp,
+    onSelect: (Section) -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val brand = LocalBrand.current
+    val context = LocalContext.current
+    val reduceMotion = remember(context) { isReduceMotion(context) }
+    val density = LocalDensity.current
+    val hideOffsetPx = with(density) { (dockHeight + 48.dp).toPx() }
+    val slide = remember { Animatable(if (visible) 0f else 1f) }
+    LaunchedEffect(visible, reduceMotion) {
+        val target = if (visible) 0f else 1f
+        if (reduceMotion) slide.snapTo(target)
+        else slide.animateTo(target, TileMotion.springSpec(0.36f))
+    }
+
+    val items = remember(presence) { dockItems(presence) }
+    Row(
+        modifier
+            .fillMaxWidth()
+            .graphicsLayer {
+                translationY = slide.value * hideOffsetPx
+                alpha = (1f - slide.value * 0.4f).coerceIn(0f, 1f)
+            }
+            .background(brand.background)
+            .navigationBarsPadding()
+            .height(dockHeight)
+            .padding(horizontal = 4.dp)
+            .then(if (!visible) Modifier.clearAndSetSemantics { } else Modifier)
+            .testTag("phone.dock"),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        items.forEach { s ->
+            val on = s == activeSection
+            val chipBg = when (s) {
+                Section.Home -> brand.surfaceRaised
+                Section.Live -> brand.tileLive
+                Section.Movies -> brand.tileMovies
+                Section.Shows -> brand.tileShows
+                Section.Saved -> brand.tileSaved
+                Section.Search -> brand.tileSearch
+                else -> brand.surfaceRaised
+            }
+            val chipFg = if (s == Section.Search) brand.tileSearchText else brand.text
+            val icon = when (s) {
+                Section.Home -> Icons.Outlined.Home
+                Section.Live -> Icons.Outlined.LiveTv
+                Section.Movies -> Icons.Outlined.Movie
+                Section.Shows -> Icons.Outlined.VideoLibrary
+                Section.Saved -> Icons.Outlined.BookmarkBorder
+                else -> Icons.Outlined.Search
+            }
+            val lift = remember { Animatable(if (on) 1f else 0f) }
+            LaunchedEffect(on, reduceMotion) {
+                val target = if (on) 1f else 0f
+                if (reduceMotion) lift.snapTo(target)
+                else lift.animateTo(target, TileMotion.springSpec(0.22f))
+            }
+            val liftYPx = with(density) { 3.dp.toPx() }
+
+            Box(
+                Modifier
+                    .weight(1f)
+                    .fillMaxHeight()
+                    .clickable(
+                        interactionSource = remember { MutableInteractionSource() },
+                        indication = null,
+                        role = Role.Tab,
+                        enabled = visible,
+                        onClick = { onSelect(s) },
+                    )
+                    .semantics(mergeDescendants = true) {
+                        role = Role.Tab
+                        selected = on
+                        contentDescription = s.label
+                    }
+                    .testTag("dock.${s.name.lowercase()}"),
+                contentAlignment = Alignment.Center,
+            ) {
+                Column(
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.Center,
+                ) {
+                    Box(
+                        Modifier
+                            .size(width = 46.dp, height = 32.dp)
+                            .graphicsLayer {
+                                val f = lift.value
+                                translationY = -liftYPx * f
+                                val sc = 1f + 0.12f * f
+                                scaleX = sc
+                                scaleY = sc
+                            }
+                            .clip(RoundedCornerShape(10.dp))
+                            .background(chipBg),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Icon(icon, contentDescription = null, tint = chipFg, modifier = Modifier.size(20.dp))
+                    }
+                    if (showLabels) {
+                        Spacer(Modifier.height(4.dp))
+                        Text(
+                            s.label,
+                            fontFamily = Bricolage,
+                            fontWeight = FontWeight.SemiBold,
+                            fontSize = 12.sp,
+                            color = brand.text,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
+                }
+                if (on) {
+                    Box(
+                        Modifier
+                            .align(Alignment.BottomCenter)
+                            .padding(bottom = 2.dp)
+                            .size(width = 22.dp, height = 3.dp)
+                            .clip(RoundedCornerShape(2.dp))
+                            .background(brand.focus),
+                    )
                 }
             }
         }
@@ -377,219 +1001,33 @@ private fun SignedIn(session: Session) {
 }
 
 /**
- * A screen on top of the tabs ([shown]), or one kept composed but hidden under another (Favorites
- * under a title opened from it): neither drawn, read out nor touched.
+ * A screen on top of the base layer ([shown]), or one kept composed but hidden under another
+ * (Favorites under a title opened from it): neither drawn, read out nor touched.
  */
 @Composable
 private fun ScreenOnTop(route: Route, shown: Boolean, phone: Boolean, content: @Composable () -> Unit) {
-    // A screen on top keeps the remote to itself: focus never wanders to the tabs under it.
-    // Focus moves here at once, so the remote never acts on the hidden tabs while it loads.
     val screenFocus = remember(route) { FocusRequester() }
     LaunchedEffect(route, shown) { if (shown) runCatching { screenFocus.requestFocus() } }
-    // The box itself never keeps focus: holding it, no key reached the screen inside and
-    // D-pad moves were all canceled, so the remote went dead on a real TV box.
-    // Focus that lands on it goes on into the screen (a kept screen's focusRestorer: the card it opened).
     val focusManager = LocalFocusManager.current
-    // A phone's detail page keeps clear of the status and navigation bars; the player takes the whole screen.
-    val insets = if (phone && (route is Route.Detail || route is Route.GuideCategories || route is Route.Favorites || route is Route.Collection)) Modifier.background(LocalBrand.current.background).systemBarsPadding() else Modifier
-    // It takes every touch too: the tabs under it are only transparent, so a tap on an empty
-    // part of the screen on top would otherwise reach a hidden card or the bottom bar.
+    val insets = if (phone && (route is Route.GuideCategories || route is Route.Favorites || route is Route.Collection)) {
+        Modifier.background(LocalBrand.current.background).systemBarsPadding()
+    } else {
+        Modifier
+    }
     Box(
         if (shown) {
-            Modifier.fillMaxSize().then(insets).pointerInput(Unit) { awaitPointerEventScope { while (true) awaitPointerEvent() } }
-                .focusProperties { onExit = { cancelFocusChange() } }.focusRequester(screenFocus)
+            Modifier.fillMaxSize().then(insets)
+                .pointerInput(Unit) { awaitPointerEventScope { while (true) awaitPointerEvent() } }
+                .focusProperties { onExit = { cancelFocusChange() } }
+                .focusRequester(screenFocus)
                 .onFocusChanged { if (it.isFocused) runCatching { focusManager.moveFocus(FocusDirection.Enter) } }
                 .focusable()
         } else {
             Modifier.fillMaxSize().then(insets).clearAndSetSemantics { }.graphicsLayer { alpha = 0f }
         },
-    ) { content() }
+    ) { CompositionLocalProvider(LocalCovered provides !shown, content = content) }
 }
-
-@Composable
-private fun TopBar(
-    session: Session, section: Section, open: (Section) -> Unit, tabFocus: FocusRequester, contentFocus: FocusRequester, onFocusChanged: (Boolean) -> Unit,
-    badge: String? = null, unseen: Int = 0,
-) {
-    val brand = LocalBrand.current
-    val tab = PILL.indexOf(section)
-    // The pill's tab with the remote's focus: the pill follows it while the row has focus.
-    var focusedTab by remember { mutableIntStateOf(tab.coerceAtLeast(0)) }
-    Row(
-        Modifier.fillMaxWidth().padding(start = Gutter, end = Gutter, top = 20.dp, bottom = 4.dp).onFocusChanged { onFocusChanged(it.hasFocus) },
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        Image(painterResource(brand.wordmark), contentDescription = "Reeltinee", modifier = Modifier.height(30.dp))
-        Spacer(Modifier.width(28.dp))
-        TabRow(
-            selectedTabIndex = tab.coerceAtLeast(0),
-            modifier = Modifier.focusRequester(tabFocus).focusRestorer().testTag("topbar.pill"),
-            indicator = { positions, focused ->
-                // Search or Settings open: no pill under the tabs until the remote is on them.
-                if (focused || tab >= 0) {
-                    TabRowDefaults.PillIndicator(
-                        currentTabPosition = positions[pillTab(tab.coerceAtLeast(0), focusedTab, focused).coerceIn(positions.indices)],
-                        doesTabRowHaveFocus = focused,
-                        activeColor = brand.focus,
-                        inactiveColor = brand.surfaceRaised,
-                    )
-                }
-            },
-        ) {
-            PILL.forEachIndexed { i, t ->
-                Tab(
-                    selected = i == tab,
-                    // Each tab, not the row: a focus search starts from the focused tab.
-                    modifier = Modifier.focusProperties { down = contentFocus }.onFocusChanged { if (it.isFocused) focusedTab = i },
-                    // A tab opens on OK, not on focus, so passing along the bar reloads nothing.
-                    onFocus = {},
-                    onClick = { open(t) },
-                    colors = TabDefaults.pillIndicatorTabColors(
-                        contentColor = brand.textMuted,
-                        selectedContentColor = brand.text,
-                        focusedContentColor = brand.background,
-                        focusedSelectedContentColor = brand.background,
-                    ),
-                ) {
-                    // Words only: the four fit with room for Search, who's watching and Settings.
-                    if (t == Section.Home && badge != null) {
-                        Row(
-                            Modifier.padding(horizontal = 16.dp, vertical = 6.dp).clearAndSetSemantics { contentDescription = homeTabDescription(unseen) },
-                            verticalAlignment = Alignment.CenterVertically,
-                        ) {
-                            Text(t.label, style = MaterialTheme.typography.labelLarge)
-                            Spacer(Modifier.width(6.dp))
-                            CountBadge(badge)
-                        }
-                    } else {
-                        Text(t.label, style = MaterialTheme.typography.labelLarge, modifier = Modifier.padding(horizontal = 16.dp, vertical = 6.dp))
-                    }
-                }
-            }
-        }
-        Spacer(Modifier.weight(1f))
-        // On their own at the right: Search, who's watching, Settings. They open on OK, not on focus.
-        BarButton("Search", section == Section.Search, Modifier.focusProperties { down = contentFocus }) { open(Section.Search) }
-        Spacer(Modifier.width(12.dp))
-        SwitchPersonButton(session, Modifier.focusProperties { down = contentFocus }.testTag("topbar.person"))
-        Spacer(Modifier.width(12.dp))
-        BarButton("Settings", section == Section.Settings, Modifier.focusProperties { down = contentFocus }) { open(Section.Settings) }
-    }
-    // The tabs are laid out a frame or so after the bar (TabRow composes them as it measures),
-    // and until then the buttons at the right are the bar's only focusables, so the window's first
-    // focus lands there. Ask again each frame until the tabs take it.
-    LaunchedEffect(Unit) {
-        repeat(10) {
-            if (runCatching { tabFocus.requestFocus() }.getOrDefault(false)) return@LaunchedEffect
-            withFrameNanos { }
-        }
-    }
-}
-
-/** Search or Settings at the right of the TV's bar: a round icon button, filled while its place is open. */
-@Composable
-private fun BarButton(label: String, open: Boolean, modifier: Modifier = Modifier, onClick: () -> Unit) {
-    val brand = LocalBrand.current
-    var focused by remember { androidx.compose.runtime.mutableStateOf(false) }
-    Box(
-        modifier.size(44.dp).clip(RoundedCornerShape(50)).background(if (focused) brand.focus else if (open) brand.surfaceRaised else Color.Transparent)
-            .onFocusChanged { focused = it.isFocused }
-            .clickable(remember { androidx.compose.foundation.interaction.MutableInteractionSource() }, indication = null, role = Role.Button, onClick = onClick)
-            .semantics { contentDescription = label; selected = open }.testTag("topbar.$label"),
-        contentAlignment = Alignment.Center,
-    ) {
-        Icon(
-            if (label == "Search") Icons.Outlined.Search else Icons.Outlined.Settings, contentDescription = null,
-            tint = if (focused) brand.background else if (open) brand.text else brand.textMuted, modifier = Modifier.size(22.dp),
-        )
-    }
-}
-
-/** A phone's header: the wordmark below the status bar, then search, the person watching and Settings. */
-@Composable
-private fun PhoneHeader(session: Session, section: Section, open: (Section) -> Unit) {
-    val brand = LocalBrand.current
-    Row(Modifier.fillMaxWidth().statusBarsPadding().padding(start = Gutter, end = Gutter, top = 8.dp, bottom = 4.dp), verticalAlignment = Alignment.CenterVertically) {
-        Image(painterResource(brand.wordmark), contentDescription = "Reeltinee", modifier = Modifier.height(26.dp))
-        Spacer(Modifier.weight(1f))
-        for (s in listOf(Section.Search, Section.Settings)) {
-            if (s == Section.Settings) { PhonePersonButton(session); Spacer(Modifier.width(12.dp)) }
-            val on = section == s
-            Box(
-                Modifier.size(40.dp).clip(RoundedCornerShape(50)).background(if (on) brand.surfaceRaised else Color.Transparent).tap { open(s) }
-                    .semantics { contentDescription = s.label; role = Role.Button; selected = on },
-                contentAlignment = Alignment.Center,
-            ) {
-                Icon(if (s == Section.Search) Icons.Outlined.Search else Icons.Outlined.Settings, contentDescription = null, tint = if (on) brand.text else brand.textMuted, modifier = Modifier.size(22.dp))
-            }
-            if (s == Section.Search) Spacer(Modifier.width(12.dp))
-        }
-    }
-}
-
-/** A phone's tabs: the pill's four places, along the bottom under a thumb. */
-@Composable
-private fun BottomBar(section: Section, open: (Section) -> Unit, badge: String? = null, unseen: Int = 0) {
-    val brand = LocalBrand.current
-    Row(
-        Modifier.fillMaxWidth().background(brand.surface).navigationBarsPadding().height(64.dp),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        PILL.forEach { s ->
-            val on = s == section
-            val icon = when (s) {
-                Section.Home -> Icons.Outlined.Home
-                Section.Live -> Icons.Outlined.LiveTv
-                Section.Movies -> Icons.Outlined.Movie
-                else -> Icons.Outlined.VideoLibrary
-            }
-            // The Home tab with a badge reads "Home, 2 new for you" instead of its label and count.
-            val badged = s == Section.Home && badge != null
-            Column(
-                Modifier.weight(1f).fillMaxHeight().tap { open(s) }
-                    .semantics(mergeDescendants = true) {
-                        role = Role.Tab; selected = on
-                        if (badged) contentDescription = homeTabDescription(unseen)
-                    },
-                horizontalAlignment = Alignment.CenterHorizontally,
-                verticalArrangement = Arrangement.Center,
-            ) {
-                val inner = if (badged) Modifier.clearAndSetSemantics { } else Modifier
-                Box(inner) {
-                    Box(
-                        Modifier.clip(RoundedCornerShape(16.dp)).background(if (on) brand.surfaceRaised else Color.Transparent).padding(horizontal = 18.dp, vertical = 4.dp),
-                    ) { Icon(icon, contentDescription = null, tint = if (on) brand.text else brand.textMuted, modifier = Modifier.size(22.dp)) }
-                    if (badged) badge?.let { CountBadge(it, Modifier.align(Alignment.TopEnd)) }
-                }
-                Spacer(Modifier.height(2.dp))
-                Text(s.label, style = MaterialTheme.typography.labelSmall.copy(letterSpacing = 0.sp), color = if (on) brand.text else brand.textMuted, maxLines = 1, modifier = inner)
-            }
-        }
-    }
-}
-
-/** A small count on a tab ("3", "9+"): what's new for the person there. */
-@Composable
-private fun CountBadge(text: String, modifier: Modifier = Modifier) {
-    val brand = LocalBrand.current
-    Box(
-        modifier.height(18.dp).clip(RoundedCornerShape(9.dp)).background(brand.action).padding(horizontal = 5.dp),
-        contentAlignment = Alignment.Center,
-    ) {
-        Text(text, style = MaterialTheme.typography.labelSmall.copy(letterSpacing = 0.sp), color = brand.actionText, maxLines = 1)
-    }
-}
-
-/**
- * Where the top bar's pill sits. While the row has focus it's under the
- * focused tab, the only one whose label is drawn for the pill (dark text on
- * brand.focus). Otherwise it's under the open tab. With the pill under the
- * open tab while focus moved on, the focused label was dark on no pill and
- * the open one cream on cream: both vanished.
- */
-internal fun pillTab(selected: Int, focused: Int, rowHasFocus: Boolean): Int = if (rowHasFocus) focused else selected
 
 /** Runs [block], handing a failure to the screen's error state and a lost sign-in to the app. */
 suspend fun <T> Nav.load(block: suspend () -> T): Result<T> =
     runCatching { block() }.onFailure { if (it is kotlinx.coroutines.CancellationException) throw it; onError(it) }
-

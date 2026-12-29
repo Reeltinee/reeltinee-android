@@ -3,6 +3,7 @@ package io.github.reeltinee.app.ui.screens
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.focusGroup
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -20,6 +21,8 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyRow
+import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -40,6 +43,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
@@ -62,10 +66,14 @@ import androidx.compose.ui.input.key.type
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.role
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
@@ -82,9 +90,14 @@ import io.github.reeltinee.app.api.GuideRow
 import io.github.reeltinee.app.ui.ArtSize
 import io.github.reeltinee.app.ui.ChoiceButton
 import io.github.reeltinee.app.ui.ChoiceDialog
+import io.github.reeltinee.app.ui.DesignTokens
 import io.github.reeltinee.app.ui.Format
 import io.github.reeltinee.app.ui.Gutter
 import io.github.reeltinee.app.ui.LiveBadge
+import io.github.reeltinee.app.ui.CardTitle
+import io.github.reeltinee.app.ui.HighlightedTitle
+import io.github.reeltinee.app.ui.rememberCardHighlight
+import io.github.reeltinee.app.ui.trackCard
 import io.github.reeltinee.app.ui.LocalBrand
 import io.github.reeltinee.app.ui.LocalCovered
 import io.github.reeltinee.app.ui.LocalNav
@@ -108,15 +121,170 @@ private const val SAVED_REST_MS = 800L
 private const val HIDDEN_ROW = "\u0000hidden"
 internal const val PREVIEW_IDLE_MS = 20L * 60 * 1000
 
-/** The side column's entries: Favorites and Recently watched (kept by the app), All channels, then the categories. */
+/** Personal rows in the member’s order, All channels, then guide categories. */
 internal data class CategoryEntry(val id: String?, val name: String, val count: Int?, val icon: String? = null)
 
-internal fun categoryEntries(tv: List<Category>, favorites: Int, recent: Int): List<CategoryEntry> = buildList {
-    add(CategoryEntry(LiveTv.FAVORITES, "Favorites", favorites, "star"))
-    if (recent > 0) add(CategoryEntry(LiveTv.RECENT, "Recently watched", recent, "recent"))
+internal fun categoryEntries(
+    tv: List<Category>, favorites: Int, recent: Int, yours: Int = 0, order: List<String> = HomeRowOrder.DEFAULT,
+): List<CategoryEntry> = buildList {
+    for (id in order) when (id) {
+        HomeRowOrder.FAVORITE_CHANNELS -> add(CategoryEntry(LiveTv.FAVORITES, "Saved", favorites, "star"))
+        HomeRowOrder.RECENT_CHANNELS -> if (recent > 0) add(CategoryEntry(LiveTv.RECENT, "Recently watched", recent, "recent"))
+        HomeRowOrder.YOUR_CHANNELS -> if (yours > 0) add(CategoryEntry(LiveTv.YOURS, "Your channels", yours))
+    }
     // No count: a channel can be in several categories, or in none.
     add(CategoryEntry(null, "All channels", null))
     tv.distinctBy { it.id }.forEach { add(CategoryEntry(it.id, it.name, it.items)) }
+}
+
+/**
+ * Phone now-and-next channel list on ink: wide program thumbnail with progress bar, bold program
+ * title (or channel name when there is no guide data), channel number & name, time left, and
+ * channel logo on the right. Used both as the phone Live TV Channels page and beneath the video
+ * while watching live TV on a phone.
+ */
+@Composable
+fun PhoneChannelsScreen(
+    openGuide: () -> Unit = {},
+    currentChannelRef: String? = null,
+    openedLineup: List<Channel>? = null,
+    onMore: (() -> Unit)? = null,
+    embedded: Boolean = false,
+    onPickChannel: ((Channel, List<Channel>) -> Unit)? = null,
+) {
+    val tv = LocalLiveTv.current ?: return
+    val nav = LocalNav.current
+    val brand = LocalBrand.current
+    LaunchedEffect(tv, embedded) { if (!embedded) tv.start() }
+    var now by remember { mutableStateOf(Instant.now()) }
+    LaunchedEffect(Unit) { while (true) { delay(30_000); now = Instant.now(); tv.freshen(now) } }
+
+    val entries = tv.entries
+    val rows = remember(tv.rows, openedLineup) {
+        openedLineup?.map { ch -> GuideRow(ch, listOfNotNull(ch.now)) } ?: tv.rows
+    }
+    val lineup = remember(rows, now) { openedLineup ?: tv.lineup(now) }
+    fun watch(ch: Channel) {
+        if (onPickChannel != null) onPickChannel(ch, lineup)
+        else nav.open(Route.Player(Play.Live(ch, lineup, fromChannels = true)))
+    }
+    var schedule by remember { mutableStateOf<Channel?>(null) }
+    schedule?.let { channel ->
+        val source = if (embedded) ChannelLineup.fixed(lineup) else tv.snapshot()
+        ChannelSchedule(channel, source, dismiss = { schedule = null }, watch = { watch(channel) })
+    }
+    val listState = rememberLazyListState()
+    LaunchedEffect(listState, rows?.size, onMore) {
+        val count = rows?.size ?: return@LaunchedEffect
+        snapshotFlow { listState.layoutInfo.visibleItemsInfo.lastOrNull()?.index ?: 0 }.collect { last ->
+            if (last >= count - 8) {
+                if (embedded) onMore?.invoke() else tv.loadMore()
+            }
+        }
+    }
+
+    Column(Modifier.fillMaxSize().background(brand.background).testTag("phone.channels")) {
+        if (!embedded && entries.size > 1) {
+            LazyRow(
+                contentPadding = PaddingValues(horizontal = 16.dp, vertical = 6.dp),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                // Recently watched can arrive ahead of Saved. Anchor the strip by position
+                // so the first chip stays visible as the initial requests finish.
+                items(entries) { e ->
+                    CategoryChip(e.name, e.id == tv.category) { tv.choose(e.id) }
+                }
+            }
+        }
+        if (!embedded && tv.loadFailed) {
+            LiveLoadError(tv.message.orEmpty()) { tv.refresh() }
+            return@Column
+        }
+        if (rows.isNullOrEmpty()) {
+            Box(Modifier.fillMaxSize().padding(24.dp), contentAlignment = Alignment.TopCenter) {
+                Text(tv.message ?: "Loading…", style = MaterialTheme.typography.bodyMedium, color = brand.textMuted)
+            }
+            return@Column
+        }
+        val shown = remember(rows, currentChannelRef, embedded) {
+            if (embedded && currentChannelRef != null) rows.filterNot { it.channel.ref == currentChannelRef } else rows
+        }
+        LazyColumn(
+            state = listState,
+            modifier = Modifier.fillMaxSize(),
+            contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 6.dp, bottom = 28.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+            items(shown, key = { it.channel.ref }) { row ->
+                val on = LiveTv.on(row, now)
+                val channelLine = listOfNotNull(row.channel.numberText, row.channel.title).joinToString(" ")
+                val primaryTitle = on?.title ?: row.channel.title
+                val timeLine = on?.let { LiveTv.minutesLeft(it, now) } ?: "Live"
+                val highlight = rememberCardHighlight()
+                val thumb = on?.backdrop ?: on?.image ?: row.channel.image
+                Row(
+                    Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(10.dp))
+                        .trackCard(highlight)
+                        .combinedClickable(
+                            role = Role.Button,
+                            onClickLabel = "Watch ${row.channel.title}",
+                            onLongClickLabel = "Channel schedule",
+                            onLongClick = { schedule = row.channel },
+                            onClick = { watch(row.channel.copy(now = on)) },
+                        )
+                        .padding(vertical = 2.dp)
+                        .semantics(mergeDescendants = true) {
+                            contentDescription = "$primaryTitle, $channelLine, $timeLine"
+                        }
+                        .testTag("phone.channel.${row.channel.ref}"),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Box(
+                        Modifier
+                            .width(108.dp)
+                            .aspectRatio(16f / 9f)
+                            .clip(RoundedCornerShape(DesignTokens.pictureRadiusPhone))
+                            .background(brand.surfaceRaised),
+                    ) {
+                        RemoteImage(thumb, Modifier.fillMaxSize(), ContentScale.Crop, size = ArtSize.Wide)
+                        if (on != null) {
+                            Box(
+                                Modifier
+                                    .align(Alignment.BottomStart)
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 6.dp, vertical = 5.dp)
+                                    .height(3.dp)
+                                    .clip(RoundedCornerShape(2.dp))
+                                    .background(androidx.compose.ui.graphics.Color.White.copy(alpha = 0.28f)),
+                            ) {
+                                Box(
+                                    Modifier
+                                        .fillMaxHeight()
+                                        .fillMaxWidth(LiveTv.progress(on, now))
+                                        .background(brand.text),
+                                )
+                            }
+                        }
+                    }
+                    Spacer(Modifier.width(12.dp))
+                    Column(Modifier.weight(1f)) {
+                        CardTitle(primaryTitle, brand.text, highlight)
+                        Spacer(Modifier.height(2.dp))
+                        HighlightedTitle(channelLine, brand.textMuted, false, 13.sp,
+                            weight = FontWeight.Medium, spokenByParent = true)
+                        HighlightedTitle(timeLine, brand.textMuted, false, 12.5.sp,
+                            weight = FontWeight.Medium, spokenByParent = true)
+                    }
+                    Spacer(Modifier.width(10.dp))
+                    Box(Modifier.size(40.dp, 28.dp), contentAlignment = Alignment.Center) {
+                        RemoteImage(row.channel.image, Modifier.fillMaxSize(), ContentScale.Fit, size = ArtSize.Logo)
+                    }
+                }
+            }
+        }
+    }
 }
 
 /** Whether [list] is in name order (the server's own order with nothing saved). */
@@ -130,7 +298,7 @@ internal fun sortedByName(list: List<Category>): Boolean {
  * counts), the chosen one's channels in the middle (number, logo, what's on, minutes left, a
  * thin progress line), and a live preview of the channel focus rests on at the right, with its
  * story and what's next. Select on the preview, or on the channel again, goes fullscreen on the
- * same player; Back comes back to it still playing. Categories are arranged here with the D-pad.
+ * same player; Back restores focus with the tuner released. Categories are arranged here with the D-pad.
  */
 @Composable
 fun LiveChannelsScreen(openGuide: () -> Unit) {
@@ -165,6 +333,7 @@ fun LiveChannelsScreen(openGuide: () -> Unit) {
     // Only a category chosen with Select takes focus to its channels: opening Live TV leaves it where it was.
     var focusChannels by remember { mutableStateOf(false) }
     var arranging by remember { mutableStateOf(false) }
+    var editorNavigated by remember(arranging) { mutableStateOf(false) }
     var afterArrange by remember { mutableStateOf(false) }
     var sideFocused by remember { mutableStateOf(false) }
     val categoriesFocus = remember { FocusRequester() }
@@ -176,12 +345,18 @@ fun LiveChannelsScreen(openGuide: () -> Unit) {
         runCatching { categoriesFocus.requestFocus() }
     }
     var favoriteFor by remember { mutableStateOf<GuideRow?>(null) }
+    var scheduleFor by remember { mutableStateOf<GuideRow?>(null) }
     var sortChoice by remember { mutableStateOf(false) }
 
     val rows = tv.rows
     fun rowOf(ref: String?) = rows?.firstOrNull { it.channel.ref == ref }
     // The preview tunes once focus rests on a channel; a 20-minute rest with no move stops it.
-    LaunchedEffect(tv, preview) {
+    val covered = LocalCovered.current
+    LaunchedEffect(tv, preview, covered) {
+        if (covered) {
+            preview.stop()
+            return@LaunchedEffect
+        }
         snapshotFlow { focusRef.value to wake.intValue }.collectLatest { (ref, _) ->
             if (ref != null) {
                 delay(PREVIEW_REST_MS)
@@ -193,8 +368,12 @@ fun LiveChannelsScreen(openGuide: () -> Unit) {
             preview.stop()
         }
     }
-    // The preview stops when Live TV is left, or when the app goes to the background.
-    DisposableEffect(preview) { onDispose { preview.stop() } }
+    // Channels stays composed under fullscreen playback. Returning focus or resuming the app
+    // is still the same visit, so neither clears Leave.
+    DisposableEffect(preview) {
+        preview.enterChannels()
+        onDispose { preview.stop() }
+    }
     val lifecycle = LocalLifecycleOwner.current.lifecycle
     DisposableEffect(lifecycle, preview) {
         val observer = LifecycleEventObserver { _, e ->
@@ -233,8 +412,9 @@ fun LiveChannelsScreen(openGuide: () -> Unit) {
     }
     // A chosen category's first rows: focus goes to its first channel.
     LaunchedEffect(tv.loads) {
-        if (!focusChannels || tv.rows.isNullOrEmpty()) return@LaunchedEffect
+        if (!focusChannels) return@LaunchedEffect
         focusChannels = false
+        if (tv.rows.isNullOrEmpty()) return@LaunchedEffect
         withFrameNanos { }
         runCatching { firstChannel.requestFocus() }
     }
@@ -245,7 +425,7 @@ fun LiveChannelsScreen(openGuide: () -> Unit) {
     LaunchedEffect(tv.loads) { tv.rows?.let { r -> prefetchArt(context, services, r.take(40).map { it.channel.image }, ArtSize.Logo) } }
 
     fun expand(row: GuideRow) {
-        preview.tune(row.channel)
+        preview.tune(row.channel, selected = true)
         // Set before the player's first frame, so nothing stops the decoder it borrows on the way.
         preview.expanded = true
         shownRef = row.channel.ref
@@ -255,7 +435,15 @@ fun LiveChannelsScreen(openGuide: () -> Unit) {
     Row(
         // Down from the Channels | Guide chips lands on the channels. Not a focusRestorer: that sent
         // every focus request from outside (a Move tool, the categories) to its saved channel instead.
-        Modifier.fillMaxSize().padding(start = Gutter, end = 24.dp, top = 8.dp).focusProperties {
+        Modifier.fillMaxSize().padding(start = Gutter, end = 24.dp, top = 8.dp).onPreviewKeyEvent { event ->
+            if (event.type == KeyEventType.KeyDown && event.key in listOf(
+                    Key.DirectionUp, Key.DirectionDown, Key.DirectionLeft, Key.DirectionRight, Key.DirectionCenter,
+                )) {
+                if (arranging) editorNavigated = true
+                preview.navigating()
+            }
+            false
+        }.focusProperties {
             onEnter = {
                 if (requestedFocusDirection == FocusDirection.Down && !tv.rows.isNullOrEmpty() &&
                     runCatching { firstChannel.requestFocus() }.getOrDefault(false)) cancelFocusChange()
@@ -265,15 +453,24 @@ fun LiveChannelsScreen(openGuide: () -> Unit) {
     ) {
         Column(Modifier.width(212.dp).fillMaxHeight().onFocusChanged { sideFocused = it.hasFocus }.focusGroup()) {
             if (arranging) {
-                ArrangeColumn(editor, inside = sideFocused, onDone = { arranging = false; afterArrange = true })
+                ArrangeColumn(editor, inside = sideFocused, navigated = editorNavigated, onDone = { arranging = false; afterArrange = true })
             } else {
                 SideColumn(
                     tv = tv, editable = editor.supported == true,
                     onSort = { sortChoice = true },
                     onGuide = { preview.stop(); openGuide() },
                     onUpdate = { tv.refresh(reloadRows = true); focusChannels = false },
-                    onCategoryRest = { tv.choose(it) },
-                    onChoose = { focusChannels = true; if (it == tv.category && !tv.rows.isNullOrEmpty()) runCatching { firstChannel.requestFocus() } else tv.choose(it) },
+                    onCategoryRest = {
+                        if (it != tv.category) {
+                            focusChannels = false
+                            tv.choose(it)
+                        }
+                    },
+                    onChoose = {
+                        focusChannels = it != tv.category || tv.rows == null
+                        if (focusChannels) tv.choose(it)
+                        else if (!tv.rows.isNullOrEmpty()) runCatching { firstChannel.requestFocus() }
+                    },
                     onArrange = { arranging = true },
                     categoriesFocus = categoriesFocus,
                 )
@@ -281,9 +478,13 @@ fun LiveChannelsScreen(openGuide: () -> Unit) {
         }
         ChannelList(
             rows = rows, message = tv.message, now = now, firstChannel = firstChannel, channelFocus = channelFocus,
+            onRetry = if (tv.loadFailed) ({ focusChannels = true; tv.refresh() }) else null,
             restoreTo = restoreTo, onRestored = { restoreTo = null },
             playing = preview.channel?.ref,
-            onFocus = { focusRef.value = it.channel.ref },
+            onFocus = {
+                if (restoreTo == null) preview.focused(it.channel.ref)
+                focusRef.value = it.channel.ref
+            },
             onSelect = { row -> expand(row) },
             onHold = { favoriteFor = it },
             onNearEnd = { tv.loadMore() },
@@ -296,13 +497,20 @@ fun LiveChannelsScreen(openGuide: () -> Unit) {
         )
     }
 
+    scheduleFor?.let { row ->
+        ChannelSchedule(row.channel, tv.snapshot(), dismiss = { scheduleFor = null }, watch = { expand(row) })
+    }
     favoriteFor?.let { row ->
         val first = remember { FocusRequester() }
         val on = row.channel.ref in tv.favorites
         ChoiceDialog(row.channel.title, { favoriteFor = null }) {
-            ChoiceButton(if (on) "Remove from Favorites" else "Add to Favorites", first) {
+            ChoiceButton(if (on) "Remove from Saved" else "Save", first) {
                 favoriteFor = null
                 scope.launch { nav.load { client.setFavorite(row.channel.ref, !on) }.onSuccess { tv.refresh(reloadRows = tv.category == LiveTv.FAVORITES) } }
+            }
+            ChoiceButton("Channel schedule") {
+                favoriteFor = null
+                scheduleFor = row
             }
             ChoiceButton("Cancel") { favoriteFor = null }
         }
@@ -338,8 +546,8 @@ private fun androidx.compose.foundation.layout.ColumnScope.SideColumn(
     SideButton("TV Guide", Icons.Outlined.GridView, detail = "What's on, and catch-up", onClick = onGuide, tag = "channels.guide")
     SideButton("Update channels", Icons.Outlined.Refresh, onClick = onUpdate, tag = "channels.update")
     Spacer(Modifier.height(8.dp))
-    SectionLabel("CATEGORIES")
-    val entries = remember(tv.categories, tv.favorites.size, tv.recent.size) { categoryEntries(tv.categories, tv.favorites.size, tv.recent.size) }
+    SectionLabel("Categories")
+    val entries = tv.entries
     // Focus resting on a category shows its channels; Select also takes focus to them.
     val rest = remember { mutableStateOf<String?>(null) }
     val resting = remember { mutableStateOf(false) }
@@ -367,7 +575,8 @@ private fun androidx.compose.foundation.layout.ColumnScope.SideColumn(
                     "recent" -> Icon(Icons.Outlined.History, null, Modifier.size(16.dp))
                 }
                 if (e.icon != null) Spacer(Modifier.width(6.dp))
-                Text(e.name, style = MaterialTheme.typography.bodyMedium, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
+                HighlightedTitle(e.name, brand.text, resting.value && rest.value == e.id,
+                    MaterialTheme.typography.bodyMedium.fontSize, modifier = Modifier.weight(1f))
                 e.count?.let { Text("$it", style = MaterialTheme.typography.bodySmall, color = brand.textMuted) }
             }
         }
@@ -381,7 +590,7 @@ private fun androidx.compose.foundation.layout.ColumnScope.SideColumn(
  * saved as it is made (GuideCategoryEditor: the newest wins, a failure puts back the server's).
  */
 @Composable
-private fun androidx.compose.foundation.layout.ColumnScope.ArrangeColumn(editor: GuideCategoryEditor, inside: Boolean, onDone: () -> Unit) {
+private fun androidx.compose.foundation.layout.ColumnScope.ArrangeColumn(editor: GuideCategoryEditor, inside: Boolean, navigated: Boolean, onDone: () -> Unit) {
     val brand = LocalBrand.current
     LaunchedEffect(editor) { editor.load() }
     val saved = editor.list
@@ -409,12 +618,13 @@ private fun androidx.compose.foundation.layout.ColumnScope.ArrangeColumn(editor:
     }
     // Focus inside the arrange column. The Sort dialog closing puts focus back where it was (the
     // Sort button, gone now) a frame or two later, so entry keeps asking until focus stays here.
-    LaunchedEffect(saved != null) {
-        if (saved == null) return@LaunchedEffect
+    val insideNow by rememberUpdatedState(inside)
+    LaunchedEffect(saved != null, navigated) {
+        if (saved == null || navigated) return@LaunchedEffect
         var settled = 0
         repeat(30) {
             withFrameNanos { }
-            if (inside) { if (++settled >= 3) return@LaunchedEffect; return@repeat }
+            if (insideNow) { if (++settled >= 3) return@LaunchedEffect; return@repeat }
             settled = 0
             // Every category hidden: no Move to start on, so the Hidden row.
             val ok = runCatching { firstTool.requestFocus() }.map { it != false }.getOrDefault(false)
@@ -451,7 +661,7 @@ private fun androidx.compose.foundation.layout.ColumnScope.ArrangeColumn(editor:
             }
         }
     }
-    SectionLabel("ARRANGE CATEGORIES")
+    SectionLabel("Arrange categories")
     val state = rememberLazyListState()
     LazyColumn(Modifier.weight(1f), state = state, verticalArrangement = Arrangement.spacedBy(2.dp)) {
         itemsIndexed(shown, key = { _, c -> c.id }) { i, c ->
@@ -534,11 +744,25 @@ private fun Tool(icon: ImageVector, label: String, enabled: Boolean, tag: String
     }
 }
 
+/** A failed initial read must remain distinguishable from an empty lineup. */
+@Composable
+internal fun LiveLoadError(message: String, retry: () -> Unit) {
+    Column(
+        Modifier.fillMaxSize().padding(12.dp),
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.spacedBy(12.dp, Alignment.CenterVertically),
+    ) {
+        Text(message, color = LocalBrand.current.text, style = MaterialTheme.typography.bodyMedium)
+        ChoiceButton("Try again", onClick = retry)
+    }
+}
+
 /** The channels of the chosen category, one row each; focus draws an outline only. */
 @Composable
 private fun ChannelList(
     rows: List<GuideRow>?,
     message: String?,
+    onRetry: (() -> Unit)?,
     now: Instant,
     firstChannel: FocusRequester,
     channelFocus: MutableMap<String, FocusRequester>,
@@ -553,7 +777,11 @@ private fun ChannelList(
 ) {
     val brand = LocalBrand.current
     Column(modifier) {
-        SectionLabel("CHANNELS")
+        SectionLabel("Channels")
+        if (onRetry != null) {
+            LiveLoadError(message.orEmpty(), onRetry)
+            return@Column
+        }
         if (rows.isNullOrEmpty()) {
             Box(Modifier.fillMaxSize().padding(top = 24.dp), contentAlignment = Alignment.TopCenter) {
                 Text(message ?: "Loading…", style = MaterialTheme.typography.bodyMedium, color = brand.textMuted)
@@ -605,7 +833,12 @@ private fun ChannelList(
 private fun ChannelRow(row: GuideRow, now: Instant, playing: Boolean, modifier: Modifier, onFocus: () -> Unit, onClick: () -> Unit, onLongClick: () -> Unit) {
     val brand = LocalBrand.current
     val on = LiveTv.on(row, now)
-    OutlineRow(onClick = onClick, onLongClick = onLongClick, height = 58.dp, modifier = modifier, tag = "channels.channel.${row.channel.ref}", onFocus = { if (it) onFocus() }, padding = 8.dp) {
+    var focused by remember { mutableStateOf(false) }
+    OutlineRow(
+        onClick = onClick, onLongClick = onLongClick, height = 58.dp, modifier = modifier,
+        tag = "channels.channel.${row.channel.ref}", padding = 8.dp,
+        onFocus = { focused = it; if (it) onFocus() },
+    ) {
         Text(row.channel.numberText ?: "", style = MaterialTheme.typography.labelLarge, color = brand.textMuted, maxLines = 1, modifier = Modifier.width(36.dp))
         Box(Modifier.size(52.dp, 32.dp), contentAlignment = Alignment.Center) {
             RemoteImage(row.channel.image, Modifier.fillMaxSize(), ContentScale.Fit, size = ArtSize.Logo)
@@ -614,11 +847,11 @@ private fun ChannelRow(row: GuideRow, now: Instant, playing: Boolean, modifier: 
         Column(Modifier.weight(1f)) {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 if (playing) { LiveBadge("▶", live = true); Spacer(Modifier.width(6.dp)) }
-                Text(on?.title ?: row.channel.title, style = MaterialTheme.typography.titleSmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                HighlightedTitle(on?.title ?: row.channel.title, brand.text, focused, MaterialTheme.typography.titleSmall.fontSize)
             }
-            Text(
+            HighlightedTitle(
                 listOfNotNull(row.channel.title.takeIf { on != null }, on?.let { LiveTv.minutesLeft(it, now) }).joinToString("  ·  "),
-                style = MaterialTheme.typography.bodySmall, color = brand.textMuted, maxLines = 1, overflow = TextOverflow.Ellipsis,
+                brand.textMuted, false, MaterialTheme.typography.bodySmall.fontSize, weight = FontWeight.Normal,
             )
             if (on != null) {
                 Spacer(Modifier.height(4.dp))
@@ -636,11 +869,13 @@ private fun ChannelRow(row: GuideRow, now: Instant, playing: Boolean, modifier: 
 private fun PreviewPane(row: GuideRow?, preview: LivePreview, now: Instant, focus: FocusRequester, onSelect: () -> Unit, modifier: Modifier) {
     val brand = LocalBrand.current
     val covered = LocalCovered.current
+    var focused by remember { mutableStateOf(false) }
     Column(modifier) {
-        SectionLabel("PREVIEW")
+        SectionLabel("Preview")
         Surface(
             onClick = onSelect,
-            modifier = Modifier.fillMaxWidth().aspectRatio(16f / 9f).focusRequester(focus).testTag("channels.preview"),
+            modifier = Modifier.fillMaxWidth().aspectRatio(16f / 9f).focusRequester(focus)
+                .onFocusChanged { focused = it.isFocused }.testTag("channels.preview"),
             shape = ClickableSurfaceDefaults.shape(RoundedCornerShape(10.dp)),
             scale = ClickableSurfaceDefaults.scale(focusedScale = 1f),
             border = ClickableSurfaceDefaults.border(focusedBorder = Border(BorderStroke(2.dp, brand.focus))),
@@ -653,7 +888,10 @@ private fun PreviewPane(row: GuideRow?, preview: LivePreview, now: Instant, focu
                 if (c != null && showing != null && !covered && !preview.expanded) {
                     PlayerSurface(player = c.player, modifier = Modifier.aspectRatio(c.videoAspect))
                 }
-                if (c == null || !c.playing || showing?.ref != row?.channel?.ref) {
+                val status = c?.message
+                if (status != null && !c.playing) {
+                    Text(status, color = brand.text, style = MaterialTheme.typography.bodyMedium, modifier = Modifier.background(brand.background).padding(8.dp))
+                } else if (c == null || !c.playing || showing?.ref != row?.channel?.ref) {
                     val logo = row?.channel?.image
                     if (logo != null) RemoteImage(logo, Modifier.size(120.dp, 72.dp), ContentScale.Fit, size = ArtSize.Logo)
                     else Text(if (row == null) "Pick a channel" else row.channel.title, color = brand.textMuted, style = MaterialTheme.typography.bodyMedium)
@@ -670,25 +908,26 @@ private fun PreviewPane(row: GuideRow?, preview: LivePreview, now: Instant, focu
             Text(listOfNotNull(row.channel.numberText, row.channel.title).joinToString("  "), style = MaterialTheme.typography.labelMedium, color = brand.highlight, maxLines = 1)
         }
         Spacer(Modifier.height(4.dp))
-        Text(on?.title ?: row.channel.title, style = MaterialTheme.typography.titleLarge, color = brand.text, maxLines = 1, overflow = TextOverflow.Ellipsis)
+        HighlightedTitle(on?.title ?: row.channel.title, brand.text, focused, MaterialTheme.typography.titleLarge.fontSize)
         if (on != null) {
             Text("${Format.span(on.startAt, on.stopAt)}  ·  ${LiveTv.minutesLeft(on, now)}", style = MaterialTheme.typography.bodySmall, color = brand.textMuted)
             (on.description ?: on.subtitle)?.let {
                 Spacer(Modifier.height(4.dp))
-                Text(it, style = MaterialTheme.typography.bodySmall, color = brand.text, maxLines = 3, overflow = TextOverflow.Ellipsis)
+                Text(it, style = MaterialTheme.typography.bodySmall, color = brand.text, maxLines = 3)
             }
         }
         if (next != null) {
             Spacer(Modifier.height(8.dp))
-            Text("UP NEXT", style = MaterialTheme.typography.labelSmall, color = brand.textMuted)
-            Text("${Format.time(next.startAt)}  ${next.title}", style = MaterialTheme.typography.bodySmall, color = brand.text, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            Text("Up next", style = MaterialTheme.typography.labelLarge, color = brand.textMuted)
+            HighlightedTitle("${Format.time(next.startAt)}  ${next.title}", brand.text, false,
+                MaterialTheme.typography.bodySmall.fontSize, weight = FontWeight.Normal)
         }
     }
 }
 
 @Composable
 private fun SectionLabel(text: String) {
-    Text(text, style = MaterialTheme.typography.labelSmall, color = LocalBrand.current.textMuted, modifier = Modifier.padding(start = 4.dp, bottom = 6.dp, top = 2.dp))
+    Text(text, style = MaterialTheme.typography.labelLarge, color = LocalBrand.current.textMuted, modifier = Modifier.padding(start = 4.dp, bottom = 6.dp, top = 2.dp))
 }
 
 @Composable

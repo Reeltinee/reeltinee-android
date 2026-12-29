@@ -5,7 +5,7 @@ import java.time.Duration
 import java.time.Instant
 import java.time.ZoneId
 import java.time.format.DateTimeFormatter
-import java.time.format.FormatStyle
+import io.github.reeltinee.app.ui.Format
 import java.time.temporal.ChronoUnit
 import java.util.Locale
 
@@ -60,8 +60,8 @@ object GuideWindow {
     }
 
     /** The bar's label: the day the window starts on, then its times, the way the rest of the app writes a time. */
-    fun label(start: Instant, end: Instant, now: Instant, zone: ZoneId, locale: Locale = Locale.getDefault()): String {
-        val time = DateTimeFormatter.ofLocalizedTime(FormatStyle.SHORT).withLocale(locale).withZone(zone)
+    fun label(start: Instant, end: Instant, now: Instant, zone: ZoneId, locale: Locale = Locale.getDefault(), is24: Boolean = false): String {
+        val time = Format.clockPattern(is24, locale).withZone(zone)
         return "${dayName(start, now, zone, locale)} · ${time.format(start)} – ${time.format(end)}"
     }
 }

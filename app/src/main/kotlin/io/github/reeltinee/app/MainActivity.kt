@@ -1,11 +1,21 @@
 package io.github.reeltinee.app
 
+import android.app.PictureInPictureParams
 import android.content.Intent
+import android.content.pm.PackageManager
+import android.content.res.Configuration
+import android.os.Build
 import android.os.Bundle
+import android.util.Rational
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
 import io.github.reeltinee.app.api.PlayClient
 import io.github.reeltinee.app.playback.WatchNext
+import io.github.reeltinee.app.ui.LocalEnterPip
+import io.github.reeltinee.app.ui.LocalInPip
 import io.github.reeltinee.app.ui.Play
 import io.github.reeltinee.app.ui.ReeltineeApp
 import io.github.reeltinee.app.ui.ReeltineeTheme
@@ -19,6 +29,24 @@ import androidx.compose.runtime.CompositionLocalProvider
 class MainActivity : ComponentActivity() {
     private lateinit var session: Session
     private var phoneLayout = false
+    private var inPipMode by mutableStateOf(false)
+
+    private fun canSystemPip(): Boolean =
+        phoneLayout && Build.VERSION.SDK_INT >= Build.VERSION_CODES.O &&
+            packageManager.hasSystemFeature(PackageManager.FEATURE_PICTURE_IN_PICTURE)
+
+    private fun tryEnterPip(): Boolean {
+        if (!canSystemPip() || Build.VERSION.SDK_INT < Build.VERSION_CODES.O) return false
+        return runCatching {
+            val params = PictureInPictureParams.Builder().setAspectRatio(Rational(16, 9)).build()
+            enterPictureInPictureMode(params)
+        }.getOrDefault(false)
+    }
+
+    override fun onPictureInPictureModeChanged(isInPictureInPictureMode: Boolean, newConfig: Configuration) {
+        super.onPictureInPictureModeChanged(isInPictureInPictureMode, newConfig)
+        inPipMode = isInPictureInPictureMode
+    }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -33,7 +61,12 @@ class MainActivity : ComponentActivity() {
         if (savedInstanceState == null) handle(intent)
         if (phoneLayout) enableEdgeToEdge(SystemBarStyle.dark(Color.TRANSPARENT), SystemBarStyle.dark(Color.TRANSPARENT))
         setContent {
-            CompositionLocalProvider(LocalPhone provides phoneLayout) {
+            val enterPip: (() -> Boolean)? = if (canSystemPip()) ({ tryEnterPip() }) else null
+            CompositionLocalProvider(
+                LocalPhone provides phoneLayout,
+                LocalInPip provides inPipMode,
+                LocalEnterPip provides enterPip,
+            ) {
                 ReeltineeTheme(session.theme) {
                     ReeltineeApp(session)
                 }
@@ -82,6 +115,7 @@ class MainActivity : ComponentActivity() {
         if (uri.scheme != WatchNext.SCHEME || uri.host != "play" || fromHistory) return
         val ref = uri.getQueryParameter("ref") ?: return
         session.pendingPlay = Play.Title(
+            fromLink = true,
             ref = ref,
             title = uri.getQueryParameter("title") ?: "",
             subtitle = uri.getQueryParameter("subtitle"),

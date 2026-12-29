@@ -93,6 +93,7 @@ class PlayerControllerRecoveryTest {
                 val path = request.url.encodedPath
                 requests += "${request.method} $path" to (request.body?.utf8() ?: "")
                 return when {
+                    path == "/api/v1/me/preferences" -> json(200, "{}")
                     path == "/api/v1/auth/refresh" -> json(200, """{"access_token":"a","refresh_token":"r","expires_in":900}""")
                     path == "/api/v1/playback" -> {
                         val failure = playFailure

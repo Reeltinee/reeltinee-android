@@ -5,6 +5,7 @@ import io.github.reeltinee.app.api.LibraryItem
 import io.github.reeltinee.app.api.ReeltineeClient
 import io.github.reeltinee.app.api.shownPeople
 import io.github.reeltinee.app.ui.screens.TitlePage
+import io.github.reeltinee.app.ui.screens.trailerUrl
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
@@ -12,6 +13,35 @@ import org.junit.Test
 
 /** What a title page shows: its people, logo, primary button and episodes. */
 class TitlePageTest {
+    @Test fun openTheUpcomingSeasonUnlessReturningToAChosenSeason() {
+        val seasons = (1..3).map { LibraryItem("s$it", "season", "Season $it", number = it.toDouble()) }
+        val next = ep(2).copy(season = 3.0)
+        assertEquals("s3", TitlePage.seasonFor(seasons, null, next)?.ref)
+        assertEquals("s2", TitlePage.seasonFor(seasons, "s2", next)?.ref)
+        assertEquals("s3", TitlePage.seasonFor(seasons, "gone", next)?.ref)
+        assertEquals("s1", TitlePage.seasonFor(seasons, null, null)?.ref)
+    }
+
+    @Test fun moreUsesOnlySupportedTrailerLinksAndAllRatings() {
+        val d = detail("""{"ref":"m","kind":"movie","title":"Film","trailer":"https://youtube.com/watch?v=abc_def-123&list=4",
+            "keep":true,"local_trailers":[{"ref":"tr"}],"ratings":{"rt_critic":90,"rt_audience":82,"tmdb":7.8}}""")
+        assertTrue(d.keep)
+        assertEquals("tr", d.localTrailers!!.single().ref)
+        assertEquals("https://www.youtube.com/watch?v=abc_def-123", trailerUrl(d.trailer))
+        assertNull(trailerUrl("https://notyoutube.com/watch?v=abc_def-123"))
+        assertNull(trailerUrl("https://youtube.com/watch?v=..."))
+        assertEquals("RT 90% · Audience 82% · TMDb 7.8", TitlePage.ratings(d.ratings))
+    }
+
+    @Test fun futureMoviesUseTheReleaseDayBeforeTheFallbackYear() {
+        val today = java.time.LocalDate.of(2026, 4, 1)
+        val movie = ItemDetail("m", "movie", "Coming soon", year = 2027)
+        assertEquals("Coming 2027", TitlePage.coming(movie, today))
+        assertEquals("Coming Apr 2, 2026", TitlePage.coming(movie.copy(released = "2026-04-02"), today))
+        assertNull(TitlePage.coming(movie.copy(released = "2026-04-01"), today))
+        assertNull(TitlePage.coming(movie.copy(kind = "series"), today))
+    }
+
     private fun detail(json: String) = ReeltineeClient.json.decodeFromString(ItemDetail.serializer(), json)
     private fun ep(n: Int, at: Long? = null, of: Long? = 2_700_000) =
         LibraryItem(ref = "e$n", kind = "episode", title = "E$n", number = n.toDouble(), positionMs = at, durationMs = of)
@@ -42,11 +72,11 @@ class TitlePageTest {
         assertTrue(detail("""{"ref":"m","kind":"movie","title":"M"}""").shownPeople.isEmpty())
     }
 
-    /** One primary button: Play, "Play S1 · E4", "Resume S1 · E4", a film's "Resume from 32:06", or "Watch again". */
+    /** One primary button: Play, "Play S1 · E4", "Resume from 51:00 · S1 · E4", a film's "Resume from 32:06", or "Watch again". */
     @Test fun thePrimaryButtonsLabel() {
         assertEquals("Play", TitlePage.primaryLabel(0, ""))
         assertEquals("Play S1 · E4", TitlePage.primaryLabel(0, TitlePage.code(1, 4)))
-        assertEquals("Resume S1 · E4", TitlePage.primaryLabel(51 * 60_000L, TitlePage.code(1, 4)))
+        assertEquals("Resume from 51:00 · S1 · E4", TitlePage.primaryLabel(51 * 60_000L, TitlePage.code(1, 4)))
         assertEquals("Resume from 32:06", TitlePage.primaryLabel(32 * 60_000L + 6_000, ""))
         assertEquals("Watch again", TitlePage.primaryLabel(0, "S1 · E1", again = true))
         assertEquals("E4", TitlePage.code(null, 4))
@@ -63,7 +93,7 @@ class TitlePageTest {
         val up = TitlePage.upNext(null, listOf(ep(1, at = 2_700_000), ep(2), ep(3)), states, 1)!!
         assertEquals("e2", up.episode.ref)
         assertEquals(600_000L, up.resumeMs)
-        assertEquals("Resume S1 · E2", TitlePage.primaryLabel(up.resumeMs, TitlePage.code(up.season, up.episode.number?.toInt()), up.again))
+        assertEquals("Resume from 10:00 · S1 · E2", TitlePage.primaryLabel(up.resumeMs, TitlePage.code(up.season, up.episode.number?.toInt()), up.again))
         // Two watched: the third, from the start.
         val third = TitlePage.upNext(null, fresh, mapOf("e1" to state("e1", played = true), "e2" to state("e2", played = true)), 1)!!
         assertEquals("e3" to 0L, third.episode.ref to third.resumeMs)

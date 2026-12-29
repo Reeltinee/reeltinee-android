@@ -23,7 +23,6 @@ import androidx.tv.material3.ButtonDefaults
 import androidx.tv.material3.ListItem
 import androidx.tv.material3.ListItemColors
 import androidx.tv.material3.MaterialTheme
-import androidx.tv.material3.RadioButton
 import androidx.tv.material3.Switch
 import androidx.tv.material3.Text
 import io.github.reeltinee.app.api.Preferences
@@ -145,7 +144,7 @@ fun LazyListScope.languageSettings(state: LanguageSettingsState, colors: ListIte
                 selected = v.mode == mode, onClick = choose, colors = colors, modifier = Modifier.tap(choose).testTag("settings.subtitles.$mode"),
                 headlineContent = { Text(LanguageEdit.modeLabel(mode)) },
                 supportingContent = LanguageEdit.modeDetail(mode)?.let { d -> { Text(d) } },
-                trailingContent = { RadioButton(selected = v.mode == mode, onClick = null) },
+                trailingContent = { SelectionMark(v.mode == mode) },
             )
         }
     }
@@ -215,9 +214,19 @@ private fun LanguageRow(place: Int, name: String, first: Boolean, last: Boolean,
     }
 }
 
-/** Settings › Playback: live delay and night mode, this device's. */
-fun LazyListScope.playbackSettings(prefs: PlayerPrefs, colors: ListItemColors) {
-    item(key = "playback-header") { SectionHeader("Playback") }
+fun LazyListScope.nightModeSetting(prefs: PlayerPrefs, colors: ListItemColors) {
+    item(key = "playback-night") {
+        val toggle = { prefs.chooseNightMode(!prefs.nightMode) }
+        ListItem(
+            selected = false, onClick = toggle, colors = colors, modifier = Modifier.tap(toggle).testTag("settings.night-mode"),
+            headlineContent = { Text("Night mode") },
+            supportingContent = { Text("Quiet voices come up and loud scenes come down, for late-night watching.") },
+            trailingContent = { Switch(checked = prefs.nightMode, onCheckedChange = null) },
+        )
+    }
+}
+
+fun LazyListScope.liveDelaySettings(prefs: PlayerPrefs, colors: ListItemColors) {
     item(key = "playback-live-delay") { SectionHeader("Live delay", small = true) }
     item(key = "playback-live-delay-note") {
         Text(
@@ -231,18 +240,9 @@ fun LazyListScope.playbackSettings(prefs: PlayerPrefs, colors: ListItemColors) {
             ListItem(
                 selected = prefs.liveDelaySeconds == s, onClick = choose, colors = colors, modifier = Modifier.tap(choose).testTag("settings.live-delay.$s"),
                 headlineContent = { Text(if (s == 0) "${PlayerPrefs.liveDelayLabel(s)} (default)" else PlayerPrefs.liveDelayLabel(s)) },
-                trailingContent = { RadioButton(selected = prefs.liveDelaySeconds == s, onClick = null) },
+                trailingContent = { SelectionMark(prefs.liveDelaySeconds == s) },
             )
         }
-    }
-    item(key = "playback-night") {
-        val toggle = { prefs.chooseNightMode(!prefs.nightMode) }
-        ListItem(
-            selected = false, onClick = toggle, colors = colors, modifier = Modifier.tap(toggle).testTag("settings.night-mode"),
-            headlineContent = { Text("Night mode") },
-            supportingContent = { Text("Quiet voices come up and loud scenes come down, for late-night watching.") },
-            trailingContent = { Switch(checked = prefs.nightMode, onCheckedChange = null) },
-        )
     }
 }
 

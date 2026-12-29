@@ -37,15 +37,23 @@ object FirstRunModel {
     data class Notice(val title: String, val body: String)
 
     const val NOTICE_TITLE = "Your library isn't connected yet"
-    const val NOTICE_MEMBER = "Live TV works now. Films and series show up once your server's admin links your account to it."
+    const val NOTICE_MEMBER = "Live TV works now. Movies and shows appear once your server's admin links your account to it."
     // The app has no Sources screen: the admin links accounts on the web.
-    const val NOTICE_ADMIN = "Live TV works now. To see films and series, link your media server account in Settings → Sources on the web."
+    const val NOTICE_ADMIN = "Live TV works now. To see movies and shows, link your media server account in Settings → Sources on the web."
+
+    const val NO_SOURCES_TITLE = "No channels or library yet"
+    const val NO_SOURCES_MEMBER = "Live TV channels and your library will show up here once your server's admin adds channels or links your account."
+    const val NO_SOURCES_ADMIN = "Add an IPTV source for Live TV or connect a media server in Settings → Sources on the web."
 
     fun notice(me: Me?): Notice? = when {
         me?.library != "not_connected" -> null
         me.isAdmin -> Notice(NOTICE_TITLE, NOTICE_ADMIN)
         else -> Notice(NOTICE_TITLE, NOTICE_MEMBER)
     }
+
+    fun noSourcesNotice(me: Me?): Notice =
+        if (me?.isAdmin == true) Notice(NO_SOURCES_TITLE, NO_SOURCES_ADMIN)
+        else Notice(NO_SOURCES_TITLE, NO_SOURCES_MEMBER)
 
     /** The languages a person can pick for subtitles, by the ISO 639-2 codes the server matches (as on the web). */
     val LANGUAGES: List<Pair<String, String>> = listOf(
@@ -61,16 +69,16 @@ object FirstRunModel {
         if (code.isEmpty() || LANGUAGES.any { it.first == code }) LANGUAGES else LANGUAGES + (code to code.uppercase())
 
     const val SAVE_FAILED = "That didn't save. Check your connection and try again."
-    const val CHANNELS_FAILED = "The channels could not be loaded. You can pick favorites later in Live TV."
+    const val CHANNELS_FAILED = "The channels could not be loaded. You can save channels later in Live TV."
 
     /** The done step's text. */
     fun doneText(picked: Int): String {
         val lead = when (picked) {
             0 -> ""
-            1 -> "Your channel is on Home. "
-            else -> "Your $picked channels are on Home. "
+            1 -> "Your channel is in Saved. "
+            else -> "Your $picked channels are in Saved. "
         }
-        return lead + "Live TV has the full guide, and the Library has films and series."
+        return lead + "Live TV has the full guide, and Movies and Shows hold your library."
     }
 
     /** The channels step's count line. */
@@ -92,20 +100,23 @@ interface FirstRunApi {
     suspend fun finish(subtitleLanguage: String)
 }
 
+/** A minute of the guide covers the current program and the channels available to this profile. */
+internal suspend fun ReeltineeClient.currentChannels(): List<Channel> {
+    val from = Instant.now()
+    val to = from.plus(Duration.ofMinutes(1))
+    val out = mutableListOf<Channel>()
+    var cursor: String? = null
+    repeat(4) {
+        val page = guide(from, to, category = null, cursor = cursor, limit = 500)
+        out += page.channels.map { it.channel.copy(now = LiveTv.on(it, from) ?: it.channel.now) }
+        cursor = page.next?.takeIf { it.isNotEmpty() } ?: return out.distinctBy { it.ref }
+    }
+    return out.distinctBy { it.ref }
+}
+
 /** The server's first run calls. Channels come from the guide, as the web asks it: up to 500 a page, a few pages at most. */
 fun ReeltineeClient.firstRunApi(): FirstRunApi = object : FirstRunApi {
-    override suspend fun channels(): List<Channel> {
-        val from = Instant.now()
-        val to = from.plus(Duration.ofMinutes(1))
-        val out = mutableListOf<Channel>()
-        var cursor: String? = null
-        repeat(4) {
-            val page = guide(from, to, category = null, cursor = cursor, limit = 500)
-            out += page.channels.map { it.channel }
-            cursor = page.next?.takeIf { it.isNotEmpty() } ?: return out.distinctBy { it.ref }
-        }
-        return out.distinctBy { it.ref }
-    }
+    override suspend fun channels() = currentChannels()
     override suspend fun favorite(ref: String) = setFavorite(ref, true)
     override suspend fun skip() { skipFirstRun() }
     override suspend fun finish(subtitleLanguage: String) { finishFirstRun(subtitleLanguage) }

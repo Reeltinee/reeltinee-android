@@ -4,6 +4,8 @@ import io.github.reeltinee.app.playback.AutoSkip
 import io.github.reeltinee.app.playback.ChannelBusy
 
 import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.coroutineScope
@@ -40,6 +42,11 @@ import java.net.URLEncoder
 import java.time.Instant
 import java.time.format.DateTimeFormatter
 import java.util.concurrent.TimeUnit
+
+internal class PlaybackStart(val wanted: () -> Boolean) :
+    kotlin.coroutines.AbstractCoroutineContextElement(Key) {
+    companion object Key : kotlin.coroutines.CoroutineContext.Key<PlaybackStart>
+}
 
 sealed class ClientError(message: String) : IOException(message) {
     class Server(val status: Int, val code: String, message: String) : ClientError(message)
@@ -94,6 +101,9 @@ class ReeltineeClient(
         }
         if (!sameOrigin(req.url, base)) return@Interceptor chain.proceed(req)
         val token = runBlocking { validAccessToken() }
+        // Sign-in can outlive a start. Once sent, however, let its reply reach the
+        // controller so a canceled start can still delete the returned ticket.
+        if (req.tag(PlaybackStart::class.java)?.wanted?.invoke() == false) throw IOException("Playback canceled.")
         chain.proceed(req.newBuilder().header("Authorization", "Bearer $token").build())
     }
 
@@ -108,6 +118,7 @@ class ReeltineeClient(
         val sent = req.header("Authorization")?.removePrefix("Bearer ") ?: return@Authenticator null
         dropAccessToken(sent)
         val token = try { runBlocking { validAccessToken() } } catch (_: IOException) { return@Authenticator null }
+        if (req.tag(PlaybackStart::class.java)?.wanted?.invoke() == false) return@Authenticator null
         req.newBuilder().header("Authorization", "Bearer $token").build()
     }
 
@@ -301,8 +312,17 @@ class ReeltineeClient(
     suspend fun guide(from: Instant, to: Instant, category: String?, cursor: String?, limit: Int = 100): GuidePage {
         var path = "/api/v1/guide?from=${qv(iso(from))}&to=${qv(iso(to))}&limit=$limit"
         if (!category.isNullOrEmpty()) path += "&category=${qv(category)}"
-        if (!cursor.isNullOrEmpty()) path += "&cursor=${qv(cursor)}"
-        return send("GET", path)
+        val seen = mutableSetOf<String?>()
+        var after = cursor
+        while (seen.add(after)) {
+            val page = send<GuidePage>("GET", path + if (after.isNullOrEmpty()) "" else "&cursor=${qv(after)}")
+            val exclude = hiddenRefs()
+            val visible = page.channels.filterNot { it.channel.ref in exclude }
+            // A full page of hidden channels is not the end of the guide.
+            if (visible.isNotEmpty() || page.next.isNullOrEmpty()) return page.copy(channels = visible)
+            after = page.next
+        }
+        error("The guide repeated a page.")
     }
 
     suspend fun channelCategories(): List<Category> =
@@ -315,7 +335,10 @@ class ReeltineeClient(
     suspend fun allChannelCategories(): List<Category> =
         send<CategoryList>("GET", "/api/v1/categories?kind=channel&all=true").categories
 
-    suspend fun nowNext(ref: String): NowNext = send("GET", "/api/v1/channels/${q(ref)}/now")
+    suspend fun nowNext(ref: String): NowNext {
+        requireVisible(ref)
+        return send("GET", "/api/v1/channels/${q(ref)}/now")
+    }
 
     suspend fun recordings(): List<Recording> =
         send<RecordingList>("GET", "/api/v1/recordings").recordings
@@ -362,9 +385,51 @@ class ReeltineeClient(
 
     // Films and series
 
-    suspend fun home(): HomeRows = send("GET", "/api/v1/home")
+    suspend fun home(): HomeRows {
+        val home = send<HomeRows>("GET", "/api/v1/home")
+        val exclude = hiddenRefs()
+        if (exclude.isEmpty()) return home
+        return HomeRows(home.rows.map { row ->
+            row.copy(items = row.items.filterNot { it.isChannel && it.ref in exclude })
+        })
+    }
 
-    suspend fun preferences(): Preferences = send("GET", "/api/v1/me/preferences")
+    // Each profile has its own client. Reuse the existing preference reads, including on return
+    // from another screen, without letting a slow read undo a newer clock choice.
+    private val memberClock = MutableStateFlow<String?>(null)
+    val clockPreference = memberClock.asStateFlow()
+
+    private suspend fun readPreferences(): Preferences {
+        val before = memberClock.value
+        val prefs = send<Preferences>("GET", "/api/v1/me/preferences")
+        hidden.value = prefs.hiddenChannels.toSet()
+        memberClock.compareAndSet(before, prefs.clock)
+        return prefs
+    }
+
+    suspend fun setClock(value: String): Preferences {
+        require(value == "" || value == "12" || value == "24")
+        val patch = JsonObject(mapOf("clock" to JsonPrimitive(value)))
+        val saved = send<Preferences>("PATCH", "/api/v1/me/preferences", json.encodeToString(JsonObject.serializer(), patch))
+        memberClock.value = saved.clock ?: value
+        return saved
+    }
+
+    // A profile client starts with unknown visibility. Never show the unfiltered first
+    // response while Home, Sports and the guide race the initial preferences request.
+    private val preferencesLock = Mutex()
+    private val hidden = MutableStateFlow<Set<String>?>(null)
+    val hiddenChannels = hidden.asStateFlow()
+
+    suspend fun preferences(): Preferences = preferencesLock.withLock { readPreferences() }
+
+    private suspend fun hiddenRefs(): Set<String> = hidden.value ?: preferencesLock.withLock {
+        hidden.value ?: readPreferences().hiddenChannels.toSet()
+    }
+
+    private suspend fun requireVisible(ref: String) {
+        require(ref !in hiddenRefs()) { "This channel is hidden." }
+    }
 
     /** Saves the person's Home rows, in order; null puts them back to the default. Other preferences stay as they are. */
     suspend fun setHomeRows(rows: List<HomeRowPref>?): Preferences {
@@ -415,14 +480,28 @@ class ReeltineeClient(
 
     // Sports (server 1.17.0)
 
+    // Only the sports endpoint's own 404 means this server doesn't support Sports.
+    // Discovering the tab must not require a successful preferences read.
+    private suspend fun sportsView(live: Boolean, finals: Boolean): SportsView? = try {
+        send<SportsView>("GET", sportsPath(live, finals))
+    } catch (e: ClientError.Server) {
+        if (e.status == 404) null else throw e
+    }
+
+    suspend fun supportsSports(): Boolean = sportsView(live = true, finals = false) != null
+
     /**
      * The games on the viewer's channels (only those live with [live]; with [finals], also the games
      * over in the last 24 hours, server 1.18.0); null from a server without the sports view (404).
      */
-    suspend fun sports(live: Boolean = false, finals: Boolean = false): SportsView? = try {
-        send<SportsView>("GET", sportsPath(live, finals))
-    } catch (e: ClientError.Server) {
-        if (e.status == 404) null else throw e
+    suspend fun sports(live: Boolean = false, finals: Boolean = false): SportsView? {
+        val view = sportsView(live, finals) ?: return null
+        val exclude = hiddenRefs()
+        fun visible(game: SportsGame): SportsGame? {
+            val channels = game.channels.filterNot { it.channel.ref in exclude }
+            return if (channels.isEmpty() && game.channels.isNotEmpty()) null else game.copy(channels = channels)
+        }
+        return view.copy(games = view.games.mapNotNull(::visible), finals = view.finals?.mapNotNull(::visible))
     }
 
     internal fun sportsPath(live: Boolean, finals: Boolean): String {
@@ -472,29 +551,43 @@ class ReeltineeClient(
     /** A collection's titles and hero band (server 1.18.0). */
     suspend fun collection(ref: String): CollectionDetail = send("GET", "/api/v1/collections/${q(ref)}")
 
-    /** One page of the person's favorites of [kind] ("movie", "series"), all of them rather than Home's twenty. */
-    suspend fun favorites(kind: String, cursor: String? = null, limit: Int = FAVORITES_PAGE): ItemPage {
-        var p = "/api/v1/favorites?kind=$kind&limit=$limit"
+    /** One page of the person's favorites of [kind] ("movie", "series", "channel"), all of them rather than Home's twenty. */
+    suspend fun favorites(kind: String?, cursor: String? = null, limit: Int = FAVORITES_PAGE): ItemPage {
+        var p = "/api/v1/favorites?" + (kind?.let { "kind=$it&" } ?: "") + "limit=$limit"
         if (!cursor.isNullOrEmpty()) p += "&cursor=${qv(cursor)}"
-        return send("GET", p)
+        val page = send<ItemPage>("GET", p)
+        if (kind != "channel" && page.items.none { it.isChannel }) return page
+        val exclude = hiddenRefs()
+        return page.copy(items = page.items.filterNot { it.isChannel && it.ref in exclude })
     }
 
     /** Every favorite of [kind], page after page, up to [max]. */
-    suspend fun allFavorites(kind: String, max: Int = FAVORITES_MAX): List<LibraryItem> {
+    suspend fun allFavorites(
+        kind: String?,
+        max: Int = Int.MAX_VALUE,
+        publish: ((List<LibraryItem>) -> Unit)? = null,
+    ): List<LibraryItem> {
+        val seen = mutableSetOf<String>()
         val out = LinkedHashMap<String, LibraryItem>()
         var cursor: String? = null
         do {
             val page = favorites(kind, cursor, minOf(FAVORITES_PAGE, max - out.size))
             for (item in page.items) if (out.size < max) out.putIfAbsent(item.ref, item)
             cursor = page.next?.takeIf { it.isNotEmpty() }
+            if (cursor != null) {
+                publish?.invoke(out.values.toList())
+                check(seen.add(cursor)) { "Saved repeated a page." }
+            }
         } while (cursor != null && out.size < max)
         return out.values.toList()
     }
 
-    /** One page of films (`movies`) or series (`series`); sort is title, added, year or rating. */
-    suspend fun titles(path: String, sort: String, genre: String? = null, cursor: String? = null, limit: Int = 40): ItemPage {
+    /** One page of movies (`movies`) or shows (`series`); sort is title, added, year or rating. */
+    suspend fun titles(path: String, sort: String, genre: String? = null, cursor: String? = null, limit: Int = 40, unwatched: Boolean = false, decade: Int? = null): ItemPage {
         var p = "/api/v1/$path?sort=$sort&limit=$limit"
         if (!genre.isNullOrEmpty()) p += "&genre=${qv(genre)}"
+        if (unwatched) p += "&unwatched=true"
+        if (decade != null) p += "&decade=$decade"
         if (!cursor.isNullOrEmpty()) p += "&cursor=${qv(cursor)}"
         return send("GET", p)
     }
@@ -505,6 +598,19 @@ class ReeltineeClient(
         }
 
     suspend fun item(ref: String): ItemDetail = send("GET", "/api/v1/items/${q(ref)}")
+
+    suspend fun keepStatus(ref: String): KeepState = send("GET", "/api/v1/items/${q(ref)}/keep")
+
+    suspend fun requestKeep(ref: String): KeepState = send("POST", "/api/v1/items/${q(ref)}/keep")
+
+    // A local trailer has its own server ref. Retain its type across ticket renewals and seeks.
+    private val trailers = java.util.concurrent.ConcurrentHashMap.newKeySet<String>()
+
+    fun selectTrailer(trailer: LocalTrailer) {
+        trailers.add(trailer.ref)
+    }
+
+    fun isTrailer(ref: String): Boolean = ref in trailers
 
     /** Subtitles the server's providers offer for an item in [language] (ISO 639-2, such as "eng"). */
     suspend fun searchSubtitles(ref: String, language: String): List<SubtitleResult> =
@@ -538,8 +644,9 @@ class ReeltineeClient(
     // Playback
 
     /** A channel live (HLS, not the raw ingest), or with [catchup] a past program of it. */
-    suspend fun playChannel(ref: String, profile: DeviceProfile, catchup: Programme? = null, startMs: Long = 0): Ticket =
-        send(
+    suspend fun playChannel(ref: String, profile: DeviceProfile, catchup: Programme? = null, startMs: Long = 0): Ticket {
+        requireVisible(ref)
+        return send(
             "POST", "/api/v1/playback",
             enc(
                 PlayRequest(
@@ -550,10 +657,25 @@ class ReeltineeClient(
             ),
             slow = true,
         )
+    }
 
     /** A film or an episode from [startMs] in. */
-    suspend fun playItem(ref: String, profile: DeviceProfile, startMs: Long, startDurationMs: Long? = null, subtitleLanguage: String? = null): Ticket =
-        send("POST", "/api/v1/playback", enc(titleRequest(ref, profile, startMs, startDurationMs, subtitleLanguage)), slow = true)
+    suspend fun playItem(
+        ref: String, profile: DeviceProfile, startMs: Long, startDurationMs: Long? = null,
+        subtitleLanguage: String? = null, fromLink: Boolean = false,
+    ): Ticket {
+        // Refs are opaque. For an external link on a cold start only, ask the server
+        // whether this is a library title. Never trust the kind supplied by a link.
+        if (fromLink && hidden.value == null) {
+            val kind = try { item(ref).kind } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
+            } catch (_: Exception) { null }
+            if (kind != "movie" && kind != "episode" && kind != "recording") requireVisible(ref)
+        }
+        require(ref !in hidden.value.orEmpty()) { "This channel is hidden." }
+        return send("POST", "/api/v1/playback", enc(titleRequest(ref, profile, startMs, startDurationMs, subtitleLanguage)
+            .copy(trailer = true.takeIf { isTrailer(ref) })), slow = true)
+    }
 
     /**
      * Warms a play up (a newer server): the server looks the item up and probes the version it would
@@ -669,8 +791,9 @@ class ReeltineeClient(
         }
     }
 
-    private fun raw(method: String, path: String, body: String?, auth: Boolean, slow: Boolean): Call {
+    private suspend fun raw(method: String, path: String, body: String?, auth: Boolean, slow: Boolean): Call {
         val builder = Request.Builder().url(url(path)).header("Accept", "application/json")
+        if (path == "/api/v1/playback") builder.tag(PlaybackStart::class.java, kotlin.coroutines.coroutineContext[PlaybackStart])
         if (!auth) builder.header(NO_AUTH, "1")
         val requestBody = body?.toRequestBody(JSON_TYPE)
         builder.method(method, requestBody ?: if (method == "POST" || method == "PUT") ByteArray(0).toRequestBody() else null)
@@ -725,9 +848,8 @@ class ReeltineeClient(
                 subtitleLanguage = subtitleLanguage,
             )
 
-        /** Favorites asked for a page at a time (the server allows up to 500), and the most a list holds. */
+        /** Favorites asked for a page at a time (the server allows up to 500). */
         const val FAVORITES_PAGE = 200
-        const val FAVORITES_MAX = 500
         private val JSON_TYPE = "application/json".toMediaType()
 
         @OptIn(ExperimentalSerializationApi::class)

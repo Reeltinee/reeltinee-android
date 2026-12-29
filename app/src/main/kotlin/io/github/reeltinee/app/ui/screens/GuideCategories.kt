@@ -32,7 +32,6 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
-import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -63,6 +62,7 @@ import io.github.reeltinee.app.ui.Gutter
 import io.github.reeltinee.app.ui.LocalBrand
 import io.github.reeltinee.app.ui.LocalNav
 import io.github.reeltinee.app.ui.LocalPhone
+import io.github.reeltinee.app.ui.requestWhenReady
 import io.github.reeltinee.app.ui.tap
 import kotlinx.coroutines.launch
 
@@ -97,7 +97,7 @@ fun GuideCategoriesScreen() {
     val firstRow = remember { FocusRequester() }
     val loaded = shown != null
     LaunchedEffect(loaded) {
-        if (loaded && !phone) { withFrameNanos { }; runCatching { firstRow.requestFocus() } }
+        if (loaded && !phone) firstRow.requestWhenReady()
     }
 
     fun keepInView(id: String, rows: List<Category>) {

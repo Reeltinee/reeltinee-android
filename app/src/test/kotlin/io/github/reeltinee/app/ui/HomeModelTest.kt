@@ -27,16 +27,24 @@ class HomeModelTest {
     )
     private fun home(vararg rows: Pair<String, List<LibraryItem>>) = HomeRows(rows.map { (id, items) -> HomeRow(id, id, items) })
 
-    @Test fun continueWatchingResumesThenNextEpisodesThenUpToThreeLiveChannels() {
+    @Test fun continueWatchingResumesThenNextEpisodesWithoutLiveChannels() {
         val h = home(
             "continue_watching" to listOf(film("a"), ep("e1", "s1")),
             "up_next" to listOf(ep("e1", "s1"), ep("e2", "s2")),
-            "recent_channels" to listOf(ch("c1"), ch("c2"), ch("c3"), ch("c4"), ch("c5")),
+            "recent_channels" to listOf(ch("c1"), ch("c2"), ch("c3")),
             "on_now" to listOf(ch("x")),
         )
-        val live = mapOf(nn("c1"), nn("c2", on = false), nn("c3"), nn("c4"), nn("c5"))
-        val cards = HomeModel.continueCards(h, live, now)
-        assertEquals(listOf("r-a", "r-e1", "n-e2", "l-c1", "l-c3", "l-c4"), cards.map { it.key })
+        val cards = HomeModel.continueCards(h)
+        assertEquals(listOf("r-a", "r-e1", "n-e2"), cards.map { it.key })
+        assertEquals("c1", HomeModel.lastChannelRef(h))
+        assertTrue(HomeModel.hasChannels(h))
+    }
+
+    @Test fun lastChannelFallsBackFromRecentToFavoritesWithoutGuessingGuideOrder() {
+        assertEquals("f1", HomeModel.lastChannelRef(home("favorites" to listOf(ch("f1")), "on_now" to listOf(ch("o1")))))
+        assertEquals(null, HomeModel.lastChannelRef(home("on_now" to listOf(ch("o1")))))
+        assertEquals(null, HomeModel.lastChannelRef(home("favorites" to listOf(film("m1")))))
+        assertFalse(HomeModel.hasChannels(home("favorites" to listOf(film("m1")))))
     }
 
     @Test fun liveCardsFallBackToOnNowWithoutRecentChannels() {
@@ -115,11 +123,11 @@ class HomeModelTest {
             "coming_soon" to soon,
         )
         val live = mapOf(nn("c1"), nn("c2"), nn("soon-c"))
-        val onHome = HomeModel.continueCards(h, live, now).map { it.key } +
+        val onHome = HomeModel.continueCards(h).map { it.key } +
             HomeModel.unfinishedSeries(h).map { it.ref } +
             HomeModel.yourChannels(h, live, now).map { it.channel.ref } +
             HomeModel.newFilms(h).map { it.ref }
-        assertEquals(listOf("r-a", "n-e1", "l-c1", "e1", "c2", "c1", "r"), onHome)
+        assertEquals(listOf("r-a", "n-e1", "e1", "c2", "c1", "r"), onHome)
     }
 
     /** Wide cards and Home's backdrop never show a portrait poster. */
@@ -243,5 +251,27 @@ class HomeModelTest {
         // Live now only, as every channel row.
         val live = mapOf(nn("f1"), nn("f2", on = false))
         assertEquals(listOf("l-f1"), HomeModel.liveCards(HomeModel.favoriteChannelRefs(h), live, now).map { it.key })
+    }
+
+    @Test fun featuredChannelFollowsRecentThenSavedThenFirstAndWorksBeforeNowNextLoads() {
+        val withRecent = home("recent_channels" to listOf(ch("r1")), "favorites" to listOf(ch("f1")), "on_now" to listOf(ch("o1")))
+        assertEquals("r1", HomeModel.featuredChannel(withRecent, emptyMap())?.ref)
+        val live = mapOf(nn("r1"))
+        assertEquals("Show on r1", HomeModel.featuredChannel(withRecent, live, now = now)?.now?.title)
+
+        val savedFallback = home("favorites" to listOf(ch("f1")), "on_now" to listOf(ch("o1")))
+        assertEquals("f1", HomeModel.featuredChannel(savedFallback, emptyMap())?.ref)
+
+        val firstFallback = home("on_now" to listOf(ch("o1"), ch("o2")))
+        assertEquals(null, HomeModel.featuredChannel(firstFallback, emptyMap()))
+        val first = io.github.reeltinee.app.api.Channel("guide", title = "First")
+        assertEquals(first, HomeModel.featuredChannel(firstFallback, emptyMap(), first))
+        val listing = nn(first.ref).second
+        val yesterday = first.copy(now = listing.now)
+        val nextHour = now.plusSeconds(30 * 60)
+        assertEquals("Next on ${first.ref}", HomeModel.featuredChannel(firstFallback, mapOf(first.ref to listing), yesterday, nextHour)?.now?.title)
+        assertEquals(null, HomeModel.featuredChannel(firstFallback, emptyMap(), yesterday, nextHour)?.now)
+
+        assertEquals(null, HomeModel.featuredChannel(home("continue_watching" to listOf(film("m1"))), emptyMap()))
     }
 }

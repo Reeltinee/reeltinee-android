@@ -193,6 +193,7 @@ class PlaybackMatrixTest(private val mode: String) {
             override fun dispatch(request: RecordedRequest): MockResponse {
                 val path = request.url.encodedPath
                 return when {
+                    path == "/api/v1/me/preferences" -> json("{}")
                     path == "/api/v1/auth/refresh" ->
                         json("""{"access_token":"a","refresh_token":"r","expires_in":900}""")
                     path == "/api/v1/playback" && request.method == "POST" -> {

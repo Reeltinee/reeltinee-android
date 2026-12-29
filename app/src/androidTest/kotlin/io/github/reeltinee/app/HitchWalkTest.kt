@@ -5,7 +5,10 @@ import android.os.SystemClock
 import android.view.KeyEvent
 import androidx.compose.ui.test.ExperimentalTestApi
 import androidx.compose.ui.test.hasText
-import androidx.compose.ui.test.junit4.createEmptyComposeRule
+import androidx.compose.ui.test.hasTestTag
+import androidx.compose.ui.test.isFocused
+import androidx.test.uiautomator.UiDevice
+import androidx.compose.ui.test.junit4.v2.createEmptyComposeRule
 import androidx.test.core.app.ActivityScenario
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
@@ -90,27 +93,32 @@ class HitchWalkTest {
         m.stop("$name, hold")
     }
 
+    private fun liveMenu() {
+        waitFor("The Evening Report")
+        compose.waitUntilAtLeastOneExists(hasTestTag("tile.live") and isFocused(), 10_000)
+        UiDevice.getInstance(instrumentation).executeShellCommand("input keyevent --longpress KEYCODE_DPAD_CENTER")
+        compose.waitUntilAtLeastOneExists(hasText("Channels") and isFocused(), 10_000)
+    }
+
     @Test fun walkAlongHomeRows() {
         launch()
-        waitFor("Continue Watching")
-        Thread.sleep(1_500)
-        press(KeyEvent.KEYCODE_DPAD_DOWN)
-        for (row in 0..4) {
-            walkRow("Home row $row")
+        waitFor("The Evening Report")
+        walkRow("Home tiles")
+        press(KeyEvent.KEYCODE_DPAD_RIGHT, 2)
+        press(KeyEvent.KEYCODE_DPAD_CENTER)
+        compose.waitUntilAtLeastOneExists(hasTestTag("suggestions.list"), 15_000)
+        for (row in 0..3) {
+            walkRow("Suggestions row $row")
             press(KeyEvent.KEYCODE_DPAD_DOWN)
         }
     }
 
-    /** Live TV's channel list (Fjord parity, section A): twenty presses down, then a three-second hold down. */
     @Test fun walkDownTheChannelList() {
         launch()
-        waitFor("Continue Watching")
-        press(KeyEvent.KEYCODE_DPAD_RIGHT)
+        liveMenu()
         press(KeyEvent.KEYCODE_DPAD_CENTER)
-        waitFor("CATEGORIES")
-        Thread.sleep(2_000)
-        // Down past the Channels chip to the first channel.
-        press(KeyEvent.KEYCODE_DPAD_DOWN, 2)
+        compose.waitUntilAtLeastOneExists(hasTestTag("channels.channel.ch-harbor"), 15_000)
+        press(KeyEvent.KEYCODE_DPAD_DOWN)
         val m = meter!!
         Thread.sleep(800)
         m.start()
@@ -123,19 +131,11 @@ class HitchWalkTest {
 
     @Test fun walkAcrossTheGuide() {
         launch()
-        waitFor("Continue Watching")
-        press(KeyEvent.KEYCODE_DPAD_RIGHT)
-        press(KeyEvent.KEYCODE_DPAD_CENTER)
-        waitFor("CATEGORIES")
-        Thread.sleep(1_500)
-        // The Guide chip next to Channels, then Down past the category chips and the bar to row 0.
+        liveMenu()
         press(KeyEvent.KEYCODE_DPAD_DOWN)
-        press(KeyEvent.KEYCODE_DPAD_RIGHT)
         press(KeyEvent.KEYCODE_DPAD_CENTER)
-        // The guide's category chips; "min left" shows only once a program has focus.
         waitFor("All channels")
         Thread.sleep(2_000)
-        press(KeyEvent.KEYCODE_DPAD_DOWN, 3)
         waitFor("min left")
         val m = meter!!
         Thread.sleep(800)
@@ -152,14 +152,11 @@ class HitchWalkTest {
 
     @Test fun walkAlongLibraryRows() {
         launch()
-        waitFor("Continue Watching")
-        // Movies: right along the bar from Home past Live TV, then OK.
-        press(KeyEvent.KEYCODE_DPAD_RIGHT, 2)
-        press(KeyEvent.KEYCODE_DPAD_CENTER)
-        waitFor("Trending now")
-        Thread.sleep(1_500)
-        // Down to the first row (its Favorites).
+        waitFor("The Evening Report")
         press(KeyEvent.KEYCODE_DPAD_DOWN)
+        press(KeyEvent.KEYCODE_DPAD_CENTER)
+        compose.waitUntilAtLeastOneExists(hasTestTag("library.grid"), 15_000)
+        waitFor("A lighthouse keeper's last winter")
         for (row in 1..4) {
             walkRow("Library row $row")
             press(KeyEvent.KEYCODE_DPAD_DOWN)

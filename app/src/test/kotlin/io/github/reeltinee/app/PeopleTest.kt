@@ -253,8 +253,8 @@ class AvatarPaletteTest {
         assertTrue(used.size >= 4)
     }
 
-    @Test fun pickerAmberAndErrorTextPassOnBothThemes() {
-        for (bg in listOf(0xFF102B2DL, 0xFF201521L, 0xFF15484AL, 0xFF36243DL)) {
+    @Test fun pickerAmberAndErrorTextPassOnAllThemes() {
+        for (bg in listOf(0xFF17140FL, 0xFF2B2720L, 0xFF102B2DL, 0xFF201521L, 0xFF15484AL, 0xFF36243DL)) {
             assertTrue(contrast(0xFFF6B347, bg) >= 4.5)
             assertTrue(contrast(0xFFF49A85, bg) >= 4.5)
         }

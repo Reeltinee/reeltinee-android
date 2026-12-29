@@ -8,11 +8,14 @@ import io.github.reeltinee.app.api.GuideRow
 import io.github.reeltinee.app.api.HomeRow
 import io.github.reeltinee.app.api.HomeRows
 import io.github.reeltinee.app.api.LibraryItem
+import io.github.reeltinee.app.api.ItemPage
 import io.github.reeltinee.app.api.Preferences
 import io.github.reeltinee.app.api.Programme
 import io.github.reeltinee.app.ui.screens.GuideCategoryEditor
+import io.github.reeltinee.app.ui.screens.ChannelLineup
 import io.github.reeltinee.app.ui.screens.LivePreview
 import io.github.reeltinee.app.ui.screens.LiveTv
+import io.github.reeltinee.app.ui.screens.channelPages
 import io.github.reeltinee.app.ui.screens.categoryEntries
 import io.github.reeltinee.app.ui.screens.followsRows
 import io.github.reeltinee.app.ui.screens.sortedByName
@@ -30,6 +33,19 @@ import java.time.Instant
 /** The channels screen's lists and rows (Fjord parity, section A). */
 @OptIn(ExperimentalCoroutinesApi::class)
 class LiveTvTest {
+    @Test fun channelPagesPassTwoThousandAndKeepResultsOnBrokenCursor() = runTest {
+        val sizes = mutableListOf<Int>()
+        val failure = runCatching {
+            channelPages({ cursor ->
+                val start = cursor?.toInt() ?: 0
+                val page = (start until start + 500).map { row("c$it").channel }
+                page + row("c0").channel to minOf(start + 500, 2000).toString()
+            }) { sizes += it.size }
+        }
+        assertTrue(failure.exceptionOrNull() is IllegalStateException)
+        assertEquals(listOf(500, 1000, 1500, 2000, 2500), sizes)
+    }
+
     private fun row(ref: String, vararg programmes: Programme) = GuideRow(Channel(ref, title = ref.uppercase()), programmes.toList())
     private fun prog(title: String, start: String, stop: String) = Programme(start, stop, title)
     private fun channelItem(ref: String) = LibraryItem(ref = ref, kind = "channel", title = ref)
@@ -60,12 +76,94 @@ class LiveTvTest {
         loadGuide = { _, _, category, cursor -> guide.page(category, cursor) },
     )
 
-    @Test fun favoritesLeadThenRecentThenAllThenTheCategoriesWithCounts() {
+    @Test fun savedChannelsPassTheHomeSampleAndRetryAPartialList() = runTest {
+        var offline = true
+        val tv = LiveTv(
+            this, loadCategories = { emptyList() }, loadHome = { home },
+            loadGuide = { _, _, _, _ -> GuidePage("a", "b", emptyList()) },
+            loadFavorites = { cursor ->
+                if (cursor == null) ItemPage((1..500).map { channelItem("c$it") }, next = "more")
+                else if (offline) error("offline")
+                else ItemPage(listOf(channelItem("c501")))
+            },
+        )
+        tv.start()
+        advanceUntilIdle()
+        assertTrue(tv.savedFailed)
+        assertEquals(500, tv.favorites.size)
+        offline = false
+        tv.refreshFavorites()
+        advanceUntilIdle()
+        assertFalse(tv.savedFailed)
+        assertEquals("c501", tv.savedChannels?.last()?.ref)
+        assertEquals(501, tv.favorites.size)
+    }
+
+    @Test fun personalRowsFollowTheMembersOrderBeforeAllAndTheCategories() {
         val entries = categoryEntries(listOf(Category("news", "News", items = 4), Category("kids", "Kids")), favorites = 3, recent = 2)
-        assertEquals(listOf(LiveTv.FAVORITES, LiveTv.RECENT, null, "news", "kids"), entries.map { it.id })
-        assertEquals(listOf(3, 2, null, 4, null), entries.map { it.count })
+        assertEquals(listOf(LiveTv.RECENT, LiveTv.FAVORITES, null, "news", "kids"), entries.map { it.id })
+        assertEquals(listOf(2, 3, null, 4, null), entries.map { it.count })
+        val personal = categoryEntries(emptyList(), 2, 3, 4, listOf("your_channels", "favorite_channels"))
+        assertEquals(listOf(LiveTv.YOURS, LiveTv.FAVORITES, null), personal.map { it.id })
         // Nothing watched lately: no Recently watched entry.
         assertEquals(listOf(LiveTv.FAVORITES, null, "news"), categoryEntries(listOf(Category("news", "News")), 0, 0).map { it.id })
+    }
+
+    @Test fun remoteKeysCrossPageBoundariesInBothDirections() = runTest {
+        val t = tv(FakeGuide())
+        t.reload()
+        assertEquals("c3", t.acrossBoundary("c2", 1)?.ref)
+        t.reload()
+        assertEquals("c4", t.acrossBoundary("c1", -1)?.ref)
+        assertEquals("c1", t.acrossBoundary("c4", 1)?.ref)
+    }
+
+    @Test fun guideContinuationKeepsTheWindowAndCategoryAcrossHandoffs() = runTest {
+        val from = Instant.parse("2026-12-28T12:00:00Z")
+        val to = from.plusSeconds(3600)
+        val source = ChannelLineup(listOf(row("a")), "news", "second", from, to)
+        val tv = LiveTv(this, { emptyList() }, { home }, { start, end, category, cursor ->
+            assertEquals(from, start)
+            assertEquals(to, end)
+            assertEquals("news", category)
+            when (cursor) {
+                "second" -> GuidePage("x", "y", listOf(row("b")), next = "third")
+                "third" -> GuidePage("x", "y", listOf(row("c")))
+                else -> error("Unexpected cursor $cursor")
+            }
+        })
+        val guide = tv.browser(this, source)
+        assertEquals("b", guide.acrossBoundary("a", 1)?.ref)
+        val restored = tv.browser(this, guide.snapshot())
+        assertEquals("c", restored.acrossBoundary("a", -1)?.ref)
+        assertEquals(listOf("a", "b", "c"), restored.lineup().map { it.ref })
+        assertEquals("third", guide.snapshot().cursor)
+        assertNull(restored.snapshot().cursor)
+    }
+
+    @Test fun surfingUsesTheOpenedListOrFallsBackToTheGuide() {
+        val list = listOf("a", "b", "c").map { Channel(it, title = it) }
+        assertTrue(LiveTv.needsGuide(list.take(1), "a"))
+        assertTrue(LiveTv.needsGuide(list, "missing"))
+        assertFalse(LiveTv.needsGuide(list, "b"))
+        assertEquals("b", LiveTv.adjacent(list, "a", 1)?.ref)
+        assertEquals("c", LiveTv.adjacent(list, "a", -1)?.ref)
+        assertEquals("a", LiveTv.adjacent(list, "missing", 1)?.ref)
+        assertEquals("c", LiveTv.adjacent(list, "missing", -1)?.ref)
+    }
+
+    @Test fun yourChannelsCombinesSavedAndRecentWithoutRepeatingVisibleRows() = runTest {
+        val t = tv(FakeGuide())
+        t.start()
+        advanceUntilIdle()
+        assertTrue(t.yours.isEmpty())
+        t.updateOrder(listOf("your_channels", "recent_channels"))
+        assertEquals(listOf("c3", "c1"), t.yours)
+        t.choose(LiveTv.YOURS)
+        advanceUntilIdle()
+        assertEquals(t.yours, t.lineup().map { it.ref })
+        t.updateOrder(listOf("recent_channels"))
+        assertEquals(null, t.category)
     }
 
     @Test fun favoritesAndRecentComeFromHomesChannelRows() = runTest {
@@ -122,6 +220,16 @@ class LiveTvTest {
         val r = row("c1", prog("Before", "2026-12-10T19:00:00Z", "2026-12-10T20:00:00Z"), prog("News", "2026-12-10T20:00:00Z", "2026-12-10T21:08:00Z"), prog("Late", "2026-12-10T21:08:00Z", "2026-12-10T22:00:00Z"))
         assertEquals("News", LiveTv.on(r, now)?.title)
         assertEquals("Late", LiveTv.upNext(r, now)?.title)
+        val news = LiveTv.on(r, now)!!
+        assertEquals("1 min left", LiveTv.minutesLeft(news, news.stopAt.minusMillis(1)))
+        assertEquals("Ended", LiveTv.minutesLeft(news, news.stopAt))
+        assertEquals("1 min left", Format.timeLeft(65_000, 64_999))
+        assertEquals("1 h left", Format.timeLeft(3_600_000, null))
+        assertNull(Format.timeLeft(65_000, 65_000))
+        assertNull(Format.timeLeft(null, 0))
+        assertEquals("1 h left", LiveTv.minutesLeft(news, news.stopAt.minusSeconds(3599)))
+        assertEquals("1 h 1 min left", LiveTv.minutesLeft(news, news.stopAt.minusSeconds(3601)))
+        assertEquals("1 h", Format.minutes(3_600_000))
         assertEquals("53 min left", LiveTv.minutesLeft(LiveTv.on(r, now)!!, now))
         assertEquals("1 h 8 min left", LiveTv.minutesLeft(LiveTv.on(r, now)!!, Instant.parse("2026-12-10T20:00:00Z")))
         assertEquals(15f / 68f, LiveTv.progress(LiveTv.on(r, now)!!, now), 0.001f)
@@ -181,6 +289,26 @@ class LiveTvTest {
         assertTrue(guide.asked.isEmpty())
     }
 
+    @Test fun aFailedFirstPageRetriesOnReopenAndOnReselect() = runTest {
+        var asked = 0
+        val tv = LiveTv(
+            this, loadCategories = { emptyList() }, loadHome = { HomeRows(emptyList()) },
+            loadGuide = { _, _, _, _ ->
+                if (++asked < 3) error("offline")
+                GuidePage("a", "b", listOf(row("c1")))
+            },
+        )
+        tv.start()
+        advanceUntilIdle()
+        assertEquals("offline", tv.message)
+        tv.start()
+        advanceUntilIdle()
+        assertEquals(2, asked)
+        tv.choose(tv.category)
+        advanceUntilIdle()
+        assertEquals(listOf("c1"), tv.rows?.map { it.channel.ref })
+    }
+
     @Test fun aFailedFreshenKeepsTheRowsAndTriesAgainNextTick() = runTest {
         var fail = false
         var asked = 0
@@ -198,6 +326,34 @@ class LiveTvTest {
         t.freshen(Instant.now().plus(Duration.ofHours(5)))
         advanceUntilIdle()
         assertEquals(3, asked)
+    }
+
+    @Test fun leavingRefusesPendingAndRestoredPreviewTunesUntilMoveOrSelect() {
+        val one = Channel("one", title = "One")
+        val two = Channel("two", title = "Two")
+        var attempts = 0
+        val preview = LivePreview { attempts++; error("decoder requested") }
+        preview.last = one.ref
+        preview.expanded = true
+        preview.leave()
+        preview.tune(two) // a pending dwell
+        preview.navigating()
+        preview.focused(one.ref) // even after a key press, the same row isn't a move
+        preview.tune(one)
+        preview.background()
+        preview.resume()
+        preview.tune(one)
+        assertEquals(0, attempts)
+        preview.focused(two.ref) // automatic restoration to a different row
+        preview.tune(two)
+        assertEquals(0, attempts)
+        preview.navigating()
+        preview.focused(two.ref)
+        runCatching { preview.tune(two) }
+        assertEquals(1, attempts)
+        preview.leave()
+        runCatching { preview.tune(one, selected = true) }
+        assertEquals(2, attempts)
     }
 
     @Test fun aPreviewWaitingToTuneDoesNotStartInTheBackground() {

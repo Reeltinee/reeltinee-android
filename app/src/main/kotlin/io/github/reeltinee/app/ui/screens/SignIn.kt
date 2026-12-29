@@ -43,6 +43,7 @@ import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.systemBarsPadding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
+import io.github.reeltinee.app.ui.DeviceWord
 import io.github.reeltinee.app.ui.LocalPhone
 import io.github.reeltinee.app.ui.Portrait
 import io.github.reeltinee.app.ui.tap
@@ -172,7 +173,7 @@ fun ServerScreen(session: Session) {
     BackHandler(enabled = session.server.isNotEmpty()) { session.keepServer() }
 
     SplitScreen(
-        left = { BrandHeader("Every day's a matinee.", "Watch live TV, films and shows from your own Reeltinee server. Whoever runs it can tell you its address.") },
+        left = { BrandHeader("Every day's a matinee.", "Watch live TV, movies and shows from your own Reeltinee server. Whoever runs it can tell you its address.") },
         right = {
             Text("Server address", style = MaterialTheme.typography.titleMedium, color = brand.text)
             Spacer(Modifier.height(12.dp))
@@ -191,7 +192,7 @@ fun ServerScreen(session: Session) {
                             .border(BorderStroke(if (fieldFocused) 3.dp else 1.dp, if (fieldFocused) brand.focus else brand.surfaceRaised), RoundedCornerShape(14.dp))
                             .padding(horizontal = 20.dp, vertical = 16.dp),
                     ) {
-                        if (address.isEmpty()) Text("tv.example.com", style = MaterialTheme.typography.titleLarge, color = brand.textMuted.copy(alpha = 0.6f))
+                        if (address.isEmpty()) Text("tv.example.com", style = MaterialTheme.typography.titleLarge, color = brand.textMuted)
                         inner()
                     }
                 },
@@ -364,7 +365,7 @@ fun PairScreen(session: Session) {
     SplitScreen(
         left = {
             if (phone) {
-                BrandHeader("Sign in", "Approve this phone from Reeltinee in your browser, here or on any device that's signed in.")
+                BrandHeader("Sign in", "Approve this $DeviceWord from Reeltinee in your browser, here or on any device that's signed in.")
                 Spacer(Modifier.height(20.dp))
                 Step("1", "Choose Approve in browser below, or on another device go to")
                 Text(link.removePrefix("https://"), style = MaterialTheme.typography.titleMedium, color = brand.accentText, modifier = Modifier.padding(start = 44.dp, bottom = 12.dp))

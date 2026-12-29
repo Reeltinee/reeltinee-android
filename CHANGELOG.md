@@ -3,6 +3,17 @@
 What changed for members in each release of Reeltinee for Android (Google TV and phones). Each
 entry starts with a **Members:** line, what someone using the app notices, then the details.
 
+## 0.21.0 (2026-12-29)
+
+- **Members:** Reeltinee has a new look, Color Tiles. Home opens on tiles for Live TV, Continue watching, Suggestions, Movies, Shows, Saved and Search, so you choose where to go. Prefer the old colors? Mid-Century Modern and Sunset Matinee are still in Settings, under Appearance. They change the colors, and the new layout stays.
+- **Members:** Favorites is now called Saved. Everything you saved is still there.
+- **Members:** on a TV, Live TV opens the full guide, with your categories, saved channels and all channels at the left. To watch the channel on the tile right away, press Play. "Open Live TV On" in Settings lets you open the channel list or the last channel instead.
+- **Members:** on a TV, press Up or Down while watching to open a small guide over the picture. Your channel plays on until you choose another. The channel buttons still change the channel at once.
+- **Members:** a channel that doesn't start now shows what happened, with a Retry button and, on a TV, a way to other channels.
+- **Members:** leaving live TV stops it.
+- **Members:** pictures have their titles below them. A title too long for its line moves across when you highlight it, or hold your finger on it.
+- **Members:** screens that need the remote no longer open now and then with nothing highlighted.
+
 ## 0.20.0 (2026-12-24)
 
 - **Members:** Sign out asks first and says who it signs out, so one press can't sign everyone out of a TV. When several people use the TV or phone, it also offers Switch profile.

@@ -30,6 +30,7 @@ class NoticesClientTest {
                 synchronized(requests) { requests += request }
                 val path = request.url.encodedPath
                 return when {
+                    path == "/api/v1/me/preferences" -> json(200, "{}")
                     path == "/api/v1/auth/refresh" -> json(200, """{"access_token":"a","refresh_token":"r","expires_in":900}""")
                     path.startsWith("/api/v1/me/notifications") && older -> json(404, notFound)
                     path == "/api/v1/me/notifications" -> json(200, """{"unseen":2,"push":false,"extra":1,"items":[

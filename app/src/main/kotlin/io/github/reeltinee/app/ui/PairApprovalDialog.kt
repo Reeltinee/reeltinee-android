@@ -87,7 +87,7 @@ internal fun PairApprovalDialog(session: Session, link: PairLink) {
         try {
             when (current) {
                 ApprovalStep.Lookup -> {
-                    val device = client.pairLookup(link.code).deviceName.trim().ifEmpty { "this TV" }
+                    val device = client.pairLookup(link.code).deviceName.trim().ifEmpty { "the TV" }
                     step = ApprovalStep.Confirm(device)
                 }
                 is ApprovalStep.Approve -> {

@@ -8,9 +8,8 @@ import androidx.compose.ui.test.click
 import androidx.compose.ui.test.hasContentDescription
 import androidx.compose.ui.test.hasTestTag
 import androidx.compose.ui.test.hasText
-import androidx.compose.ui.test.junit4.createEmptyComposeRule
+import androidx.compose.ui.test.junit4.v2.createEmptyComposeRule
 import androidx.compose.ui.test.onFirst
-import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performTouchInput
 import androidx.test.core.app.ActivityScenario
 import androidx.test.ext.junit.runners.AndroidJUnit4
@@ -84,7 +83,7 @@ class KidsLockFlowTest {
     }
 
     private fun home() {
-        waitFor("Continue Watching")
+        compose.waitUntilAtLeastOneExists(hasTestTag("tile.continue"), 15_000)
         waitForLabel("Switch person, Sam watching")
     }
 
@@ -109,19 +108,19 @@ class KidsLockFlowTest {
     @Test fun whoIsWatchingAsksTheLastGrownUpsPin() {
         launch(kids = "grownup")
         waitFor("Who's watching?")
-        absent("Continue Watching")
+        compose.waitUntilDoesNotExist(hasTestTag("tile.continue"), 5_000)
         tap("Morgan")
         waitFor("Morgan's PIN")
         // Back from the keypad goes back to the picker, not in.
         UiDevice.getInstance(instrumentation).pressBack()
         waitFor("Who's watching?")
-        absent("Continue Watching")
+        compose.waitUntilDoesNotExist(hasTestTag("tile.continue"), 5_000)
         tap("Morgan")
         typePin("0000")
         waitFor("Wrong PIN.")
-        absent("Continue Watching")
+        compose.waitUntilDoesNotExist(hasTestTag("tile.continue"), 5_000)
         typePin("1234")
-        waitFor("Continue Watching")
+        compose.waitUntilAtLeastOneExists(hasTestTag("tile.continue"), 15_000)
         waitForLabel("Switch person, Morgan watching")
     }
 
@@ -138,8 +137,8 @@ class KidsLockFlowTest {
         typePin("1234")
         waitFor("People on this")
         // Leaving Settings locks it again.
-        tap("Home")
-        waitFor("Continue Watching")
+        tapTag("place.close")
+        compose.waitUntilAtLeastOneExists(hasTestTag("tile.continue"), 15_000)
         tapLabel("Settings")
         waitFor("Ask a grown-up")
     }
@@ -175,7 +174,7 @@ class KidsLockFlowTest {
         waitFor("To add a person")
         tapTag("gate.Morgan")
         typePin("1234")
-        waitFor("Add a person to this TV")
+        waitFor("Add a person to this device")
     }
 
     @Test fun withNoGrownUpPinAGrownUpSetsOneBeforeLeavingKids() {
@@ -199,20 +198,27 @@ class KidsLockFlowTest {
     @Test fun kidsSeeNoReportAProblemAndGrownUpsDo() {
         launch()
         home()
-        tap("Movies")
+        tapTag("tile.movies")
         waitFor("Saltmarsh")
-        tap("Saltmarsh")
+        tapLabel("Saltmarsh")
+        tapTag("title.more")
         waitFor("Mark watched")
         absent("Report a problem")
-        UiDevice.getInstance(instrumentation).pressBack()
-        compose.waitForIdle()
+        val device = UiDevice.getInstance(instrumentation)
+        tap("Close")
+        gone("Mark watched")
+        device.pressBack()
+        compose.waitUntilDoesNotExist(hasTestTag("title.screen"), 5_000)
+        tapTag("dock.home")
+        home()
         tapLabel("Switch person")
         tap("Morgan")
         typePin("1234")
         waitForLabel("Switch person, Morgan watching")
-        tap("Movies")
+        tapTag("tile.movies")
         waitFor("Saltmarsh")
-        tap("Saltmarsh")
+        tapLabel("Saltmarsh")
+        tapTag("title.more")
         waitFor("Report a problem")
     }
 
@@ -221,13 +227,17 @@ class KidsLockFlowTest {
         assumeFalse("a phone", io.github.reeltinee.app.ui.isPhone(instrumentation.targetContext))
         launch(phone = false)
         home()
-        compose.onNode(hasTestTag("topbar.Settings")).performClick()
+        val remote = UiDevice.getInstance(instrumentation)
+        compose.waitUntilAtLeastOneExists(hasTestTag("tile.live") and androidx.compose.ui.test.isFocused(), 10_000)
+        remote.pressDPadUp()
+        compose.waitUntilAtLeastOneExists(hasTestTag("topbar.Settings") and androidx.compose.ui.test.isFocused(), 5_000)
+        remote.pressDPadCenter()
         waitFor("Ask a grown-up")
         val device = UiDevice.getInstance(instrumentation)
-        // Focus starts on the first grown-up.
+        compose.waitUntilAtLeastOneExists(hasTestTag("gate.Morgan") and androidx.compose.ui.test.isFocused(), 5_000)
         device.pressDPadCenter()
         waitFor("Morgan's PIN to open Settings")
-        Thread.sleep(500)
+        compose.waitUntilAtLeastOneExists(hasTestTag("pin.1") and androidx.compose.ui.test.isFocused(), 5_000)
         for (k in listOf(KeyEvent.KEYCODE_1, KeyEvent.KEYCODE_2, KeyEvent.KEYCODE_3, KeyEvent.KEYCODE_4)) {
             device.pressKeyCode(k)
             compose.waitForIdle()

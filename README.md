@@ -2,7 +2,7 @@
 
 The Reeltinee app for TVs running Google TV or Android TV, and for Android
 phones and tablets: live TV with a full
-guide, your films and shows, and playback, all from your own
+guide, your movies and shows, and playback, all from your own
 [Reeltinee server](https://github.com/reeltinee/reeltinee). It is the TV
 companion of [Reeltinee for iPhone and Apple TV](https://github.com/reeltinee/reeltinee-ios),
 with the same server and sign-in, and screens designed for a remote (or, on a
@@ -10,7 +10,7 @@ phone, for touch).
 
 *Every day's a matinee.*
 
-> **Early build (0.20.0).** It has been tested on the Google TV and phone
+> **Early build (0.21.0).** It has been tested on the Google TV and phone
 > emulators and against a real Reeltinee server, but not yet on real TV hardware: a box's own
 > decoders, HDR, Dolby Vision, surround sound and performance are untested.
 > There is no store listing yet: install the signed APK from
@@ -19,44 +19,46 @@ phone, for touch).
 
 ## What it does
 
-- **A top bar** with Home, Live TV, Movies and Shows, then Search, who's
-  watching (their first name; select it to switch person) and the Settings gear.
-  A tab opens on OK, so moving along the bar loads nothing.
-- **Home** in Google TV's own style: the focused title's art and story filling
-  the screen, rows of cards beneath: Continue Watching (titles to resume, next
-  episodes, then up to three channels live now), Favorites (about eight, then
-  **See all**, a page of every favorite film and show), Games on now, Recent
-  and Favorite channels, New films, New episodes, Because you watched, the
-  library's featured lists (each its own row, such as a holiday list), Trending
-  movies and shows, Unfinished series (then series to start), Your channels,
-  Collections (each opens its own page), Top rated you haven't seen, and
-  Today's pick (server 1.17.0 or newer).
-  Settings → Home rows reorders or hides them (server 1.11.0 or newer); the
-  server keeps the order for your account, and a row hidden on the web, or one
-  this app doesn't know yet, stays hidden when you change them here.
-- **Ready for you**, under Continue Watching, shows what you waited for: a title
-  you asked for is in the library, your recording finished, or a series you
-  favorited has a new episode. The Home tab shows how many are new. Dismiss a
-  card with its close button on a phone, or by holding OK on the remote.
+- **Home** has seven color tiles when every section is available. Select a
+  tile to open it. Back closes it and returns focus to the tile. Above the
+  tiles, select the person to switch profiles or the gear to open Settings.
+- **Continue watching** brings together movies and episodes to resume, then
+  next episodes. Hold a card for its actions.
+- **Suggestions** shows the reason for each recommendation, including new
+  movies and episodes, titles related to ones you watched, featured lists,
+  trending titles, shows to start, collections, top picks and Ready for you.
+  A badge counts new arrivals and clears when you open Suggestions. Dismiss
+  a Ready for you card with its close button on a phone or by holding OK.
+  In Settings → Home rows, reorder or hide rows for your account. Suggestions
+  uses that order and shows a title once, with its first reason.
+- **Saved** has your movies and shows, saved channels and recordings when
+  available. Use the tabs on TV or scroll through the sections on a phone.
 - **A welcome for new members**: the first time someone new opens Home, a
   short setup picks their favorite channels (every channel reachable with the
   D-pad) and a subtitle language, or Skip setup. Done or skipped on any
   device, it doesn't come back. Someone whose media server account isn't
-  linked yet sees a note on Home that live TV works now and films and series
+  linked yet sees a note on Home that live TV works now and movies and shows
   follow once the server's admin links it.
-- **Live TV** opens on **Channels**: categories on the left (Favorites and
-  Recently watched first), the chosen one's channels with what's on and the
-  time left, and a live preview of the channel focus rests on. Select goes
-  fullscreen on the same picture, and Back comes back to it still playing.
-  The **Guide** sits beside Channels: a full-screen grid made for the D-pad,
-  where up and down move between channels, left and right move through
-  programs and through time, and channel categories sit in a row of chips.
-  A program on now plays live; a past one in the channel's archive plays from
-  its start, and Start over takes a program on now back to its beginning.
-  Settings, Live TV chooses whether the tab opens on Channels or the Guide.
-- **Recordings** (with a server that records): Record a program or the whole
-  series from the guide (on a TV, hold OK on the program); Recordings and Series Rules sit beside the guide, and a
-  finished recording plays like any title.
+- **Live TV** on Google TV opens the **Guide** at the last channel you
+  watched. With no history, Home shows your first saved channel or the
+  first available channel. Press Play/Pause on the tile to watch it right
+  away. In Settings → Live TV → Open Live TV On, choose Guide (the
+  default), Channels or Last channel. Hold the tile for shortcuts.
+  On phones and tablets, tap the tile to play the channel shown.
+- **Guide** keeps categories on the left on TV. Pause on Recently watched,
+  Saved, All channels or a provider category to filter the grid. Press
+  Right to enter the rows. Sports, Recordings and Edit categories also
+  appear in the column when available. Up and Down move between channels.
+  Left and Right move through programs. Select a live program to watch it
+  or an archived program to play it from the start.
+- **Channels** on TV previews the channel you pause on. Select opens it
+  full screen. Hold a channel in the list for **Channel schedule**, with
+  programs for yesterday, today and tomorrow.
+- **Recordings** in Live TV and Saved shows what the server shares with your
+  profile. Kids and members without recording permission can watch, too.
+  With permission, record a program or series from the guide (hold OK on
+  TV). Series rules sit beside Recordings on supported servers. The server
+  decides which recordings you can stop, cancel or delete.
 - **Sports**, part of Live TV beside the guide (with a server that has the
   sports view, 1.17.0 or newer): the games on your own channels, live now,
   later today and finished (a final plays from its start where a channel kept
@@ -65,19 +67,33 @@ phone, for touch).
   server has a scores source, and the channels that carry it; the focused
   game's quick stats and channels sit beside the grid, and Select plays one.
   **Hide scores** keeps every score and result out of sight on every device
-  (hold a game to reveal just that one), and Home gains a **Games on now** row.
-- **Movies and Shows**: every favorite of that kind first, then rows by recently
-  added, top rated, Stream now (titles a library streams, marked STREAM) and
-  genre; detail
-  pages with Resume, Favorite and Mark watched; seasons and episodes; More like
-  this; search with the TV's keyboard or voice. With a server that has dialog search, Search
-  also lists **Lines**: spoken lines with the words you typed, each playing from just before it.
-- **Player**: AndroidX Media3 (ExoPlayer) with HLS. With the controls hidden,
-  left and right skip. On live TV, Up shows the controls and Down opens the
-  channel list over the picture (Left there shows the categories); the
-  remote's channel buttons change channel. **Channel surfing** (Settings, Live
-  TV) makes Up and Down change channel instead. Skip intro and recap where the server marks them;
-  times from a community database (IntroDB, SkipDB) say so by the button and are never skipped
+  (hold a game to reveal just that one).
+- **Movies and Shows** each have a poster grid with genres, Stream now,
+  Coming soon and Collections when available. Use Filter for Saved only,
+  Unwatched, decade and sorting by title, date added, year or rating.
+  Open a title for Play or Resume, Save, seasons and episodes, More like
+  this and cast. More options includes Mark watched and Report a problem
+  where available.
+- **Search** finds movies, shows, playable recordings, channels and what's on now. Use the
+  letters on the left on TV or the system keyboard. On a server with dialog
+  search, **Lines** plays a match from just before the words you typed.
+- **Player** uses AndroidX Media3 (ExoPlayer) with HLS. With controls hidden,
+  Left and Right skip. On live TV, OK opens the channel list. Left there
+  shows categories. Choosing one keeps the current channel playing until
+  you select another. Use the actions above the list to open the guide, save
+  the channel, show controls or leave live TV.
+  With controls hidden, Up or Down on the remote or keyboard opens a
+  **mini guide** over the picture. Browse three channels at a time and
+  use Left and Right to look ahead about two hours. Press Up above the
+  first channel to browse groups. Press OK or Enter to watch the
+  highlighted channel. Back or Escape closes the guide and keeps your
+  channel playing. It also closes after 15 seconds without a key press.
+  CH+ and CH− still tune immediately.
+  If a channel stops playing and automatic retries run out, choose
+  **Retry** or press Play/Pause. On TV, **Other channels** opens the
+  list. Up and Down still open the mini guide.
+  Skip intro and recap where the server marks them. Times from IntroDB
+  and SkipDB say so by the button and are never skipped
   automatically (Settings, About, Data sources).
   A title page open for a moment, or a Continue Watching card rested on, asks the server to get
   that play ready, so it starts sooner (not on a metered connection or Data Saver, nor while
@@ -91,7 +107,7 @@ phone, for touch).
   default) dims the subtitle text, not its background, while HDR10 or HLG video
   plays on a screen that shows HDR. Each TV or phone keeps its own choice.
   Subtitle timing (earlier or later, in the Subtitles menu) is remembered for
-  each film or episode, per person, on that device.
+  each movie or episode, per person, on that device.
 - **Languages** (Settings, with a server that keeps them): up to four audio and
   four subtitle languages in order, for the profile on every device. Videos
   start in the first audio language they have; subtitles are off, on, or
@@ -100,7 +116,7 @@ phone, for touch).
 - **Playback choices on each device**: live delay (the live edge, or 10, 20 or
   30 seconds behind it) and night mode (a compressor that brings quiet voices up
   and loud scenes down). Restart stream, in the player's options, starts a
-  channel again or reopens a film where it was. When every connection to a
+  channel again or reopens a movie where it was. When every connection to a
   channel is in use, the player says so and keeps trying for about a minute.
 - **Continue watching on the home screen**: what you stopped part-way through
   appears in Google TV's own Continue watching row, and opens where you left it.
@@ -122,7 +138,8 @@ phone, for touch).
   grown-up on the TV has a PIN yet, the first one to open the lock chooses a PIN
   then, and "Who's watching?" says so. The last grown-up PIN can't be turned off
   while the TV has a Kids profile. Kids see the same screens, without Record,
-  stopping or deleting recordings, or Report a problem.
+  stopping or deleting recordings, or Report a problem. They can play
+  completed recordings that the server shares with them from Saved.
 - **Household profiles** (on a server that lists the `profiles` capability; the
   server's `server/docs/profiles.md`): the TV or phone holds one sign-in for the
   household, and "Who's watching?" and Switch profile list the household's
@@ -133,7 +150,7 @@ phone, for touch).
   needs the server, so never offline. Profiles are added on the web. On a server
   without the capability, the app keeps the one-sign-in-per-person model above;
   a TV on that model pairs once more (Settings) when the server turns profiles on.
-- Two themes, Mid-Century Modern and Sunset Matinee (Settings).
+- Three themes: Color Tiles (default), Mid-Century Modern and Sunset Matinee (Settings).
 
 The app asks the server for streams in a profile built from the device's own
 decoders and screen: HEVC, AV1, HDR10, HLG, AC-3 and E-AC-3 only where the box
@@ -141,9 +158,11 @@ has them, so the server converts only what the box can't play.
 
 ## On a phone
 
-The same app installs on Android phones and tablets and opens with its touch
-layout: Home, Live TV, Movies and Shows along the bottom, search, who's
-watching and the gear at the top, the same Home, guide, library and player, in portrait or landscape. Tap a card to open it, a channel in the
+The same app installs on phones and tablets. From Home or a page, use the
+bottom dock to switch between Home, Live TV, Movies, Shows, Saved and Search
+when available. Live TV in the dock opens Channels. Close a page with Back,
+its close button or a pull down from the top. Use the small player to keep
+watching as you browse. Tap a card to open it, a channel in the
 guide to watch it live, a program there to see its recording choices when there
 are any (or to watch it), the guide's ‹ and › to move through time, and the picture to show or
 hide the player's controls; drag along the bar to seek. Sports is the part of
@@ -237,9 +256,10 @@ played here or listed as one the app is never handed.
 ### Screenshots
 
 `ScreenshotTest` (`app/src/test`, Roborazzi on Robolectric: no emulator) takes pictures of the
-app's screens on a 1080p Google TV with the demo catalog at a fixed time: Home, the Live TV guide
-at the top, middle and bottom of a long channel list with a short and a long category list, the
-player's controls over the picture, "Who's watching?" and the profile switcher. `verifyRoborazziDebug` compares them
+app's screens on a 1080p Google TV, phones and tablets in both orientations at a fixed
+time. They cover launch, setup, profiles, Home and its loading and empty states,
+opening a tile, browsing, titles, Search, Live TV, guide scrolling, Sports,
+recordings and series rules, playback controls and Settings. `verifyRoborazziDebug` compares them
 with the approved baselines in `app/src/test/screenshots` and fails when more than 1% of a
 picture's pixels changed. A failed run leaves each changed screen's baseline, new picture and
 difference side by side in `app/build/outputs/roborazzi` (`*_compare.png`).
@@ -308,8 +328,8 @@ server, also clears what this TV put in Google TV's Continue watching row.
 Reeltinee for Android TV is licensed under the Apache License 2.0
 ([LICENSE](LICENSE)). It uses AndroidX (Compose, Compose for TV, Media3, TV
 provider), OkHttp, kotlinx.serialization, kotlinx.coroutines and Coil, all
-Apache-2.0, and ZXing (Apache-2.0) for the sign-in code. Barlow Condensed and DM
-Sans are under the SIL Open Font License 1.1 (`app/src/main/assets/licenses`).
+Apache-2.0, and ZXing (Apache-2.0) for the sign-in code. Bricolage Grotesque is
+under the SIL Open Font License 1.1 (`app/src/main/assets/licenses`).
 The brand files (the wordmark, icon and banner) are the project's own, shared
 with the iPhone and Apple TV app, and are licensed with the rest of the
 repository. The name "Reeltinee" and its logo identify this project: forks

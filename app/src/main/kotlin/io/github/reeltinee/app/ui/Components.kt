@@ -2,7 +2,6 @@ package io.github.reeltinee.app.ui
 
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
-import androidx.compose.foundation.basicMarquee
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -37,6 +36,8 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
@@ -48,18 +49,17 @@ import androidx.tv.material3.MaterialTheme
 import androidx.tv.material3.Text
 import coil3.ImageLoader
 import coil3.compose.AsyncImage
-import coil3.network.okhttp.OkHttpNetworkFetcherFactory
 import coil3.request.ImageRequest
-import coil3.request.crossfade
 import coil3.size.Precision
-import io.github.reeltinee.app.api.scheduledBy
-import io.github.reeltinee.app.api.LibraryItem
 import io.github.reeltinee.app.api.ReeltineeClient
 import io.github.reeltinee.app.ui.screens.HomeModel
 import java.time.Instant
 import java.time.ZoneId
+import java.time.chrono.IsoChronology
 import java.time.format.DateTimeFormatter
+import java.time.format.DateTimeFormatterBuilder
 import java.time.format.FormatStyle
+import java.util.Locale
 
 /** The client every screen talks to, and an image loader that sends its token to the server only. */
 class Services(val client: ReeltineeClient, val images: ImageLoader)
@@ -69,12 +69,9 @@ val LocalServices = staticCompositionLocalOf<Services> { error("no services") }
 @Composable
 fun ProvideServices(client: ReeltineeClient, content: @Composable () -> Unit) {
     val context = LocalContext.current
-    val services = remember(client) {
-        val loader = ImageLoader.Builder(context)
-            .components { add(OkHttpNetworkFetcherFactory(callFactory = { client.http })) }
-            .crossfade(true)
-            .build()
-        Services(client, loader)
+    val reduceMotion = remember(context) { isReduceMotion(context) }
+    val services = remember(client, reduceMotion) {
+        Services(client, buildPlatformImageLoader(context, client, reduceMotion))
     }
     CompositionLocalProvider(LocalServices provides services, content = content)
 }
@@ -163,48 +160,7 @@ fun cardGlow() = CardDefaults.glow(focusedGlow = Glow(Color.Transparent, 0.dp))
 @Composable
 fun cardScale() = CardDefaults.scale(focusedScale = 1f)
 
-val PosterShape = RoundedCornerShape(12.dp)
 val WideShape = RoundedCornerShape(12.dp)
-
-@Composable
-fun PosterCard(
-    item: LibraryItem, onClick: () -> Unit, onFocus: () -> Unit, modifier: Modifier = Modifier, width: Dp = 120.dp,
-    /** The remote's long press of OK: a card's secondary action. */
-    onLongClick: (() -> Unit)? = null,
-) {
-    val brand = LocalBrand.current
-    var focused by remember { mutableStateOf(false) }
-    Card(
-        onClick = onClick,
-        onLongClick = onLongClick,
-        modifier = modifier.width(width).aspectRatio(2f / 3f).tap(onClick).onFocusChanged {
-            focused = it.isFocused
-            if (it.isFocused) onFocus()
-        },
-        shape = CardDefaults.shape(PosterShape),
-        colors = CardDefaults.colors(containerColor = brand.surface),
-        scale = cardScale(),
-        border = cardBorder(PosterShape),
-        glow = cardGlow(),
-    ) {
-        Box(Modifier.fillMaxSize()) {
-            Text(
-                item.title, style = MaterialTheme.typography.titleSmall, color = brand.textMuted,
-                modifier = Modifier.align(Alignment.Center).padding(12.dp), maxLines = 3,
-            )
-            RemoteImage(item.image, Modifier.fillMaxSize(), size = ArtSize.Poster)
-            if (item.streams == true) LiveBadge("STREAM", Modifier.align(Alignment.TopStart).padding(6.dp), live = false)
-            scheduledBy(item.owner, item.mine)?.let {
-                Text(
-                    it, color = brand.text, style = MaterialTheme.typography.bodySmall,
-                    modifier = Modifier.align(Alignment.BottomCenter).fillMaxWidth().background(brand.surface).padding(6.dp),
-                    maxLines = 1, overflow = TextOverflow.Ellipsis,
-                )
-            }
-            item.watched?.let { ProgressLine(it, Modifier.align(Alignment.BottomCenter)) }
-        }
-    }
-}
 
 /** A 16:9 card with its title under it: continue watching, episodes, channels on now. */
 @Composable
@@ -233,14 +189,11 @@ fun WideCard(
     captions: Boolean = true,
 ) {
     val brand = LocalBrand.current
-    // A long title or line scrolls on the focused card instead of being cut off
-    // ("Blade Runner 2099 · S1 · E3 · Hades").
-    var focused by remember { mutableStateOf(false) }
-    Column(modifier.width(width)) {
+    val highlight = rememberCardHighlight()
+    Column(modifier.width(width).trackCard(highlight).revealCardOnFocus(!LocalPhone.current)) {
         Card(
             onClick = onClick,
-            modifier = Modifier.fillMaxWidth().aspectRatio(16f / 9f).tap(onClick).onFocusChanged {
-                focused = it.isFocused
+            modifier = Modifier.fillMaxWidth().aspectRatio(16f / 9f).semantics { contentDescription = cardDescription(title) }.tap(onClick).onFocusChanged {
                 if (it.isFocused) onFocus()
             },
             shape = CardDefaults.shape(WideShape),
@@ -262,10 +215,12 @@ fun WideCard(
             }
         }
         if (!captions) return@Column
-        Spacer(Modifier.height(10.dp))
-        CardLine(title, focused, MaterialTheme.typography.titleSmall, brand.text)
-        if (subtitle != null) CardLine(subtitle, focused, MaterialTheme.typography.bodySmall, brand.textMuted)
-        if (attribution != null) CardLine(attribution, focused, MaterialTheme.typography.bodySmall, brand.textMuted)
+        val lines = cardParts(subtitle, attribution)
+        if (title.isNotBlank() || lines.isNotEmpty()) Spacer(Modifier.height(10.dp))
+        if (title.isNotBlank()) CardTitle(title, brand.text, highlight)
+        for (line in lines) {
+            Text(line, style = MaterialTheme.typography.bodySmall, color = brand.textMuted, maxLines = 2, overflow = TextOverflow.Ellipsis)
+        }
     }
 }
 
@@ -288,19 +243,8 @@ fun RowCaption(caption: () -> Caption?, modifier: Modifier = Modifier) {
     }
 }
 
-/** One line under a card: cut off with an ellipsis, or scrolling while the card has focus. */
 @Composable
-private fun CardLine(text: String, focused: Boolean, style: androidx.compose.ui.text.TextStyle, color: Color) {
-    if (focused) {
-        Text(text, style = style, color = color, maxLines = 1, softWrap = false,
-            modifier = Modifier.basicMarquee(iterations = Int.MAX_VALUE, initialDelayMillis = 1200))
-    } else {
-        Text(text, style = style, color = color, maxLines = 1, overflow = TextOverflow.Ellipsis)
-    }
-}
-
-@Composable
-fun LiveBadge(text: String = "LIVE", modifier: Modifier = Modifier, live: Boolean = true) {
+fun LiveBadge(text: String = "Live", modifier: Modifier = Modifier, live: Boolean = true) {
     val brand = LocalBrand.current
     Text(
         text, style = MaterialTheme.typography.labelSmall, color = if (live) brand.liveText else brand.text,
@@ -367,16 +311,53 @@ fun Backdrop(image: String?, modifier: Modifier = Modifier, heightFraction: Floa
     }
 }
 
+internal fun use24Hours(choice: String?, device24: Boolean): Boolean = when (choice) {
+    "12" -> false
+    "24" -> true
+    else -> device24
+}
+
+internal val LocalClock24 = staticCompositionLocalOf { false }
+
 object Format {
-    private val time = DateTimeFormatter.ofLocalizedTime(FormatStyle.SHORT)
+    internal fun clockPattern(is24: Boolean, locale: Locale = Locale.getDefault()): DateTimeFormatter {
+        // Keep the locale's punctuation and spacing when it already uses the requested clock.
+        val local = DateTimeFormatterBuilder.getLocalizedDateTimePattern(null, FormatStyle.SHORT, IsoChronology.INSTANCE, locale)
+        val pattern = when {
+            is24 == ('H' in local || 'k' in local) -> local
+            is24 -> "HH:mm"
+            else -> "h:mm a"
+        }
+        return DateTimeFormatter.ofPattern(pattern, locale)
+    }
 
-    fun time(t: Instant): String = time.format(t.atZone(ZoneId.systemDefault()))
+    @Composable
+    fun time(t: Instant): String {
+        val is24 = LocalClock24.current
+        val locale = androidx.compose.ui.platform.LocalLocale.current.platformLocale
+        val format = remember(is24, locale) { clockPattern(is24, locale) }
+        return format.format(t.atZone(ZoneId.systemDefault()))
+    }
 
+    @Composable
     fun span(a: Instant, b: Instant) = "${time(a)} – ${time(b)}"
 
-    fun minutes(ms: Long): String {
-        val m = ms / 60_000
-        return if (m >= 60) "${m / 60} h ${m % 60} min" else "$m min"
+    fun minutes(ms: Long): String = duration(ms.coerceAtLeast(0) / 60_000)
+
+    /** A partial minute still counts when telling someone how long they have left. */
+    fun remaining(ms: Long): String = duration(if (ms > 0) 1 + (ms - 1) / 60_000 else 0)
+
+    /** Completed items no longer need a countdown. */
+    fun timeLeft(durationMs: Long?, positionMs: Long?): String? {
+        val position = (positionMs ?: 0).coerceAtLeast(0)
+        if (durationMs == null || durationMs <= position) return null
+        return "${remaining(durationMs - position)} left"
+    }
+
+    private fun duration(m: Long): String = when {
+        m < 60 -> "$m min"
+        m % 60 == 0L -> "${m / 60} h"
+        else -> "${m / 60} h ${m % 60} min"
     }
 
     fun clock(ms: Long): String {
@@ -393,7 +374,7 @@ object Format {
 @Composable
 fun Centered(text: String, modifier: Modifier = Modifier) {
     Box(modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-        Text(text, style = MaterialTheme.typography.titleMedium, color = LocalBrand.current.textMuted)
+        Text(text, style = MaterialTheme.typography.titleMedium, color = LocalBrand.current.text)
     }
 }
 

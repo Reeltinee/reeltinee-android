@@ -52,7 +52,39 @@ object HomeModel {
         home?.rows?.firstOrNull { it.id == id }?.items?.filter { !it.isChannel }
     private fun channels(home: HomeRows?, id: String) = row(home, id).filter { it.isChannel }.map { it.ref }
 
-    /** The channels Continue Watching's LIVE cards may come from: recent_channels, else on_now. Twice the cards, as some have nothing on. */
+    /** The last watched channel ref (newest recent channel), falling back to saved channels. On now is popularity order, not guide order. */
+    fun lastChannelRef(home: HomeRows?): String? =
+        channels(home, "recent_channels").firstOrNull()
+            ?: channels(home, "favorites").firstOrNull()
+
+    /**
+     * The channel Home's Live TV tile shows and plays: newest recent channel, else first saved
+     * channel, else first channel. Uses fresh [nn] data when loaded and falls back to Home's
+     * channel entry so playback can start at once even while program info is still loading.
+     */
+    fun featuredChannel(
+        home: HomeRows?,
+        nn: Map<String, NowNext>,
+        guideFirst: Channel? = null,
+        now: Instant = Instant.now(),
+    ): Channel? {
+        val ref = lastChannelRef(home) ?: guideFirst?.ref ?: return null
+        nn[ref]?.let { return it.channel.copy(now = airing(it.now, now) ?: airing(it.next, now)) }
+        if (guideFirst?.ref == ref) return guideFirst.copy(now = airing(guideFirst.now, now))
+        val entry = listOf("recent_channels", "favorites", "on_now")
+            .asSequence()
+            .flatMap { row(home, it).asSequence() }
+            .firstOrNull { it.isChannel && it.ref == ref }
+        return entry?.asChannel()?.let { it.copy(now = airing(it.now, now)) }
+    }
+
+    /** Whether Home's server answer includes any live channel. */
+    fun hasChannels(home: HomeRows?): Boolean =
+        channels(home, "recent_channels").isNotEmpty() ||
+            channels(home, "favorites").isNotEmpty() ||
+            channels(home, "on_now").isNotEmpty()
+
+    /** The channels Live TV's lineup may come from: recent_channels, else on_now. */
     fun liveRefs(home: HomeRows?): List<String> {
         val recent = channels(home, "recent_channels").distinct()
         return (recent.ifEmpty { channels(home, "on_now").distinct() }).take(LIVE_IN_ROW * 2)
@@ -125,12 +157,73 @@ object HomeModel {
         return out
     }
 
-    /** Continue Watching: continue_watching in the server's order, up_next episodes not already there, then up to LIVE_IN_ROW live channels. */
-    fun continueCards(home: HomeRows?, nn: Map<String, NowNext>, now: Instant): List<Card> {
+    /** Continue watching: resumed titles in the server's order, then next episodes not already there. Channels live in Live TV. */
+    fun continueCards(home: HomeRows?): List<Card> {
         val cont = titles(home, "continue_watching")
         val seen = cont.map { it.ref }.toSet()
         val next = titles(home, "up_next").filter { it.ref !in seen }
-        return cont.map { Card.Resume(it) } + next.map { Card.Next(it) } + liveCards(liveRefs(home), nn, now, LIVE_IN_ROW)
+        return cont.map { Card.Resume(it) } + next.map { Card.Next(it) }
+    }
+
+    /** Row ids that belong to the Suggestions place (ordered by the person's home_rows). */
+    val SUGGESTION_ROWS: Set<String> = setOf(
+        HomeRowOrder.READY_FOR_YOU,
+        HomeRowOrder.BECAUSE_YOU_WATCHED,
+        HomeRowOrder.NEW_FILMS,
+        HomeRowOrder.NEW_EPISODES,
+        HomeRowOrder.TRENDING_MOVIES,
+        HomeRowOrder.TRENDING_SHOWS,
+        HomeRowOrder.TOP_RATED,
+        HomeRowOrder.UNFINISHED_SERIES,
+        HomeRowOrder.TODAYS_PICK,
+        HomeRowOrder.FEATURED_LISTS,
+        HomeRowOrder.COLLECTIONS,
+    )
+
+    /** Whether at least one Suggestions row is unhidden in [shown]. */
+    fun hasSuggestionRows(shown: Collection<String>): Boolean = shown.any { it in SUGGESTION_ROWS }
+
+    /** Distinct posters for the Suggestions tile's fanned artwork, respecting [shown] row order. */
+    fun suggestionsPosters(
+        home: HomeRows?,
+        shown: List<String>,
+        dismissed: Set<String> = emptySet(),
+        limit: Int = 3,
+        landing: io.github.reeltinee.app.api.LibraryLanding? = null,
+    ): List<LibraryItem> {
+        if (home == null) return emptyList()
+        val out = LinkedHashMap<String, LibraryItem>()
+        fun addAll(items: List<LibraryItem>) {
+            for (it in items) {
+                if (out.size >= limit) return
+                if (!it.isChannel && !it.image.isNullOrBlank()) out.putIfAbsent(it.ref, it)
+            }
+        }
+        for (id in shown) {
+            if (out.size >= limit) break
+            when (id) {
+                HomeRowOrder.READY_FOR_YOU -> addAll(readyForYou(home, dismissed))
+                HomeRowOrder.BECAUSE_YOU_WATCHED -> becauseRows(home).forEach { addAll(it.items) }
+                HomeRowOrder.NEW_FILMS -> addAll(newFilms(home))
+                HomeRowOrder.NEW_EPISODES -> addAll(newEpisodes(home))
+                HomeRowOrder.TRENDING_MOVIES -> addAll(trending(home, "movie"))
+                HomeRowOrder.TRENDING_SHOWS -> addAll(trending(home, "series"))
+                HomeRowOrder.TOP_RATED -> addAll(topRatedUnseen(home))
+                HomeRowOrder.TODAYS_PICK -> todaysPick(home)?.let { addAll(it.items) }
+                HomeRowOrder.UNFINISHED_SERIES -> {
+                    addAll(unfinishedSeries(home))
+                    addAll(startSeries(home))
+                }
+                HomeRowOrder.FEATURED_LISTS -> FavoritesModel.featuredLists(landing).forEach { addAll(it.items) }
+                HomeRowOrder.COLLECTIONS -> FavoritesModel.collections(landing).forEach { col ->
+                    val poster = col.poster
+                    if (!poster.isNullOrBlank() && out.size < limit) {
+                        out.putIfAbsent("col:${col.ref}", LibraryItem(ref = col.ref, kind = "collection", title = col.name, image = poster))
+                    }
+                }
+            }
+        }
+        return out.values.toList()
     }
 
     /** Unfinished series: from up_next, one card per series (the server sends one next episode per series). */

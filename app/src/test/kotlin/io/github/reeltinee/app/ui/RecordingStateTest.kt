@@ -1,5 +1,7 @@
 package io.github.reeltinee.app.ui
 
+import io.github.reeltinee.app.api.DvrInfo
+import io.github.reeltinee.app.ui.screens.removalStillAllowed
 import io.github.reeltinee.app.api.DvrOwner
 import io.github.reeltinee.app.api.Channel
 import io.github.reeltinee.app.ui.screens.refOf
@@ -32,6 +34,25 @@ import org.junit.Assert.assertTrue
 class RecordingStateTest {
     private fun mark(state: String, mine: Boolean? = true, canDelete: Boolean? = true, series: String? = null) =
         ProgrammeRecording("r1", state, series, DvrOwner(displayName = "Sam"), mine, null, canDelete)
+
+    @Test fun confirmationOnlyAppliesToTheSameRecordingAndPermission() {
+        val dvr = DvrInfo(enabled = true, canRecord = true, series = true, stop = true)
+        for ((action, target) in listOf(
+            Removal.Cancel to mark("scheduled"),
+            Removal.Delete to mark("finished"),
+            Removal.Stop to mark("recording"),
+            Removal.StopDelete to mark("recording"),
+            Removal.CancelSeries to mark("series", series = "rule"),
+        )) {
+            assertTrue(removalStillAllowed(dvr, action, target, target))
+            assertFalse(removalStillAllowed(dvr.copy(canRecord = false), action, target, target))
+            assertFalse(removalStillAllowed(dvr, action, target, target.copy(canDelete = false)))
+            assertFalse(removalStillAllowed(dvr, action, target, target.copy(mine = false)))
+            assertFalse(removalStillAllowed(dvr, action, target, target.copy(state = "changed")))
+            assertFalse(removalStillAllowed(dvr, action, target, target.copy(id = "different")))
+            assertFalse(removalStillAllowed(dvr, action, target, null))
+        }
+    }
 
     @Test fun removalFollowsCanDelete() {
         assertTrue(recordingCanBeRemoved(mark("scheduled")))
@@ -129,9 +150,10 @@ class RecordingStateTest {
     }
 
     @Test fun signOutSaysForHowMany() {
-        assertEquals("Sign out of Reeltinee?", SignOutQuestion.title(everyone = false, phone = false))
-        assertEquals("Sign everyone out of this TV?", SignOutQuestion.title(everyone = true, phone = false))
-        assertEquals("Sign everyone out of this phone?", SignOutQuestion.title(everyone = true, phone = true))
+        assertEquals("Sign out of Reeltinee?", SignOutQuestion.title(everyone = false, device = "TV"))
+        assertEquals("Sign everyone out of this TV?", SignOutQuestion.title(everyone = true, device = "TV"))
+        assertEquals("Sign everyone out of this phone?", SignOutQuestion.title(everyone = true, device = "phone"))
+        assertEquals("Sign everyone out of this tablet?", SignOutQuestion.title(everyone = true, device = "tablet"))
         assertEquals("Sign everyone out", SignOutQuestion.action(everyone = true))
         assertEquals("Everyone will need to sign in again with a code.", SignOutQuestion.detail(everyone = true))
     }
@@ -157,7 +179,7 @@ class RecordingStateTest {
     }
 
     @Test fun badgeIsRecOnlyWhileRecording() {
-        assertEquals("REC", recordingBadge("recording"))
+        assertEquals("Recording", recordingBadge("recording"))
         assertEquals("Scheduled", recordingBadge("scheduled"))
         assertEquals("Failed", recordingBadge("failed"))
         assertNull(recordingBadge(null))

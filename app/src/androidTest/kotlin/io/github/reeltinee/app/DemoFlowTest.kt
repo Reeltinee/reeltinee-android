@@ -8,9 +8,10 @@ import androidx.compose.ui.test.hasContentDescription
 import androidx.compose.ui.test.hasTestTag
 import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.isFocused
-import androidx.compose.ui.test.onFirst
+import androidx.compose.ui.test.hasAnyAncestor
+import androidx.compose.ui.test.performScrollToNode
 import androidx.compose.ui.test.performClick
-import androidx.compose.ui.test.junit4.createEmptyComposeRule
+import androidx.compose.ui.test.junit4.v2.createEmptyComposeRule
 import androidx.compose.ui.test.requestFocus
 import androidx.test.core.app.ActivityScenario
 import androidx.test.ext.junit.runners.AndroidJUnit4
@@ -73,21 +74,67 @@ class DemoFlowTest {
         }
     }
 
-    /**
-     * Live TV's Sports (Sports is part of Live TV): OK on Live TV, then Down to its
-     * Channels | Guide | Sports chips (Sports comes once the server answered that it has the sports view).
-     */
-    private fun openSports() {
-        press("right", "center")
-        waitFor("CATEGORIES")
-        compose.waitUntilAtLeastOneExists(hasText("Sports"), 15_000)
-        press("down", "right", "right", "center")
+    private fun poster(grid: String, title: String) = compose.waitUntilAtLeastOneExists(
+        hasContentDescription(title) and hasAnyAncestor(hasTestTag(grid)), 15_000,
+    )
+
+    private fun tag(name: String) = compose.waitUntilAtLeastOneExists(hasTestTag(name), 15_000)
+
+    private fun focused(name: String) = compose.waitUntilAtLeastOneExists(hasTestTag(name) and isFocused(), 15_000)
+
+    private fun home() {
+        waitFor("The Evening Report", 20_000)
+        focused("tile.live")
     }
 
-    /** Movies, the third tab: its Favorites shelf first. */
+    private fun livePart(name: String) {
+        home()
+        device.executeShellCommand("input keyevent --longpress KEYCODE_DPAD_CENTER")
+        compose.waitUntilAtLeastOneExists(hasText("Channels") and isFocused(), 10_000)
+        // The menu opens on Channels. Use the actual list, including optional parts.
+        repeat(4) {
+            if (compose.onAllNodes(hasText(name) and isFocused()).fetchSemanticsNodes().isNotEmpty()) {
+                press("center")
+                return
+            }
+            press("down")
+        }
+        error("Couldn't reach $name from the Live TV tile")
+    }
+
+    private fun openSports() = livePart("Sports")
+
     private fun openMovies() {
-        press("right", "right", "center")
-        waitFor("Trending now")
+        home()
+        press("down")
+        focused("tile.movies")
+        press("center")
+        tag("library.grid")
+        waitFor("A lighthouse keeper's last winter")
+    }
+
+    private fun openSaved() {
+        home()
+        press("down", "right", "right")
+        focused("tile.saved")
+        press("center")
+        tag("favorites.grid")
+        waitFor("One last summer at the drive-in")
+    }
+
+    private fun openContinue() {
+        home()
+        press("right", "center")
+        tag("continue.grid")
+        waitFor("A lighthouse keeper's last winter")
+    }
+
+    private fun startLive() {
+        home()
+        device.pressKeyCode(android.view.KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE)
+        tag("player")
+        tag("live.label")
+        waitFor("Harbor 4 News")
     }
 
     private fun press(vararg keys: String) {
@@ -105,70 +152,57 @@ class DemoFlowTest {
         }
     }
 
-    @Test fun downFromTheHomeTabLandsOnContinueWatchingAndRightMovesTheBackdrop() {
+    @Test fun continueWatchingMovesThePanelAndEndsWithTheNextEpisode() {
         launch()
-        waitFor("Continue Watching")
-        // Down lands on the first card (The Long Light); Right moves to the second, whose story leads.
-        press("down")
-        waitFor("A lighthouse keeper's last winter")
+        openContinue()
         press("right")
         waitFor("Two sisters, one borrowed truck")
-        // Right never leaves the row: past its last card focus stays in Continue Watching.
-        press("right", "right", "right", "right", "right", "right", "right", "right")
-        waitFor("LIVE ·")
+        press("right")
+        check(focusedLabel().contains("Blue River"))
+        press("left", "left", "down")
+        check(focusedLabel().contains("Harbor Lights"))
+        waitFor("High Tide")
+        val last = focusedLabel()
+        press("down")
+        assertEquals(last, focusedLabel())
     }
 
-    /**
-     * Home's rows in their order (Favorites right after Continue
-     * Watching; the demo still sends 1.18.0's default order, which a person never changed, so Home shows
-     * today's), labels in American English, Start a series after the unfinished ones, Top rated last, and
-     * none of the rows Home leaves out.
-     */
-    @Test fun homeHasItsRowsInOrder() {
-        launch()
-        waitFor("Continue Watching")
-        // The channel rows are in once the now-and-nexts have come, Games on now with the sports answer.
-        waitFor("LIVE ·")
-        // Games on now comes in with the sports answer, after Home's (below the first screen, so not yet composed).
-        Thread.sleep(1_500)
-        press("down")
-        for (row in HOME_ROWS.takeWhile { it != "Unfinished series" } + "Unfinished series") {
-            press("down")
-            waitFor(row)
-        }
-        // Start a series follows the unfinished ones: the row's caption names the focused card.
-        var start = false
-        repeat(5) {
-            if (!start) {
-                press("right")
-                start = compose.onAllNodes(hasText("Start S1 E1 · ★ 8.5", substring = true)).fetchSemanticsNodes().isNotEmpty()
+    @Test fun suggestionsKeepTheMembersOrderAndReasons() {
+        launch { putExtra("catalog", "reasons") }
+        home()
+        press("right", "right", "center")
+        tag("suggestions.list")
+        waitFor("New movie")
+        // Cross each row in turn. A duplicate gets the first reason in the person's order.
+        val rows = listOf(
+            listOf("The Ninth Signal, New movie", "The Night Shift Diner, New episode",
+                "Saltmarsh, Because you watched The Long Light", "Starfall Drive-In, Holiday Classics"),
+            listOf("The Long Light, Holiday Classics", "Blue River, Holiday Classics",
+                "The Quiet Year, Trending", "Harbor Lights, Trending"),
+            listOf("Marigold Lane, Start S1 E1 · ★ 8.5", "Lighthouse Stories, Collection",
+                "Night Shift, Collection", "A Kite for Clara, Top rated"),
+        )
+        for ((index, row) in rows.withIndex()) {
+            val forward = index % 2 == 0
+            if (index > 0) press("down")
+            for ((column, entry) in (if (forward) row else row.reversed()).withIndex()) {
+                if (column > 0) press(if (forward) "right" else "left")
+                assertEquals(entry, focusedDescription())
             }
         }
-        check(start) { "Start S1 E1 · ★ 8.5 never showed along Unfinished series" }
-        for (row in HOME_ROWS.dropWhile { it != "Unfinished series" }.drop(1)) {
-            press("down")
-            waitFor(row)
-        }
-        // Top rated is the last row: Down from it goes nowhere.
-        val last = focusedText()
-        press("down", "down")
-        check(focusedText() == last) { "Down from Top rated moved focus to '${focusedText()}': a row follows it" }
         for (gone in listOf("Pick up", "On now", "Up next", "Recently added", "Favourite", "Trending series", "My Library")) {
-            check(compose.onAllNodes(hasText(gone, substring = true)).fetchSemanticsNodes().isEmpty()) { "$gone is on Home" }
+            check(compose.onAllNodes(hasText(gone)).fetchSemanticsNodes().isEmpty()) { "$gone is in Suggestions" }
         }
     }
 
-    /**
-     * Opens Live TV's guide with focus on the first channel's program on now: tabs open on OK,
-     * the Guide chip next to Channels, then Down through the category chips and the bar's ‹.
-     */
     private fun openTheGuide() {
         launch()
-        waitFor("Continue Watching")
-        openGuide()
-        // From the Guide chip: the category chips, the bar, then row 0.
-        press("down", "down", "down")
-        waitFor("min left")
+        home()
+        press("center")
+        tag("guide-clock")
+        waitFor("All channels")
+        waitFor("Hold OK to record")
+        check(focusedText().contains("The Evening Report"))
     }
 
     /** The bar's day and times over the grid: "Today · 8:00 PM – 10:00 PM". */
@@ -204,28 +238,24 @@ class DemoFlowTest {
         waitFor("min left")
     }
 
-    @Test fun guidePlaysAChannelLiveAndZaps() {
+    @Test fun guidePlaysAChannelAndBrowsesBeforeTuning() {
         openTheGuide()
-        press("down")
-        waitFor("min left")
+        press("down", "center")
+        tag("live.label")
+        waitFor("Northside Sports")
         press("center")
-        waitFor("CH +")
-        // Down opens the channel switcher over the picture while the controls are hidden; Select
-        // switches to the channel under Northside Sports, and Right closes the list.
-        press("back", "down")
-        compose.waitUntilAtLeastOneExists(hasTestTag("switcher"), 5_000)
-        press("down", "center", "right")
+        focused("switcher.channel.ch-northside")
+        press("down", "center")
         compose.waitUntilDoesNotExist(hasTestTag("switcher"), 5_000)
         waitFor("Cinema Classics")
-    }
-
-    /** Live TV opens on its channels screen (Fjord parity, section A); the Guide chip is next to Channels. */
-    private fun openGuide() {
-        // Tabs open on OK; Channels | Guide | Recordings sits above Live TV.
-        press("right", "center")
-        waitFor("CATEGORIES")
-        press("down", "right", "center")
-        waitFor("All channels")
+        compose.waitUntil(5_000) { Demo.playback.starts.lastOrNull()?.second == "ch-cinema" }
+        val before = Demo.playback.starts.size
+        press("up")
+        compose.waitUntilAtLeastOneExists(hasContentDescription("Match of the Week", substring = true), 5_000)
+        assertEquals(before, Demo.playback.starts.size)
+        press("center")
+        tag("live.label")
+        waitFor("Northside Sports")
     }
 
     @Test fun theGuideRecordsAProgramStillToCome() {
@@ -247,10 +277,10 @@ class DemoFlowTest {
         waitFor("won't be recorded")
         press("center")
         waitFor("OK for the recording")
-        // Meant: Down to Cancel recording.
+        // The confirmation starts on Keep. Cancel recording is beside it.
         press("center", "center")
         waitFor("won't be recorded")
-        press("down", "center")
+        press("right", "center")
         waitFor("OK to record")
     }
 
@@ -264,43 +294,41 @@ class DemoFlowTest {
         press("back")
     }
 
-    @Test fun aFilmOpensAndPlaysFromItsDetail() {
-        launch()
-        waitFor("Continue Watching")
-        openMovies()
-        // Down to the first poster: the Favorites shelf's Starfall Drive-In.
-        press("down", "center")
-        waitFor("Mark watched")
+    @Test fun aMovieOpensAndPlaysFromItsDetail() {
+        openStarfall()
         press("center")
-        // The player's controls: the title and the time left.
+        tag("player")
         waitFor("Starfall Drive-In")
-        // The detail line and the total time under the bar.
         waitFor("2022 · Comedy")
         waitFor("1:34:00")
     }
 
-    @Test fun tabsOpenOnSelectNotOnFocus() {
+    @Test fun tilesOpenOnSelectNotOnFocus() {
         launch()
-        waitFor("Continue Watching")
-        // Passing along the bar to Shows leaves Home in place; OK opens the tab.
-        press("right", "right", "right")
-        waitFor("Continue Watching")
+        home()
+        press("down", "right")
+        focused("tile.shows")
+        tag("tile.continue")
+        compose.waitUntilDoesNotExist(hasTestTag("library.grid"), 5_000)
         press("center")
-        waitFor("Trending now")
-        check(compose.onAllNodes(hasText("Continue Watching")).fetchSemanticsNodes().isEmpty()) { "Home is still up" }
+        tag("library.grid")
+        poster("library.grid", "Harbor Lights")
+        compose.waitUntilDoesNotExist(hasTestTag("tile.continue"), 5_000)
     }
 
     @Test fun recordingsPlayFromLiveTv() {
         launch()
-        waitFor("Continue Watching")
-        press("right", "center")
-        waitFor("CATEGORIES")
-        // Down lands on the selected chip (Channels); Right past Guide and Sports, then OK opens Recordings.
-        press("down", "right", "right", "right", "center")
+        livePart("Recordings")
         waitFor("Tidewater Live", 20_000)
-        // Down lands on the card under the chip (the second); Left reaches the first.
-        press("down", "left", "center")
-        // The player's controls (the tabs under it are hidden from the test): the title and the total time.
+        // The demo profile can manage rules, so its first stop below the tab is Recording rules.
+        waitFor("Recording rules")
+        compose.waitUntilAtLeastOneExists(hasText("Recordings") and isFocused(), 10_000)
+        device.pressDPadDown()
+        compose.waitUntilAtLeastOneExists(hasText("Recording rules") and isFocused(), 10_000)
+        device.pressDPadDown()
+        compose.waitUntilAtLeastOneExists(hasContentDescription("Tidewater Live") and isFocused(), 10_000)
+        device.pressDPadCenter()
+        tag("player")
         waitFor("Tidewater Live")
         waitFor("1:41:00")
     }
@@ -316,34 +344,33 @@ class DemoFlowTest {
         waitFor("24:5")
     }
 
-    @Test fun liveShowsJumpToLiveWhenBehind() {
-        launch()
-        waitFor("Continue Watching")
-        // Continue Watching: three titles to resume, a next episode, then the live channels.
-        press("down", "right", "right", "right", "right", "center")
-        waitFor("LIVE")
-        waitFor("CH +")
-        // Pause live: the picture falls behind the edge, and Jump to live appears.
-        press("center")
+    private fun pauseLive() {
+        startLive()
+        // The label hides only once playback is running. A pause while tuning can be undone by startup.
+        compose.waitUntilDoesNotExist(hasTestTag("live.label"), 15_000)
+        device.pressKeyCode(android.view.KeyEvent.KEYCODE_MEDIA_PAUSE)
+        tag("player.controls")
         waitFor("Jump to live", 20_000)
     }
 
-    /** On a real TV box Back did nothing once a film was paused. */
-    @Test fun backLeavesAPausedFilm() {
+    @Test fun liveShowsJumpToLiveWhenBehind() {
         launch()
-        waitFor("Continue Watching")
-        // The first card resumes The Long Light.
-        press("down", "center")
-        waitFor("The Long Light")
-        // Pause with OK on play/pause: the controls stay.
-        press("center")
-        waitFor("The Long Light")
-        // Back hides the controls, Back again leaves the player.
-        press("back", "back")
-        waitFor("Continue Watching")
+        pauseLive()
     }
 
-    /** On the TV box focus sat on the player itself with the controls up, and OK did nothing. */
+    @Test fun backLeavesAPausedMovie() {
+        launch()
+        openContinue()
+        press("center")
+        tag("player")
+        waitFor("32:")
+        pauseOnPlayPause()
+        press("back", "back")
+        tag("continue.grid")
+        check(focusedLabel().contains("The Long Light"))
+    }
+
+    /** Focus can sit on the player itself with the controls up: OK still pauses. */
     @Test fun okPausesWhenFocusIsOnThePlayerItself() {
         launch {
             action = Intent.ACTION_VIEW
@@ -356,29 +383,30 @@ class DemoFlowTest {
         compose.waitUntilAtLeastOneExists(androidx.compose.ui.test.hasContentDescription("Play"), 5_000)
     }
 
-    /** Back from the player lands on the card it was opened from, not the first tab. */
     @Test fun backFromThePlayerReturnsToTheCard() {
         launch()
-        waitFor("Continue Watching")
-        press("down", "right", "right", "right", "right", "center")
-        waitFor("CH +")
-        press("back", "back")
-        waitFor("Continue Watching")
-        // OK on the same card opens the same channel again.
+        openContinue()
+        press("right")
+        waitFor("Two sisters, one borrowed truck")
         press("center")
-        waitFor("CH +")
+        tag("player")
+        waitFor("Northbound")
+        press("back", "back")
+        tag("continue.grid")
+        check(focusedLabel().contains("Northbound"))
+        press("center")
+        tag("player")
+        waitFor("Northbound")
     }
 
-    /** The same on live TV: paused, Back still leaves. */
     @Test fun backLeavesPausedLiveTv() {
         launch()
-        waitFor("Continue Watching")
-        press("down", "right", "right", "right", "right", "center")
-        waitFor("CH +")
-        press("center")
-        waitFor("Jump to live", 20_000)
+        pauseLive()
         press("back", "back")
-        waitFor("Continue Watching")
+        focused("tile.live")
+        device.pressKeyCode(android.view.KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE)
+        tag("live.label")
+        waitFor("Harbor 4 News")
     }
 
     @Test fun thePanelListsReeltineePreferredFirst() {
@@ -397,7 +425,7 @@ class DemoFlowTest {
     @Test fun pairingSignsTheTvIn() {
         launch { putExtra("signedOut", true); putExtra("pairPolls", 2) }
         waitFor("RLTN-4823")
-        waitFor("Continue Watching", 20_000)
+        home()
     }
 
     @Test fun firstRunAsksForTheServer() {
@@ -406,12 +434,15 @@ class DemoFlowTest {
         waitFor("Type the address")
     }
 
-    @Test fun backReturnsToTheTabsThenHome() {
+    @Test fun backReturnsFromTitleToTheWallThenItsTile() {
         launch()
-        waitFor("Continue Watching")
         openMovies()
-        press("down", "back", "back")
-        waitFor("Continue Watching")
+        press("center")
+        focused("title.play")
+        press("back")
+        tag("library.grid")
+        press("back")
+        focused("tile.movies")
     }
 
     @Test fun continueWatchingOnTheHomeScreenOpensThePlayerWhereItStopped() {
@@ -451,60 +482,42 @@ class DemoFlowTest {
 
     private val film = "reeltinee://play?ref=m-long-light&t=1500000&title=The%20Long%20Light"
 
-    /**
-     * The top bar: the pill holds Home, Live TV, Movies and
-     * Shows; on their own at the right, Search (an icon), who's watching (avatar and first name) and the
-     * Settings gear. No Sports or Library tab, and no My Library.
-     */
-    @Test fun theBarIsTheFourTabPillThenSearchThePersonAndSettings() {
+    @Test fun homeHasTwoTileRowsAndASeparateHeader() {
         launch()
-        waitFor("Continue Watching")
-        val items = listOf(
-            hasText("Home") to "Home", hasText("Live TV") to "Live TV", hasText("Movies") to "Movies", hasText("Shows") to "Shows",
-            hasContentDescription("Search") to "Search", hasTestTag("topbar.person") to "Person", hasContentDescription("Settings") to "Settings",
-        ).map { (matcher, name) ->
-            val nodes = compose.onAllNodes(matcher, useUnmergedTree = true).fetchSemanticsNodes()
-            check(nodes.isNotEmpty()) { "no $name in the bar" }
-            name to nodes.minBy { it.boundsInRoot.top }.boundsInRoot
+        home()
+        fun bounds(tag: String) = compose.onNode(hasTestTag(tag)).fetchSemanticsNode().boundsInRoot
+        val top = listOf("live", "continue", "suggestions").map { bounds("tile.$it") }
+        val bottom = listOf("movies", "shows", "saved", "search").map { bounds("tile.$it") }
+        for (row in listOf(top, bottom)) {
+            for ((a, b) in row.zipWithNext()) check(a.right < b.left && a.top == b.top)
         }
-        val row = items.first().second
-        for ((name, b) in items) check(kotlin.math.abs(b.center.y - row.center.y) < row.height) { "$name is not on the bar" }
-        assertEquals(listOf("Home", "Live TV", "Movies", "Shows", "Search", "Person", "Settings"), items.sortedBy { it.second.left }.map { it.first })
-        // The four are in the pill; Search, the person and the gear are not.
-        val pill = compose.onNode(hasTestTag("topbar.pill")).fetchSemanticsNode().boundsInRoot
-        for ((name, b) in items) check((b.right <= pill.right) == (name in setOf("Home", "Live TV", "Movies", "Shows"))) { "$name is on the wrong side of the pill" }
-        // The person by first name (the demo's Morgan); Search and Settings are icons.
-        waitFor("Morgan")
-        for (gone in listOf("Sports", "Library", "My Library", "Settings", "Switch person")) {
-            check(compose.onAllNodes(hasText(gone), useUnmergedTree = true).fetchSemanticsNodes().isEmpty()) { "'$gone' is a label in the bar" }
+        check(top.first().bottom < bottom.first().top)
+        check(bounds("topbar.person").right < bounds("topbar.Settings").left)
+        check(bounds("topbar.Settings").bottom < top.first().top)
+        for (gone in listOf("Sports", "Library", "My Library")) {
+            check(compose.onAllNodes(hasText(gone)).fetchSemanticsNodes().isEmpty())
         }
     }
 
-    /**
-     * Favorites follow Continue Watching: about eight, then a See all tile that opens
-     * the Favorites page with every favorite film and show behind Films and Shows chips.
-     */
-    @Test fun favoritesFollowContinueWatchingAndSeeAllOpensEveryFavorite() {
+    private fun posterCount(grid: String, count: Int) {
+        val poster = hasAnyAncestor(hasTestTag(grid)) and androidx.compose.ui.test.SemanticsMatcher.keyIsDefined(
+            androidx.compose.ui.semantics.SemanticsProperties.ContentDescription,
+        )
+        compose.waitUntil(10_000) { compose.onAllNodes(poster).fetchSemanticsNodes().size == count }
+    }
+
+    @Test fun savedOpensEveryMovieAndShowAndSwitchesToChannels() {
         launch()
-        waitFor("Continue Watching")
-        press("down")
-        checkTopToBottom(listOf("Continue Watching", "Favorites"))
-        press("down")
-        waitFor("Favorites")
-        // The demo's nine favorite titles: eight on Home, then See all.
-        repeat(9) { press("right") }
-        compose.waitUntilAtLeastOneExists(hasTestTag("favorites.seeAll") and isFocused(), 5_000)
-        press("center")
-        compose.waitUntilAtLeastOneExists(hasTestTag("favorites.grid"), 10_000)
-        waitFor("Films · 7")
-        waitFor("Shows · 2")
-        waitFor("The Ninth Signal")
-        // Shows: the chip right of Films.
-        press("right", "center")
-        waitFor("Harbor Lights")
-        compose.waitUntil(5_000) { compose.onAllNodes(hasText("The Ninth Signal", substring = true)).fetchSemanticsNodes().isEmpty() }
+        openSaved()
+        posterCount("favorites.grid", 9)
+        poster("favorites.grid", "The Ninth Signal")
+        poster("favorites.grid", "Harbor Lights")
+        press("up", "right", "center")
+        tag("favorites.channels")
+        waitFor("Harbor 4 News")
+        compose.waitUntilDoesNotExist(hasTestTag("favorites.grid"), 5_000)
         press("back")
-        waitFor("Continue Watching")
+        focused("tile.saved")
     }
 
     /** The focused node's words: its text, else what it's read out as (a poster). */
@@ -515,87 +528,64 @@ class DemoFlowTest {
             c.getOrNull(androidx.compose.ui.semantics.SemanticsProperties.ContentDescription).orEmpty().joinToString()).trim()
     }
 
-    private fun shelfCount(title: String, count: String) =
-        compose.waitUntilAtLeastOneExists(hasTestTag("shelf.count.$title") and hasText(count), 10_000)
-
-    /** A title page's Favorite button, by touch (the D-pad's way there is the title page test's). */
-    private fun toggleFavorite() {
-        waitFor("Favorite")
-        compose.onAllNodes(hasText("Favorite")).onFirst().performClick()
-        compose.waitForIdle()
-        Thread.sleep(800)
+    private fun removeFromSaved() {
+        focused("title.play")
+        compose.onNode(hasTestTag("title.save")).assert(hasText("Saved"))
+        press("right", "center")
+        compose.waitUntilAtLeastOneExists(hasTestTag("title.save") and hasText("Save"), 5_000)
+        press("back")
     }
 
-    /** A favorite changed on a title page shows on Movies' Favorites shelf after Back, not after a restart. */
-    @Test fun moviesFavoritesShelfFollowsATitlePageAfterBack() {
+    @Test fun moviesSavedFilterFollowsATitlePageAfterBack() {
         launch()
-        waitFor("Continue Watching")
         openMovies()
-        shelfCount("Favorites", "7")
-        // The shelf's first poster, Starfall Drive-In: no longer a favorite.
-        press("down", "center")
-        waitFor("Mark watched")
-        toggleFavorite()
-        press("back")
-        shelfCount("Favorites", "6")
-        // The opened poster left the shelf, so focus is back on the tabs: down to the shelf's new first poster.
-        press("down", "center")
-        waitFor("Mark watched")
-        toggleFavorite()
-        press("back")
-        shelfCount("Favorites", "5")
-    }
-
-    /** Back from a title opened in the Favorites page finds the grid as it was: the card it opened, no reload. */
-    @Test fun backToFavoritesKeepsItsPlace() {
-        launch()
-        waitFor("Continue Watching")
-        press("down", "down")
-        waitFor("Favorites")
-        repeat(9) { press("right") }
-        compose.waitUntilAtLeastOneExists(hasTestTag("favorites.seeAll") and isFocused(), 5_000)
+        compose.onNode(hasTestTag("library.filter")).requestFocus()
         press("center")
-        compose.waitUntilAtLeastOneExists(hasTestTag("favorites.grid"), 10_000)
-        waitFor("Films · 7")
-        // From the Films chip down to the posters, then two to the right.
-        press("down", "right", "right")
-        val opened = focusedLabel()
-        check(opened.isNotEmpty() && !opened.startsWith("Films")) { "no poster focused: '$opened'" }
-        press("center")
-        waitFor("Mark watched")
-        press("back")
-        compose.waitUntilAtLeastOneExists(hasTestTag("favorites.grid"), 5_000)
-        check(compose.onAllNodes(hasText("Loading…")).fetchSemanticsNodes().isEmpty()) { "Favorites loaded again" }
-        compose.waitUntil(5_000) { runCatching { focusedLabel() == opened }.getOrDefault(false) }
-        // Unfavorited on its page, it leaves the grid when Back shows it again.
-        press("center")
-        waitFor("Mark watched")
-        toggleFavorite()
-        press("back")
-        waitFor("Films · 6")
-    }
-
-    /** Collections on Home: a collection's card opens its page, a hero band over its titles. */
-    @Test fun aCollectionOpensItsPageWithAHeroBand() {
-        launch()
-        waitFor("Continue Watching")
-        waitFor("LIVE ·")
-        // Games on now comes in with the sports answer, after Home's (below the first screen, so not yet composed).
-        Thread.sleep(1_500)
-        press("down")
-        for (row in HOME_ROWS.takeWhile { it != "Collections" } + "Collections") {
-            press("down")
-            waitFor(row)
+        waitFor("Saved only")
+        compose.onNode(hasText("Saved only")).performClick()
+        posterCount("library.grid", 7)
+        for ((title, left) in listOf("The Long Light" to 6, "Saltmarsh" to 5)) {
+            compose.onNode(hasContentDescription(title) and hasAnyAncestor(hasTestTag("library.grid"))).requestFocus()
+            press("center")
+            removeFromSaved()
+            posterCount("library.grid", left)
         }
-        check(focusedText().contains("Lighthouse Stories")) { "Down to Collections focused '${focusedText()}'" }
+    }
+
+    @Test fun backToSavedKeepsItsPlace() {
+        launch()
+        openSaved()
+        press("right", "right")
+        val opened = focusedLabel()
+        check(opened.contains("The Quiet Year"))
         press("center")
-        compose.waitUntilAtLeastOneExists(hasTestTag("collection.grid"), 10_000)
-        waitFor("COLLECTION")
+        focused("title.play")
+        press("back")
+        tag("favorites.grid")
+        check(compose.onAllNodes(hasText("Loading…")).fetchSemanticsNodes().isEmpty())
+        assertEquals(opened, focusedLabel())
+        press("center")
+        removeFromSaved()
+        posterCount("favorites.grid", 8)
+        compose.waitUntilDoesNotExist(hasContentDescription("The Quiet Year") and hasAnyAncestor(hasTestTag("favorites.grid")), 5_000)
+    }
+
+    @Test fun aCollectionOpensFromSuggestionsWithItsDetailsAndTitles() {
+        launch()
+        home()
+        press("right", "right", "center")
+        tag("suggestions.list")
+        val match = hasContentDescription("Lighthouse Stories", substring = true) and hasAnyAncestor(hasTestTag("suggestions.list"))
+        compose.onNode(hasTestTag("suggestions.list")).performScrollToNode(match)
+        compose.onNode(match).requestFocus()
+        press("center")
+        tag("collection.grid")
+        waitFor("Lighthouse Stories")
         waitFor("3 titles")
         waitFor("Every lighthouse stories title on this server, in order.")
-        waitFor("Saltmarsh")
+        poster("collection.grid", "Saltmarsh")
         press("back")
-        waitFor("Collections")
+        tag("suggestions.list")
     }
 
     /** No Reeltinee wordmark or mark over the picture, controls up or hidden. */
@@ -615,7 +605,6 @@ class DemoFlowTest {
         noMark("controls hidden")
     }
 
-    /** Forward skips 30 s on the remote, and the controls offer "Forward 30 seconds". */
     /** Pauses the player from its play/pause button, up to three tries; see forwardSkipsThirtySeconds. */
     private fun pauseOnPlayPause() {
         val play = hasContentDescription("Play")
@@ -690,18 +679,17 @@ class DemoFlowTest {
      */
     @Test fun sportsShowsTheLiveGamesAndPlaysAGamesChannel() {
         launch()
-        waitFor("Continue Watching")
         openSports()
         waitFor("Live now · 4 games on your channels")
         waitFor("Started ")
         waitFor("No score: no data source covers this league")
         // Down from Live TV's chips reaches Sports' chips, Down again the game under the chip; Left the first.
-        press("down", "down", "left")
+        press("down", "down")
         waitFor("Watch on your channels")
         waitFor("24 – 17")
         waitFor("Total yards")
         press("center")
-        waitFor("CH +")
+        tag("live.label")
     }
 
     /**
@@ -711,7 +699,6 @@ class DemoFlowTest {
      */
     @Test fun sportsShowsLogosAndAFinalPlaysFromTheStart() {
         launch()
-        waitFor("Continue Watching")
         openSports()
         waitFor("Live now · 4 games on your channels")
         // The badges are inside the cards' merged nodes: look in the unmerged tree.
@@ -721,9 +708,9 @@ class DemoFlowTest {
         // Down: the chips, the two rows of live games, Later today, then Finals, most recent first.
         press("down", "down", "down", "down", "down")
         waitFor("Finals")
-        waitFor("From the start on")
+        waitFor("Start over on")
         waitFor("No replay on your channels")
-        waitFor("Watch from the start")
+        waitFor("Start over")
         check(focusedText().contains("Final/OT")) { "Down to Finals focused '${focusedText()}'" }
         press("center")
         compose.waitUntilAtLeastOneExists(hasContentDescription("Forward 30 seconds"), 15_000)
@@ -732,12 +719,13 @@ class DemoFlowTest {
     /** Hide scores (the switch right of the chips) hides every score at once, with a hold-to-reveal pill on each game. */
     @Test fun hideScoresHidesTheScoresAndSelectRevealsNothing() {
         launch()
-        waitFor("Continue Watching")
         openSports()
         waitFor("Live now · 4 games on your channels")
         waitFor("24 – 17")
-        // Down to the chips, then Right past Live now, My teams, the four sports and All teams… to the switch.
-        press("down", "right", "right", "right", "right", "right", "right", "right", "center")
+        press("down")
+        repeat(9) { if (!focusedLabel().contains("Hide scores")) press("right") }
+        check(focusedLabel().contains("Hide scores"))
+        press("center")
         waitFor("Score hidden · hold to reveal")
         check(compose.onAllNodes(hasText("24 – 17", substring = true)).fetchSemanticsNodes().isEmpty()) { "a score shows with Hide scores on" }
         // And back on, for the tests after this one.
@@ -745,57 +733,44 @@ class DemoFlowTest {
         waitFor("24 – 17")
     }
 
-    /** The tops of [labels] on screen, in order: each shown one below the one before it. */
-    private fun checkTopToBottom(labels: List<String>) {
-        val tops = labels.mapNotNull { l ->
-            compose.onAllNodes(hasText(l), useUnmergedTree = true).fetchSemanticsNodes().firstOrNull()?.let { l to it.boundsInRoot.top }
+    @Test fun channelsKeepsSavedAndRecentAheadOfTheCategories() {
+        launch()
+        livePart("Channels")
+        val ids = listOf("reeltinee:recent", "reeltinee:favorites", "reeltinee:yours", "all")
+        val tops = ids.map {
+            val tag = "channels.category.$it"
+            tag(tag)
+            compose.onNode(hasTestTag(tag)).fetchSemanticsNode().boundsInRoot.top
         }
-        for ((a, b) in tops.zipWithNext()) check(a.second < b.second) { "${a.first} is not above ${b.first}: $tops" }
+        check(tops.zipWithNext().all { (a, b) -> a < b })
+        compose.onNode(hasTestTag("channels.category.reeltinee:favorites")).requestFocus()
+        press("center")
+        focused("channels.channel.ch-harbor")
+        waitFor("Garden & Home")
     }
 
-    /**
-     * The channel rows follow Games on now: Recent channels, then Favorite channels as logo tiles
-     * named for TalkBack; the trending rows come after the featured lists.
-     */
-    @Test fun homeShowsTheChannelRowsAfterGamesOnNow() {
+    private fun openStarfall() {
         launch()
-        waitFor("Continue Watching")
-        waitFor("LIVE ·")
-        // Games on now comes in with the sports answer, after Home's (below the first screen, so not yet composed).
-        Thread.sleep(1_500)
-        press("down", "down", "down", "down")
-        waitFor("Recent channels")
-        press("down")
-        waitFor("Favorite channels")
-        checkTopToBottom(listOf("Games on now", "Recent channels", "Favorite channels"))
-        // A favorite channel's tile: the demo's favorites are Harbor 4 News, Coastline Weather and Garden & Home.
-        val tile = compose.onNode(isFocused()).fetchSemanticsNode().config
-            .getOrNull(androidx.compose.ui.semantics.SemanticsProperties.ContentDescription).orEmpty().joinToString()
-        check(listOf("Harbor 4 News", "Coastline Weather", "Garden & Home").any { tile.contains(it) }) { "Down to Favorite channels focused '$tile'" }
-    }
-
-    /** Movies, then its first poster's title page (the Favorites shelf's Starfall Drive-In). */
-    private fun openFirstFilm() {
-        launch()
-        waitFor("Continue Watching")
         openMovies()
-        press("down", "center")
-        waitFor("Mark watched")
+        press("right", "right", "center")
+        focused("title.play")
+        tag("title-logo")
     }
 
     /**
-     * A title page: logo art as its title, one primary button with Favorite beside it, a row of
+     * A title page: logo art as its title, one primary button with Save beside it, a row of
      * round cast photos the remote reaches (directors first), then More like this.
      */
     @Test fun aTitlePageShowsItsLogoPrimaryButtonCastAndMoreLikeThis() {
-        openFirstFilm()
+        openStarfall()
         compose.waitUntilAtLeastOneExists(hasTestTag("title-logo"), 10_000)
         compose.onNode(hasTestTag("title-logo")).assert(hasContentDescription("Starfall Drive-In"))
-        // The primary button has focus, Favorite beside it ("My List" is the app's Favorite).
+        // The primary button has focus, Saved beside it.
         check(focusedText().contains("Play")) { "the primary button isn't focused: '${focusedText()}'" }
-        waitFor("Favorite")
+        waitFor("Saved")
         check(compose.onAllNodes(hasText("My list", substring = true, ignoreCase = true)).fetchSemanticsNodes().isEmpty()) { "My list is on the page" }
-        // Down reaches the cast: round photos named with their roles, the director first.
+        press("down")
+        waitFor("More like this")
         press("down")
         compose.waitUntilAtLeastOneExists(hasContentDescription("Ana Ruiz, Director"), 10_000)
         val cast = listOf("Ana Ruiz, Director", "Sam Okafor, Mara's brother", "Lena Marsh, Mara", "Theo Brandt, The keeper")
@@ -805,46 +780,24 @@ class DemoFlowTest {
         val director = compose.onNode(hasContentDescription("Ana Ruiz, Director")).fetchSemanticsNode().boundsInRoot
         val actor = compose.onNode(hasContentDescription("Sam Okafor, Mara's brother")).fetchSemanticsNode().boundsInRoot
         check(director.left < actor.left) { "the director isn't first" }
-        press("down")
-        waitFor("More like this")
     }
 
-    /**
-     * A show's page: seasons down the left, the season's episodes on the right with their facts,
-     * "Resume S1 · E2" as the primary button (the demo's Harbor Lights is part-way through), and Select on an
-     * episode plays it.
-     */
-    @Test fun aShowPageListsSeasonsLeftAndEpisodesRightAndSelectPlaysOne() {
+    @Test fun aShowPageListsSeasonsAboveEpisodesAndSelectPlaysOne() {
         launch()
-        waitFor("Continue Watching")
-        // Shows, the fourth tab, then Down to its Favorites shelf's first show: Harbor Lights.
-        press("right", "right", "right", "center")
-        waitFor("Trending now")
-        press("down", "center")
-        waitFor("Resume S1 · E2", 20_000)
-        waitFor("Season 1")
-        waitFor("Pilot")
-        waitFor("45 min")
-        val season = compose.onAllNodes(hasText("Season 1"), useUnmergedTree = true).fetchSemanticsNodes().first().boundsInRoot
-        val episode = compose.onAllNodes(hasText("Pilot"), useUnmergedTree = true).fetchSemanticsNodes().first().boundsInRoot
-        check(season.right <= episode.left) { "the seasons aren't left of the episodes: $season, $episode" }
-        check(compose.onAllNodes(hasText("Season 2"), useUnmergedTree = true).fetchSemanticsNodes().first().boundsInRoot.top > season.top) {
-            "the seasons aren't one under another"
-        }
-        // Down from the buttons into the panes; Right from the seasons to the episodes.
+        home()
+        press("down", "right", "center")
+        tag("library.grid")
+        waitFor("A harbor town's long summer")
+        press("center")
+        waitFor("Resume from 18:00 · S1 · E2", 20_000)
+        focused("title.play")
         press("down")
-        if (!focusedText().contains("Pilot")) press("right")
-        check(focusedText().contains("Pilot")) { "the first episode isn't focused: '${focusedText()}'" }
+        check(focusedLabel().contains("Season 1"))
+        waitFor("Season 2")
+        press("down")
+        check(focusedLabel().contains("Pilot"))
+        check(focusedLabel().contains("45 min"))
         press("center")
         compose.waitUntilAtLeastOneExists(hasContentDescription("Forward 30 seconds"), 15_000)
-    }
-
-    private companion object {
-        /** The channel and trending rows' headings, in their default order. */
-        /** Home's rows below Continue Watching, as the demo's catalogue fills them (no Ready for you, no Today's pick). */
-        val HOME_ROWS = listOf(
-            "Favorites", "Games on now", "Recent channels", "Favorite channels", "New films", "New episodes", "Because you watched The Long Light",
-            "Holiday Classics", "Trending movies", "Trending shows", "Unfinished series", "Your channels", "Collections", "Top rated you haven't seen",
-        )
     }
 }

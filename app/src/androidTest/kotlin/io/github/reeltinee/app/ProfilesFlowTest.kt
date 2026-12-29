@@ -8,10 +8,9 @@ import androidx.compose.ui.test.click
 import androidx.compose.ui.test.hasContentDescription
 import androidx.compose.ui.test.hasTestTag
 import androidx.compose.ui.test.hasText
-import androidx.compose.ui.test.junit4.createEmptyComposeRule
+import androidx.compose.ui.test.junit4.v2.createEmptyComposeRule
 import androidx.compose.ui.test.onFirst
 import androidx.compose.ui.test.onLast
-import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollToNode
 import androidx.compose.ui.test.performTouchInput
 import androidx.test.core.app.ActivityScenario
@@ -82,7 +81,7 @@ class ProfilesFlowTest {
     }
 
     private fun watching(name: String) {
-        waitFor("Continue Watching")
+        compose.waitUntilAtLeastOneExists(hasTestTag("tile.continue"), 15_000)
         waitForLabel("Switch profile, $name watching")
     }
 
@@ -150,8 +149,10 @@ class ProfilesFlowTest {
         tapLabel("Settings")
         waitFor("A grown-up's PIN to open Settings")
         typePin("1234")
+        compose.waitUntilAtLeastOneExists(hasTestTag("settings.list"), 10_000)
+        compose.onNode(hasTestTag("settings.list")).performScrollToNode(hasText("Profiles"))
         waitFor("Profiles")
-        absent("Remove from this TV")
+        absent("Remove from this device")
         compose.onNode(hasTestTag("settings.list")).performScrollToNode(hasTestTag("settings.signOut"))
         tapTag("settings.signOut")
         // It asks first, and Cancel keeps everyone signed in.
@@ -206,7 +207,7 @@ class ProfilesFlowTest {
         waitFor("Who's watching?")
         tap("Add profile")
         waitFor("Add a profile")
-        absent("Add a person to this TV")
+        absent("Add a person to this device")
     }
 
     /** The server turned profiles off again: today's model, one person, its old wording. */
@@ -215,19 +216,25 @@ class ProfilesFlowTest {
         waitForLabel("Switch person, Sam Rivera watching", 20_000)
     }
 
-    /** On a TV: the top bar's avatar, then the grown-up's PIN with the remote's number keys. */
-    @Test fun onATvTheTopBarSwitchesWithTheRemote() {
+    /** Open Settings from Home and use the remote number keys for the grown-up PIN. */
+    @Test fun onATvTheRemoteOpensSettingsWithAGrownUpsPin() {
         assumeFalse("a phone", io.github.reeltinee.app.ui.isPhone(instrumentation.targetContext))
         launch("mia", phone = false)
         watching("Mia")
-        compose.onNode(hasTestTag("topbar.Settings")).performClick()
+        val remote = UiDevice.getInstance(instrumentation)
+        compose.waitUntilAtLeastOneExists(hasTestTag("tile.live") and androidx.compose.ui.test.isFocused(), 10_000)
+        remote.pressDPadUp()
+        compose.waitUntilAtLeastOneExists(hasTestTag("topbar.Settings") and androidx.compose.ui.test.isFocused(), 5_000)
+        remote.pressDPadCenter()
         waitFor("A grown-up's PIN to open Settings")
-        Thread.sleep(500)
+        compose.waitUntilAtLeastOneExists(hasTestTag("pin.1") and androidx.compose.ui.test.isFocused(), 5_000)
         val device = UiDevice.getInstance(instrumentation)
         for (k in listOf(KeyEvent.KEYCODE_1, KeyEvent.KEYCODE_2, KeyEvent.KEYCODE_3, KeyEvent.KEYCODE_4)) {
             device.pressKeyCode(k)
             compose.waitForIdle()
         }
+        compose.waitUntilAtLeastOneExists(hasTestTag("settings.list"), 10_000)
+        compose.onNode(hasTestTag("settings.list")).performScrollToNode(hasText("Profiles"))
         waitFor("Profiles")
     }
 }

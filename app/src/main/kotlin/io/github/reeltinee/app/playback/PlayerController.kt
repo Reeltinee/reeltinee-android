@@ -26,6 +26,7 @@ import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
 import io.github.reeltinee.app.api.Channel
 import io.github.reeltinee.app.api.ClientError
 import io.github.reeltinee.app.api.DeviceProfile
+import io.github.reeltinee.app.api.PlaybackStart
 import io.github.reeltinee.app.api.Programme
 import io.github.reeltinee.app.api.ReeltineeClient
 import io.github.reeltinee.app.api.Segment
@@ -46,7 +47,7 @@ sealed interface Source {
     data class Live(val channel: Channel, val recordingRef: String? = null) : Source
     data class Catchup(val channel: Channel, val programme: Programme) : Source
     /** [subtitleLanguage]: an ISO 639-2 code to ask the server for, as after a subtitle download. */
-    data class Title(val ref: String, val startMs: Long, val subtitleLanguage: String? = null) : Source
+    data class Title(val ref: String, val startMs: Long, val subtitleLanguage: String? = null, val fromLink: Boolean = false) : Source
 }
 
 /**
@@ -70,7 +71,9 @@ class PlayerController(
     private val timing: RecoveryTiming = RecoveryTiming(),
     /** Who is watching (a person's key): subtitle timing is remembered per person. */
     private val owner: () -> String? = { null },
+    private val ownership: PlaybackOwner = PlaybackOwner(),
 ) {
+    internal val watch = PlaybackWatch()
     private var released = false
     /** Live delay and night mode, this device's. */
     private val prefs = PlayerPrefs.get(context)
@@ -126,7 +129,9 @@ class PlayerController(
     var failed by mutableStateOf(false)
         private set
     private var offsetMs by mutableLongStateOf(0)
-    private var source: Source? = null
+    // Stale ticket checks use identity. A restart can request an equal copy of the same source.
+    private var source by mutableStateOf<Source?>(null, androidx.compose.runtime.referentialEqualityPolicy())
+    val canMinimize get() = !released && source != null
     private var startJob: Job? = null
     private var progressJob: Job? = null
     private var seekJob: Job? = null
@@ -287,6 +292,8 @@ class PlayerController(
     /** [atMs]: where a film's or recording's new ticket starts (Try again), when the source doesn't say. */
     fun play(next: Source, atMs: Long? = null, paused: Boolean = false) {
         if (released) return
+        ownership.claim(this)
+        if ((next as? Source.Title)?.ref != (source as? Source.Title)?.ref) watch.newTitle()
         if (parked) {
             // Asked for in the background (a tune's offer timing out): it starts when the app comes back.
             source = next
@@ -321,9 +328,9 @@ class PlayerController(
         loading = true
         player.stop()
         if (previous != null) {
-            scope.launch { client.stop(previous.id, if (previousReportsPosition) previousPosition else null) }
+            ownership.launch(scope, cleanup = true) { client.stop(previous.id, if (previousReportsPosition) previousPosition else null) }
         }
-        startJob = scope.launch {
+        startJob = ownership.launch(scope) {
             val startScope = this
             var tries = 0
             // When a busy channel was first refused, this start.
@@ -333,7 +340,7 @@ class PlayerController(
                     // The ticket arrives even if the viewer has moved on meanwhile, so it can be ended.
                     val t = requestTicket(next, atMs) { startScope.isActive }
                     if (stale(next)) {
-                        scope.launch { client.stop(t.id) }
+                        withContext(NonCancellable) { client.stop(t.id) }
                         return@launch
                     }
                     load(t, if (next is Source.Title) next.startMs else atMs ?: 0, play = !paused)
@@ -386,7 +393,7 @@ class PlayerController(
      */
     private suspend fun requestTicket(next: Source, atMs: Long?, active: () -> Boolean): Ticket =
         // The ticket arrives even if the viewer has moved on meanwhile, so it can be ended.
-        withContext(NonCancellable) {
+        withContext(NonCancellable + PlaybackStart(active)) {
             when (next) {
                 is Source.Live -> {
                     try {
@@ -401,7 +408,7 @@ class PlayerController(
                     }
                 }
                 is Source.Catchup -> client.playChannel(next.channel.ref, profile, next.programme, startMs = atMs ?: 0)
-                is Source.Title -> client.playItem(next.ref, profile, atMs ?: next.startMs, subtitleLanguage = next.subtitleLanguage)
+                is Source.Title -> client.playItem(next.ref, profile, atMs ?: next.startMs, subtitleLanguage = next.subtitleLanguage, fromLink = next.fromLink)
             }
         }
 
@@ -508,10 +515,10 @@ class PlayerController(
         player.stop()
         if (old != null && !ticketStopped) {
             val at0 = resumeAtMs
-            scope.launch { client.stop(old.id, if (wasTitle) at0 else null) }
+            ownership.launch(scope, cleanup = true) { client.stop(old.id, if (wasTitle) at0 else null) }
         }
         ticketStopped = true
-        reconnectJob = scope.launch {
+        reconnectJob = ownership.launch(scope) {
             while (isActive) {
                 when (val plan = schedule.plan(now(), hadPicture)) {
                     RetuneSchedule.Plan.GiveUp -> {
@@ -542,7 +549,7 @@ class PlayerController(
                     return@launch
                 }
                 if (!isActive || released || source !== next) {
-                    scope.launch { client.stop(t.id) }
+                    withContext(NonCancellable) { client.stop(t.id) }
                     return@launch
                 }
                 load(t, at ?: 0, resume)
@@ -773,7 +780,7 @@ class PlayerController(
         val ref = timedRef ?: return
         // "Off" disabled text tracks; the downloaded subtitles are what the viewer just asked for.
         if (subtitlesOff) player.trackSelectionParameters = player.trackSelectionParameters.buildUpon().setTrackTypeDisabled(C.TRACK_TYPE_TEXT, false).build()
-        play(Source.Title(ref, positionMs, language))
+        play(Source.Title(ref, positionMs, language, fromLink = (source as? Source.Title)?.fromLink == true))
     }
 
     fun turnSubtitlesOff() {
@@ -981,7 +988,7 @@ class PlayerController(
         seekTarget = null
         endHold()
         player.stop()
-        if (t != null && !ticketStopped) scope.launch { client.stop(t.id, if (wasTitle) at else null) }
+        if (t != null && !ticketStopped) ownership.launch(scope, cleanup = true) { client.stop(t.id, if (wasTitle) at else null) }
         ticketStopped = true
         // A failed play stays failed: Try again is still the viewer's.
         if (failed) return
@@ -1000,21 +1007,24 @@ class PlayerController(
     }
 
     /** The app is back in front after [park]: a new ticket where the play was. */
-    fun unpark() {
+    fun unpark(resume: Boolean? = null) {
         if (released || !parked) return
         parked = false
         val next = source ?: return
         val at = parkedAtMs
         when (next) {
             // A film was paused when the viewer left; it waits for Play where it was.
-            is Source.Title -> play(next.copy(startMs = at ?: next.startMs), paused = true)
-            is Source.Catchup -> play(next, at, paused = true)
-            is Source.Live -> if (next.recordingRef != null && at != null) play(next, at, paused = true) else play(next.copy(recordingRef = null))
+            is Source.Title -> play(next.copy(startMs = at ?: next.startMs), paused = resume != true)
+            is Source.Catchup -> play(next, at, paused = resume != true)
+            is Source.Live -> if (next.recordingRef != null && at != null) play(next, at, paused = resume != true) else play(next.copy(recordingRef = null), paused = resume == false)
         }
     }
 
     fun release() {
+        if (released) return
         released = true
+        ownership.drop(this)
+        onLiveEdge = {}
         NowPlaying.set(this, false)
         startJob?.cancel()
         progressJob?.cancel()
@@ -1026,6 +1036,6 @@ class PlayerController(
         val wasTitle = reportsPosition && !live
         night.release()
         player.release()
-        if (t != null && !ticketStopped) scope.launch { client.stop(t.id, if (wasTitle) at else null) }
+        if (t != null && !ticketStopped) ownership.launch(scope, cleanup = true) { client.stop(t.id, if (wasTitle) at else null) }
     }
 }

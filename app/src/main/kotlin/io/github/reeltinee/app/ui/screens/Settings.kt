@@ -29,7 +29,6 @@ import androidx.tv.material3.ButtonDefaults
 import androidx.tv.material3.ListItem
 import androidx.tv.material3.ListItemDefaults
 import androidx.tv.material3.MaterialTheme
-import androidx.tv.material3.RadioButton
 import androidx.tv.material3.Switch
 import androidx.tv.material3.Text
 import io.github.reeltinee.app.BuildConfig
@@ -43,12 +42,14 @@ import io.github.reeltinee.app.playback.HdrSubtitles
 import io.github.reeltinee.app.ui.Gutter
 import io.github.reeltinee.app.ui.Help
 import io.github.reeltinee.app.ui.HelpQrDialog
+import io.github.reeltinee.app.ui.DeviceWord
 import io.github.reeltinee.app.ui.LocalPhone
 import io.github.reeltinee.app.ui.LocalServices
 import io.github.reeltinee.app.ui.LocalNav
 import io.github.reeltinee.app.ui.Route
 import io.github.reeltinee.app.ui.tap
 import io.github.reeltinee.app.ui.ChoiceButton
+import io.github.reeltinee.app.ui.ChoiceButtonRow
 import io.github.reeltinee.app.ui.ChoiceDialog
 import io.github.reeltinee.app.ui.LocalBrand
 import kotlinx.coroutines.CancellationException
@@ -85,6 +86,9 @@ fun SettingsScreen(session: Session) {
     var autoSkipError by remember { mutableStateOf<String?>(null) }
     // Saves one at a time, newest wins: a quick second change can't be undone by the first's reply.
     val rowsSave = remember(client) { LatestSave<List<HomeRowPref>?>(null) }
+    var clock by remember(client) { mutableStateOf<String?>(null) }
+    var clockError by remember(client) { mutableStateOf(false) }
+    val clockSave = remember(client) { LatestSave("") }
     val autoSkipSave = remember(client) { LatestSave<String?>(null) }
     val nav = LocalNav.current
     // A lost sign-in signs the app out, as after any other call, not "Couldn't save".
@@ -97,12 +101,26 @@ fun SettingsScreen(session: Session) {
     LaunchedEffect(client, known) {
         val prefs = try { client.preferences() } catch (e: CancellationException) { throw e } catch (e: Exception) { signedOut(e); null }
         languages.load(prefs)
+        clock = prefs?.clock
+        clockSave.reset(clock.orEmpty())
         rows = prefs?.homeRows?.let { HomeRowOrder.resolve(it, knownBy(it)) }
         serverRows = prefs?.homeRows.orEmpty()
         autoSkip = prefs?.autoSkipIntros?.takeIf { it in AutoSkip.CHOICES }
         autoSkipDefault = prefs?.autoSkipIntrosDefault
         rowsSave.reset(rows)
         autoSkipSave.reset(autoSkip)
+    }
+    fun saveClock(next: String) {
+        if (clock == next) return
+        clock = next
+        clockError = false
+        val n = clockSave.ask()
+        scope.launch {
+            clockSave.send(n, next, signedOut) { client.setClock(it) }?.let {
+                clock = it
+                clockError = true
+            }
+        }
     }
     // Saves the auto-skip choice and shows it at once; a failed save puts the old one back.
     fun saveAutoSkip(next: String) {
@@ -146,7 +164,7 @@ fun SettingsScreen(session: Session) {
     var signingOut by remember { mutableStateOf(false) }
     if (signingOut) {
         SignOutDialog(
-            everyone = session.people.size > 1, phone = phone, dismiss = { signingOut = false },
+            everyone = session.people.size > 1, dismiss = { signingOut = false },
             switchProfile = { session.openPanel() },
             // On a Kids profile the grown-up's PIN comes next, and signs out itself.
             signOut = { if (session.maySignOut()) scope.launch { session.signOut() } },
@@ -154,7 +172,7 @@ fun SettingsScreen(session: Session) {
     }
     Row(Modifier.fillMaxSize().padding(horizontal = Gutter, vertical = 16.dp)) {
         LazyColumn((if (phone) Modifier.fillMaxWidth() else Modifier.width(520.dp)).testTag("settings.list"), verticalArrangement = Arrangement.spacedBy(8.dp), contentPadding = PaddingValues(bottom = 32.dp)) {
-            item { Header(if (session.household) "Profiles" else if (phone) "People on this phone" else "People on this TV") }
+            item { Header(if (session.household) "Profiles" else "People on this $DeviceWord") }
             // One item, so every row is composed and Down from any button can reach the next row.
             item(key = "people") {
                 PeopleSettings(session) { focus ->
@@ -175,18 +193,34 @@ fun SettingsScreen(session: Session) {
                     )
                 }
             }
-            item { Header("Theme") }
+            item { Header("Appearance") }
             ThemeChoice.entries.forEach { t ->
                 item {
                     ListItem(
                         selected = session.theme == t, onClick = { session.chooseTheme(t) }, colors = colors, modifier = Modifier.tap { session.chooseTheme(t) },
                         headlineContent = { Text(t.label) },
-                        trailingContent = { RadioButton(selected = session.theme == t, onClick = null) },
+                        trailingContent = { SelectionMark(session.theme == t) },
                     )
                 }
             }
+            clock?.let { current ->
+                item { Subheading("Clock") }
+                for ((value, label) in listOf("" to "Same as this device", "12" to "12-hour", "24" to "24-hour")) {
+                    item(key = "clock-$value") {
+                        val choose = { saveClock(value) }
+                        ListItem(
+                            selected = current == value, onClick = choose, colors = colors,
+                            modifier = Modifier.tap(choose).testTag("settings.clock.$value"),
+                            headlineContent = { Text(label) },
+                            trailingContent = { SelectionMark(current == value) },
+                        )
+                    }
+                }
+                if (clockError) item { Text("Couldn't save the clock setting. Try again.", color = brand.accentText) }
+            }
+            item(key = "playback-header") { Header("Playback") }
             // Subtitles: how bright they draw over HDR video on an HDR screen (HdrSubtitles).
-            item { Header("Subtitle brightness in HDR") }
+            item { Subheading("Subtitle brightness in HDR") }
             item { Text("White subtitles can glare over an HDR picture. While HDR video plays on an HDR screen, subtitle text is dimmed to this.", style = MaterialTheme.typography.bodySmall, color = brand.textMuted) }
             HdrSubtitles.CHOICES.forEach { percent ->
                 item(key = "hdr-subtitles-$percent") {
@@ -194,51 +228,53 @@ fun SettingsScreen(session: Session) {
                     ListItem(
                         selected = session.hdrSubtitleBrightness == percent, onClick = choose, colors = colors, modifier = Modifier.tap(choose).testTag("settings.hdr-subtitles.$percent"),
                         headlineContent = { Text(if (percent == HdrSubtitles.DEFAULT) "$percent% (default)" else "$percent%") },
-                        trailingContent = { RadioButton(selected = session.hdrSubtitleBrightness == percent, onClick = null) },
+                        trailingContent = { SelectionMark(session.hdrSubtitleBrightness == percent) },
                     )
                 }
             }
             languageSettings(languages, colors)
-            playbackSettings(playerPrefs, colors)
-            // Live TV on a TV: where the tab opens, and what Up and Down do in the player.
-            if (live != null && !phone) {
-                item { Header("Live TV") }
-                LiveTvPrefs.STARTS.forEach { start ->
-                    item(key = "live-start-$start") {
-                        ListItem(
-                            selected = live.start == start, onClick = { live.chooseStart(start) }, colors = colors, modifier = Modifier.tap { live.chooseStart(start) },
-                            headlineContent = { Text("Open Live TV on $start") },
-                            trailingContent = { RadioButton(selected = live.start == start, onClick = null) },
-                        )
-                    }
-                }
-                item(key = "live-surfing") {
-                    val toggle = { live.chooseSurfing(!live.surfing) }
-                    ListItem(
-                        selected = false, onClick = toggle, colors = colors, modifier = Modifier.tap(toggle),
-                        headlineContent = { Text("Channel surfing") },
-                        supportingContent = { Text("Up and Down change channel in the player. Off: Down opens the channel list.") },
-                        trailingContent = { Switch(checked = live.surfing, onCheckedChange = null) },
-                    )
-                }
-            }
+            nightModeSetting(playerPrefs, colors)
             autoSkip?.let { current ->
-                item { Header("Skip intros automatically") }
+                item { Subheading("Skip intros automatically") }
                 item { Text("When an episode's intro starts, skip to its end, with Undo to go back. Off, a Skip intro button shows instead.", style = MaterialTheme.typography.bodySmall, color = brand.textMuted) }
                 AutoSkip.CHOICES.forEach { choice ->
                     item(key = "auto-skip-$choice") {
                         ListItem(
                             selected = current == choice, onClick = { saveAutoSkip(choice) }, colors = colors, modifier = Modifier.tap { saveAutoSkip(choice) },
                             headlineContent = { Text(AutoSkip.choiceLabel(choice, autoSkipDefault)) },
-                            trailingContent = { RadioButton(selected = current == choice, onClick = null) },
+                            trailingContent = { SelectionMark(current == choice) },
                         )
                     }
                 }
                 autoSkipError?.let { item { Text(it, style = MaterialTheme.typography.bodyMedium, color = brand.accentText) } }
             }
+            item { Header("Live TV") }
+            liveDelaySettings(playerPrefs, colors)
+            if (live != null && !phone) {
+                item { Subheading("Open Live TV On") }
+                LiveTvPrefs.STARTS.forEach { start ->
+                    item(key = "live-start-$start") {
+                        ListItem(
+                            selected = live.start == start, onClick = { live.chooseStart(start) }, colors = colors, modifier = Modifier.tap { live.chooseStart(start) },
+                            headlineContent = { Text(start) },
+                            trailingContent = { SelectionMark(live.start == start) },
+                        )
+                    }
+                }
+            }
+            // The guide's categories (server 1.17.1): their own screen, as a source can send hundreds.
+            if (guideCategories.supported == true) {
+                item {
+                    ListItem(
+                        selected = false, onClick = openGuideCategories, colors = colors, modifier = Modifier.tap(openGuideCategories),
+                        headlineContent = { Text("Guide categories") },
+                        supportingContent = { Text("Choose which categories the guide lists and in what order.") },
+                    )
+                }
+            }
             rows?.let { current ->
                 item { Header("Home rows") }
-                item { Text("Choose which rows Home shows and in what order.", style = MaterialTheme.typography.bodySmall, color = brand.textMuted) }
+                item { Text("Choose and reorder rows in Suggestions, Continue watching and Live TV across your devices.", style = MaterialTheme.typography.bodySmall, color = brand.textMuted) }
                 current.forEachIndexed { i, row ->
                     item(key = "home-row-${row.id}") {
                         HomeRowItem(row, first = i == 0, last = i == current.lastIndex, colors = colors,
@@ -255,17 +291,6 @@ fun SettingsScreen(session: Session) {
                 }
                 rowsError?.let { item { Text(it, style = MaterialTheme.typography.bodyMedium, color = brand.accentText) } }
             }
-            // Beside Home rows, the guide's categories (server 1.17.1): their own screen, as a source can send hundreds.
-            if (guideCategories.supported == true) {
-                item { Header("Guide categories") }
-                item {
-                    ListItem(
-                        selected = false, onClick = openGuideCategories, colors = colors, modifier = Modifier.tap(openGuideCategories),
-                        headlineContent = { Text("Guide categories") },
-                        supportingContent = { Text("Choose which categories the guide lists and in what order.") },
-                    )
-                }
-            }
             item { Header("Server") }
             item {
                 ListItem(
@@ -278,7 +303,7 @@ fun SettingsScreen(session: Session) {
                 ListItem(
                     selected = false, onClick = { signingOut = true }, colors = colors, modifier = Modifier.tap { signingOut = true }.testTag("settings.signOut"),
                     headlineContent = { Text(SignOutQuestion.action(session.people.size > 1)) },
-                    supportingContent = { Text(if (phone) "Everyone on this phone." else "Everyone on this TV. Sign in again with your phone.") },
+                    supportingContent = { Text(if (phone) "Everyone on this $DeviceWord." else "Everyone on this TV. Sign in again with your phone.") },
                 )
             }
             item { Header("About") }
@@ -327,7 +352,7 @@ private fun Notes(session: Session) {
             Text(it, style = MaterialTheme.typography.bodyLarge, color = brand.accentText)
             Spacer(Modifier.height(16.dp))
         }
-        Text("Fonts: DM Sans and Barlow Condensed, SIL Open Font License 1.1.", style = MaterialTheme.typography.bodySmall, color = brand.textMuted)
+        Text("Font: Bricolage Grotesque, SIL Open Font License 1.1.", style = MaterialTheme.typography.bodySmall, color = brand.textMuted)
         Text("Playback: AndroidX Media3, Apache License 2.0.", style = MaterialTheme.typography.bodySmall, color = brand.textMuted)
     }
 }
@@ -364,8 +389,13 @@ private fun HomeRowItem(
 }
 
 @Composable
+private fun Subheading(text: String) {
+    Text(text, style = MaterialTheme.typography.titleMedium, color = LocalBrand.current.text, modifier = Modifier.padding(top = 8.dp))
+}
+
+@Composable
 private fun Header(text: String) {
-    Text(text, style = MaterialTheme.typography.titleMedium, color = LocalBrand.current.textMuted, modifier = Modifier.padding(top = 12.dp, bottom = 4.dp))
+    Text(text, style = MaterialTheme.typography.titleLarge, color = LocalBrand.current.text, modifier = Modifier.padding(top = 12.dp, bottom = 4.dp))
 }
 
 /** The question before signing out: for how many, and what it takes to come back. As on the Apple apps. */
@@ -373,8 +403,8 @@ internal object SignOutQuestion {
     /** [everyone]: more than one person or profile is signed in on this device. */
     fun action(everyone: Boolean): String = if (everyone) "Sign everyone out" else "Sign out"
 
-    fun title(everyone: Boolean, phone: Boolean): String =
-        if (everyone) "Sign everyone out of this ${if (phone) "phone" else "TV"}?" else "Sign out of Reeltinee?"
+    fun title(everyone: Boolean, device: String): String =
+        if (everyone) "Sign everyone out of this $device?" else "Sign out of Reeltinee?"
 
     fun detail(everyone: Boolean): String =
         if (everyone) "Everyone will need to sign in again with a code." else "You'll need to sign in again with a code."
@@ -382,21 +412,23 @@ internal object SignOutQuestion {
 
 /** Cancel first, with the focus on a TV; then what someone here to change profiles wanted; then the sign-out. */
 @Composable
-private fun SignOutDialog(everyone: Boolean, phone: Boolean, dismiss: () -> Unit, switchProfile: () -> Unit, signOut: () -> Unit) {
+private fun SignOutDialog(everyone: Boolean, dismiss: () -> Unit, switchProfile: () -> Unit, signOut: () -> Unit) {
     val safe = remember { FocusRequester() }
-    ChoiceDialog(SignOutQuestion.title(everyone, phone), dismiss) {
+    ChoiceDialog(SignOutQuestion.title(everyone, DeviceWord), dismiss) {
         Text(SignOutQuestion.detail(everyone), style = MaterialTheme.typography.bodyMedium, color = LocalBrand.current.textMuted)
-        ChoiceButton("Cancel", safe, dismiss)
-        if (everyone) {
-            ChoiceButton("Switch profile") {
-                dismiss()
-                switchProfile()
+        ChoiceButtonRow {
+            ChoiceButton("Cancel", safe, dismiss)
+            if (everyone) {
+                ChoiceButton("Switch profile") {
+                    dismiss()
+                    switchProfile()
+                }
             }
-        }
-        // Closed first: a sign-out may still turn into the PIN screen.
-        ChoiceButton(SignOutQuestion.action(everyone)) {
-            dismiss()
-            signOut()
+            // Closed first: a sign-out may still turn into the PIN screen.
+            ChoiceButton(SignOutQuestion.action(everyone)) {
+                dismiss()
+                signOut()
+            }
         }
     }
 }

@@ -163,7 +163,7 @@ class SportsModelTest {
         }
         val g = game("f1", state = "post").copy(detail = "Final/OT", channels = listOf(ch("Rink Two", null), ch("Ice Net", true)))
         assertEquals(listOf("Ice Net"), SportsModel.replayable(g).map { it.channel.title })
-        assertEquals("From the start on Ice Net", SportsModel.replayLine(g))
+        assertEquals("Start over on Ice Net", SportsModel.replayLine(g))
         assertEquals("No replay on your channels", SportsModel.replayLine(g.copy(channels = listOf(ch("Rink Two", false)))))
         val now = Instant.parse("2026-12-09T15:00:00Z")
         // Shown: the source's result. Hidden: only when it started, which gives nothing away.

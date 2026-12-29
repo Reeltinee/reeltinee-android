@@ -13,10 +13,6 @@ import java.time.Instant
 object GuidePaging {
     /** Channels a page. */
     const val PAGE = 100
-    /** The most channels the guide holds. */
-    const val MAX = 2000
-    /** The most pages one load asks for. */
-    const val MAX_PAGES = MAX / PAGE + 5
     /** The next page loads when the last row in view is this close to the end. */
     const val AHEAD = 20
     /** How far back the guide reaches (the archive) and how far ahead. */
@@ -27,9 +23,25 @@ object GuidePaging {
 
     data class Loaded(val rows: List<GuideRow>, val next: String?)
 
+    /** Pages of All channels until every one of [targets] has come (or the pages end), in [targets]' order. */
+    internal suspend fun personal(targets: List<String>, fetch: suspend (String?) -> GuidePage): List<GuideRow> {
+        if (targets.isEmpty()) return emptyList()
+        val want = targets.toSet()
+        val found = HashMap<String, GuideRow>()
+        var cursor: String? = null
+        val seen = mutableSetOf<String>()
+        do {
+            val page = fetch(cursor)
+            for (r in page.channels) if (r.channel.ref in want) found[r.channel.ref] = r
+            cursor = page.next?.ifEmpty { null }
+            check(cursor == null || seen.add(cursor)) { "The guide repeated a page." }
+        } while (cursor != null && found.size < want.size)
+        return targets.distinct().mapNotNull { found[it] }
+    }
+
     /** Whether the list, showing up to [lastVisible] of [loaded] rows, wants the next page. */
     fun wantsMore(lastVisible: Int, loaded: Int, hasNext: Boolean): Boolean =
-        hasNext && loaded < MAX && lastVisible >= loaded - AHEAD
+        hasNext && lastVisible >= loaded - AHEAD
 
     /** When loaded times from [loadedAt] are due again, measured from [now]: zero if they're due. */
     fun refreshIn(loadedAt: Instant, now: Instant): Duration =
@@ -45,23 +57,26 @@ object GuidePaging {
         cursor: String?,
         atLeast: Int,
         fetch: suspend (cursor: String?) -> GuidePage,
+    ): Loaded = loadThrough(start, cursor, atLeast, null, fetch)
+
+    /** Opening the guide may need a later page to reach the channel named on Home. */
+    internal suspend fun loadThrough(
+        start: List<GuideRow>,
+        cursor: String?,
+        atLeast: Int,
+        channel: String?,
+        fetch: suspend (cursor: String?) -> GuidePage,
     ): Loaded {
         val all = start.toMutableList()
         val seen = all.mapTo(HashSet()) { it.channel.ref }
         var next = cursor
-        var first = true
-        // A server that repeats a cursor (or a page of only repeats) mustn't keep the loop asking.
         val asked = HashSet<String?>()
-        var pages = 0
-        while (first || (next != null && all.size < atLeast.coerceAtMost(MAX) && next !in asked && pages < MAX_PAGES)) {
-            first = false
+        do {
             asked += next
-            pages++
             val page = fetch(next)
             page.channels.filterTo(all) { seen.add(it.channel.ref) }
-            next = page.next
-        }
-        // A repeated cursor ends the list: the screen won't ask for it again.
-        return Loaded(all, next?.takeUnless { it in asked })
+            next = page.next?.takeUnless { it.isBlank() || it in asked }
+        } while (next != null && (all.size < atLeast || (channel != null && channel !in seen)))
+        return Loaded(all, next)
     }
 }

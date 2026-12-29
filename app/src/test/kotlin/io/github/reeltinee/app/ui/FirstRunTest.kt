@@ -70,10 +70,12 @@ class FirstRunGateTest {
         assertNull(FirstRunModel.notice(Me("u", "ada", library = "connected")))
         val member = FirstRunModel.notice(Me("u", "ada", library = "not_connected"))!!
         assertEquals("Your library isn't connected yet", member.title)
-        assertEquals("Live TV works now. Films and series show up once your server's admin links your account to it.", member.body)
+        assertEquals("Live TV works now. Movies and shows appear once your server's admin links your account to it.", member.body)
         val admin = FirstRunModel.notice(Me("u", "ada", library = "not_connected", isAdmin = true))!!
         assertEquals("Your library isn't connected yet", admin.title)
         assertTrue(admin.body.contains("Settings → Sources on the web"))
+        assertEquals(FirstRunModel.NO_SOURCES_ADMIN, FirstRunModel.noSourcesNotice(Me("u", "ada", isAdmin = true)).body)
+        assertEquals(FirstRunModel.NO_SOURCES_MEMBER, FirstRunModel.noSourcesNotice(null).body)
     }
 
     @Test fun aLanguageSetElsewhereStillShows() {
@@ -83,9 +85,9 @@ class FirstRunGateTest {
     }
 
     @Test fun theDoneAndCountLinesCountTheChannels() {
-        assertEquals("Live TV has the full guide, and the Library has films and series.", FirstRunModel.doneText(0))
-        assertTrue(FirstRunModel.doneText(1).startsWith("Your channel is on Home. "))
-        assertTrue(FirstRunModel.doneText(3).startsWith("Your 3 channels are on Home. "))
+        assertEquals("Live TV has the full guide, and Movies and Shows hold your library.", FirstRunModel.doneText(0))
+        assertTrue(FirstRunModel.doneText(1).startsWith("Your channel is in Saved. "))
+        assertTrue(FirstRunModel.doneText(3).startsWith("Your 3 channels are in Saved. "))
         assertEquals("None picked yet", FirstRunModel.pickedText(0))
         assertEquals("1 channel picked", FirstRunModel.pickedText(1))
         assertEquals("2 channels picked", FirstRunModel.pickedText(2))

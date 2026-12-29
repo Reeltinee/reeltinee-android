@@ -24,6 +24,8 @@ import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.BasicText
+import androidx.compose.foundation.text.TextAutoSize
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -124,6 +126,7 @@ import java.time.ZoneId
 @Stable
 internal class SportsState(private val client: ReeltineeClient, private val nav: Nav, private val scope: CoroutineScope) {
     var view by mutableStateOf<SportsView?>(null)
+    var loadFailed by mutableStateOf(false)
     var message by mutableStateOf<String?>("Loading the games…")
     var followed by mutableStateOf<List<FollowedTeam>>(emptyList())
     /** Hide scores: on until the preferences say otherwise, and on when they can't be read (no spoilers). */
@@ -155,13 +158,18 @@ internal class SportsState(private val client: ReeltineeClient, private val nav:
     }
 
     suspend fun load() {
+        loadFailed = false
+        if (view == null) message = "Loading the games…"
         nav.load { client.sports(finals = true) }
             .onSuccess { v ->
                 view = v
                 message = if (v == null) "This server has no sports view." else null
                 loads++
             }
-            .onFailure { if (view == null) message = it.message ?: "Couldn't load the games." }
+            .onFailure {
+                loadFailed = true
+                if (view == null) message = it.message ?: "Couldn't load the games."
+            }
     }
 
     /** Saves Hide scores at once; a failed save of the newest choice puts back what the server has. */
@@ -204,9 +212,10 @@ fun SportsScreen() {
     val st = remember(client) { SportsState(client, nav, scope) }
     val covered = LocalCovered.current
     val returns = LocalReturns.current
-    LaunchedEffect(st, returns) { st.loadPrefs() }
+    var retries by remember(st) { mutableIntStateOf(0) }
+    LaunchedEffect(st, returns, retries) { st.loadPrefs() }
     // Every 30 s while games are live, else every 2 minutes; never while the player covers it.
-    LaunchedEffect(st, covered) {
+    LaunchedEffect(st, covered, retries) {
         if (covered) return@LaunchedEffect
         while (true) {
             st.load()
@@ -226,15 +235,15 @@ fun SportsScreen() {
     if (st.teamsOpen) TeamsDialog(st)
     val v = st.view
     if (v == null) {
-        Centered(st.message ?: "Loading the games…")
+        if (st.loadFailed) LiveLoadError(st.message.orEmpty()) { retries++ }
+        else Centered(st.message ?: "Loading the games…")
         return
     }
     if (LocalPhone.current) PhoneSports(st, v) else TvSports(st, v)
 }
 
-/** Whether the device's clock is 24-hour (Settings, System, Date and time). */
 @Composable
-private fun is24(): Boolean = android.text.format.DateFormat.is24HourFormat(LocalContext.current)
+private fun is24(): Boolean = io.github.reeltinee.app.ui.LocalClock24.current
 
 /** Plays [c]: live with the game's other channels to zap through, or a game that's over from its start (catch-up). */
 internal fun play(nav: Nav, c: SportsChannel, game: SportsGame) {
@@ -409,7 +418,7 @@ private fun switchColors() = LocalBrand.current.let { b ->
 @Composable
 private fun TvGameCard(g: SportsGame, v: SportsView, st: SportsState, modifier: Modifier, onFocus: () -> Unit, onClick: () -> Unit) {
     val brand = LocalBrand.current
-    val shape = RoundedCornerShape(16.dp)
+    val shape = RoundedCornerShape(12.dp)
     Surface(
         onClick = onClick,
         onLongClick = { st.reveal(g) },
@@ -434,7 +443,7 @@ internal fun GameCardBody(g: SportsGame, v: SportsView?, shown: Boolean, onChann
     val brand = LocalBrand.current
     val zone = ZoneId.systemDefault()
     val h24 = is24()
-    Column(Modifier.padding(horizontal = 16.dp, vertical = 14.dp)) {
+    Column(Modifier.padding(horizontal = if (LocalPhone.current) 16.dp else 12.dp, vertical = 14.dp)) {
         Row(verticalAlignment = Alignment.CenterVertically) {
             LeagueLabel(g.league.ifBlank { SportsModel.sportLabel(g.sport) }, Modifier.weight(1f))
             when {
@@ -445,7 +454,7 @@ internal fun GameCardBody(g: SportsGame, v: SportsView?, shown: Boolean, onChann
                         Text(it, style = MaterialTheme.typography.bodySmall, color = brand.textMuted, maxLines = 1)
                     }
                 }
-                g.live -> Text(SportsModel.guideHeader(g, zone, h24), style = MaterialTheme.typography.bodySmall, color = brand.textMuted, maxLines = 1)
+                g.live -> Text(SportsModel.guideHeader(g, zone, h24), style = MaterialTheme.typography.bodySmall, fontSize = 11.sp, color = brand.textMuted, maxLines = 1)
                 g.state == "post" -> Text(SportsModel.finalStatus(g, shown, Instant.now(), zone, h24), style = MaterialTheme.typography.bodySmall, color = brand.textMuted, maxLines = 1)
                 else -> Text(SportsModel.laterLabel(g.startAt, Instant.now(), zone, h24), style = MaterialTheme.typography.bodySmall, color = brand.textMuted, maxLines = 1)
             }
@@ -485,7 +494,7 @@ internal fun GameCardBody(g: SportsGame, v: SportsView?, shown: Boolean, onChann
 @Composable
 private fun LeagueLabel(text: String, modifier: Modifier = Modifier) {
     Text(
-        text.uppercase(), style = MaterialTheme.typography.labelSmall.copy(letterSpacing = 2.sp, fontWeight = FontWeight.Bold),
+        text, style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.SemiBold),
         color = LocalBrand.current.highlight, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = modifier,
     )
 }
@@ -497,9 +506,11 @@ private fun TeamLine(t: SportsTeam, score: String?, badge: Dp) {
     Row(verticalAlignment = Alignment.CenterVertically) {
         TeamBadge(t.name, t.abbr, t.color, badge, t.logo)
         Spacer(Modifier.width(10.dp))
-        Text(t.name, style = MaterialTheme.typography.titleMedium, color = brand.text, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f, fill = false))
-        if (t.followed) Text(" ★", style = MaterialTheme.typography.titleMedium, color = brand.highlight)
-        Spacer(Modifier.weight(1f))
+        Row(Modifier.weight(1f), verticalAlignment = Alignment.CenterVertically) {
+            Text(t.name, style = MaterialTheme.typography.titleMedium, fontSize = if (LocalPhone.current) 16.sp else 15.sp, color = brand.text, maxLines = 1,
+                overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f, fill = false))
+            if (t.followed) Text(" ★", style = MaterialTheme.typography.titleMedium, color = brand.highlight)
+        }
         if (score != null) {
             Text(score, style = MaterialTheme.typography.headlineSmall.copy(fontWeight = FontWeight.Bold), color = brand.text, modifier = Modifier.padding(start = 8.dp))
         }
@@ -535,7 +546,7 @@ internal fun TeamBadge(name: String, abbr: String?, color: String?, size: Dp, lo
             androidx.compose.foundation.Image(painter, contentDescription = null, contentScale = ContentScale.Fit, modifier = Modifier.fillMaxSize().padding(size * 0.16f))
         } else {
             val fontSize = (size.value * if (letters.length > 3) 0.26f else 0.32f).sp
-            Text(letters, color = brand.text, fontSize = fontSize, fontWeight = FontWeight.Bold, fontFamily = io.github.reeltinee.app.ui.Barlow, maxLines = 1)
+            Text(letters, color = brand.text, fontSize = fontSize, fontWeight = FontWeight.Bold, fontFamily = io.github.reeltinee.app.ui.BricolageDisplay, maxLines = 1)
         }
     }
 }
@@ -584,7 +595,7 @@ private fun LaterCard(g: SportsGame, time: String, modifier: Modifier, onFocus: 
 private fun LaterBody(g: SportsGame, time: String) {
     val brand = LocalBrand.current
     Column(Modifier.padding(horizontal = 14.dp, vertical = 12.dp)) {
-        Text(time, style = MaterialTheme.typography.titleMedium.copy(fontFamily = io.github.reeltinee.app.ui.Barlow, fontWeight = FontWeight.Bold), color = brand.highlight)
+        Text(time, style = MaterialTheme.typography.titleMedium.copy(fontFamily = io.github.reeltinee.app.ui.BricolageDisplay, fontWeight = FontWeight.Bold), color = brand.highlight)
         Spacer(Modifier.height(4.dp))
         Row(verticalAlignment = Alignment.CenterVertically) {
             TeamBadge(g.away.name, g.away.abbr, g.away.color, 20.dp, g.away.logo)
@@ -690,19 +701,26 @@ private fun GamePanel(g: SportsGame, v: SportsView, st: SportsState, onPlay: (Sp
     LeagueLabel(header)
     Spacer(Modifier.height(10.dp))
     Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-        PanelTeam(g.away, Modifier.weight(1f))
+        PanelTeam(g.away)
         val away = SportsModel.score(g, g.away, shown)
         val home = SportsModel.score(g, g.home, shown)
-        Box(Modifier.weight(1.4f), contentAlignment = Alignment.Center) {
+        Box(Modifier.weight(1f), contentAlignment = Alignment.Center) {
             when {
-                away != null || home != null -> Text(
-                    "${away ?: "–"} – ${home ?: "–"}", style = MaterialTheme.typography.displayMedium, color = brand.text, maxLines = 1, textAlign = TextAlign.Center,
-                )
+                away != null || home != null -> {
+                    val style = MaterialTheme.typography.displayMedium
+                    BasicText(
+                        text = "${away ?: "–"} – ${home ?: "–"}",
+                        style = style.copy(color = brand.text, textAlign = TextAlign.Center),
+                        maxLines = 1,
+                        autoSize = TextAutoSize.StepBased(minFontSize = 12.sp, maxFontSize = style.fontSize),
+                        modifier = Modifier.testTag("sports.score"),
+                    )
+                }
                 !shown && SportsModel.hasScore(g) -> HiddenPill()
                 else -> Text(if (g.homeKnown) "at" else "vs", style = MaterialTheme.typography.headlineSmall, color = brand.textMuted)
             }
         }
-        PanelTeam(g.home, Modifier.weight(1f))
+        PanelTeam(g.home)
     }
     stats?.takeIf { shown && it.event == g.event }?.stats?.take(4)?.let { list ->
         Spacer(Modifier.height(10.dp))
@@ -711,7 +729,7 @@ private fun GamePanel(g: SportsGame, v: SportsView, st: SportsState, onPlay: (Sp
     Spacer(Modifier.height(16.dp))
     val over = g.state == "post"
     val channels = playable(g)
-    Text(if (over) "Watch from the start" else "Watch on your channels", style = MaterialTheme.typography.titleLarge.copy(fontFamily = io.github.reeltinee.app.ui.Barlow), color = brand.text)
+    Text(if (over) "Start over" else "Watch on your channels", style = MaterialTheme.typography.titleLarge.copy(fontFamily = io.github.reeltinee.app.ui.BricolageDisplay), color = brand.text)
     Spacer(Modifier.height(8.dp))
     if (channels.isEmpty()) {
         Text(
@@ -728,9 +746,9 @@ private fun GamePanel(g: SportsGame, v: SportsView, st: SportsState, onPlay: (Sp
 }
 
 @Composable
-private fun PanelTeam(t: SportsTeam, modifier: Modifier) {
+private fun PanelTeam(t: SportsTeam) {
     val brand = LocalBrand.current
-    Column(modifier, horizontalAlignment = Alignment.CenterHorizontally) {
+    Column(Modifier.width(64.dp), horizontalAlignment = Alignment.CenterHorizontally) {
         TeamBadge(t.name, t.abbr, t.color, 56.dp, t.logo)
         Spacer(Modifier.height(4.dp))
         Text(t.shortName + if (t.followed) " ★" else "", style = MaterialTheme.typography.bodyMedium, color = brand.textMuted, maxLines = 1, overflow = TextOverflow.Ellipsis)
@@ -774,7 +792,7 @@ private fun ChannelRow(c: SportsChannel, onPlay: () -> Unit) {
         ),
     ) {
         Row(Modifier.padding(horizontal = 14.dp, vertical = 10.dp), verticalAlignment = Alignment.CenterVertically) {
-            Text(c.channel.asChannel().numberText ?: "", style = MaterialTheme.typography.titleLarge.copy(fontFamily = io.github.reeltinee.app.ui.Barlow), modifier = Modifier.width(52.dp))
+            Text(c.channel.asChannel().numberText ?: "", style = MaterialTheme.typography.titleLarge.copy(fontFamily = io.github.reeltinee.app.ui.BricolageDisplay), modifier = Modifier.width(52.dp))
             Column(Modifier.weight(1f)) {
                 Text(c.channel.title, style = MaterialTheme.typography.titleSmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
                 if (c.title.isNotBlank()) Text(c.title, style = MaterialTheme.typography.bodySmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
@@ -805,7 +823,7 @@ private fun TeamsDialog(st: SportsState) {
     Dialog(onDismissRequest = { st.teamsOpen = false }, properties = DialogProperties(usePlatformDefaultWidth = false)) {
         Column(
             Modifier.fillMaxWidth(if (LocalPhone.current) 0.92f else 0.5f).heightIn(max = 560.dp)
-                .background(brand.surface, RoundedCornerShape(24.dp)).padding(20.dp),
+                .background(brand.background, RoundedCornerShape(20.dp)).padding(20.dp),
             verticalArrangement = Arrangement.spacedBy(8.dp),
         ) {
             Text("Teams to follow", color = brand.text, style = MaterialTheme.typography.titleLarge)
@@ -1001,7 +1019,7 @@ private fun GameSheet(g: SportsGame, v: SportsView, st: SportsState, onDismiss: 
 @Composable
 internal fun HomeGameCard(g: SportsGame, v: SportsView?, shown: Boolean, modifier: Modifier, onFocus: () -> Unit, onReveal: () -> Unit, onClick: () -> Unit) {
     val brand = LocalBrand.current
-    val shape = RoundedCornerShape(16.dp)
+    val shape = RoundedCornerShape(12.dp)
     Surface(
         onClick = onClick,
         onLongClick = onReveal,

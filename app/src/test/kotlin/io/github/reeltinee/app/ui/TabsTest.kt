@@ -1,34 +1,61 @@
 package io.github.reeltinee.app.ui
 
+import io.github.reeltinee.app.ui.screens.TileKind
+import io.github.reeltinee.app.ui.screens.TilePresence
 import io.github.reeltinee.app.ui.screens.firstName
 import io.github.reeltinee.app.ui.screens.liveParts
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNull
 import org.junit.Test
 
 /**
- * The top bar modeled on Fjord: Home, Live TV, Movies
- * and Shows in the pill (a phone's tabs), Search and Settings on their own; Sports in Live TV.
+ * Navigation places, the phone dock, legacy addresses, and Live TV tabs.
  */
 class TabsTest {
-    @Test fun thePillIsHomeLiveTvMoviesShowsThenSearchAndSettings() {
-        assertEquals(listOf("Home", "Live TV", "Movies", "Shows"), PILL.map { it.label })
-        assertEquals(listOf("Home", "Live TV", "Movies", "Shows", "Search", "Settings"), Section.entries.map { it.label })
+    @Test fun thePhoneDockIsHomeLiveMoviesShowsSavedSearchAndDropsMissingPlaces() {
+        assertEquals(listOf("Home", "Live TV", "Movies", "Shows", "Saved", "Search"), DOCK.map { it.label })
+        assertEquals(
+            listOf(Section.Home, Section.Movies, Section.Shows, Section.Saved, Section.Search),
+            dockItems(TilePresence(live = false)),
+        )
+        assertEquals(
+            listOf(Section.Home, Section.Live, Section.Saved, Section.Search),
+            dockItems(TilePresence(live = true, cont = false, suggestions = false, movies = false, shows = false, saved = true)),
+        )
     }
 
     @Test fun oldAddressesLandWhereTheirPlaceMoved() {
         assertEquals(Section.Movies to null, sectionFor("Library"))
         assertEquals(Section.Live to "Sports", sectionFor("Sports"))
+        assertEquals(Section.Saved to null, sectionFor("Favorites"))
         assertEquals(Section.Shows to null, sectionFor("Shows"))
         assertEquals(Section.Settings to null, sectionFor("Settings"))
         assertEquals(Section.Home to null, sectionFor("People"))
         assertEquals(Section.Home to null, sectionFor(null))
     }
 
+    @Test fun everyTileMapsToItsPlaceAndBack() {
+        for (tile in TileKind.entries) {
+            assertEquals(tile, tileOf(sectionOf(tile)))
+        }
+        assertNull(tileOf(Section.Home))
+        assertNull(tileOf(Section.Settings))
+    }
+
+    @Test fun dockSlideDirectionReflectsDockOrder() {
+        assertEquals(1, dockSlideDirection(Section.Movies, Section.Shows))
+        assertEquals(-1, dockSlideDirection(Section.Search, Section.Movies))
+        assertEquals(0, dockSlideDirection(Section.Home, Section.Movies))
+        assertEquals(0, dockSlideDirection(Section.Movies, Section.Movies))
+    }
+
     @Test fun liveTvHoldsSportsBesideTheGuideAndRecordings() {
-        assertEquals(listOf("Channels", "Guide", "Sports", "Recordings", "Series Rules"), liveParts(phone = false, sports = true))
-        assertEquals(listOf("Guide", "Sports", "Recordings", "Series Rules"), liveParts(phone = true, sports = true))
-        // A server without the sports view.
-        assertEquals(listOf("Channels", "Guide", "Recordings", "Series Rules"), liveParts(phone = false, sports = false))
+        for (sports in listOf(true, false)) {
+            val watching = listOf("Channels", "Guide") + (if (sports) listOf("Sports") else emptyList()) + "Recordings"
+            assertEquals(watching, liveParts(sports, recordings = null))
+            assertEquals(watching, liveParts(sports, recordings = true))
+            assertEquals(watching - "Recordings", liveParts(sports, recordings = false))
+        }
     }
 
     @Test fun theBarShowsThePersonsFirstName() {

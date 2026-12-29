@@ -21,6 +21,11 @@ class ReeltineeClientTest {
     private val server = MockWebServer()
     private val refreshes = AtomicInteger()
     private val requests = mutableListOf<RecordedRequest>()
+    @Volatile private var failPrefs = false
+    @Volatile private var holdPrefs = false
+    private val refreshing = kotlinx.coroutines.CompletableDeferred<Unit>()
+    private val releaseRefresh = java.util.concurrent.CountDownLatch(1)
+    @Volatile private var hideFirst = false
     @Volatile private var dvrMissing = false
 
     private fun json(code: Int, body: String) =
@@ -31,7 +36,22 @@ class ReeltineeClientTest {
             override fun dispatch(request: RecordedRequest): MockResponse {
                 synchronized(requests) { requests += request }
                 val path = request.url.encodedPath
+                if (path == "/api/v1/me/preferences") {
+                    if (failPrefs) return json(503, "offline")
+                    if (holdPrefs) {
+                        refreshing.complete(Unit)
+                        releaseRefresh.await(8, java.util.concurrent.TimeUnit.SECONDS)
+                    }
+                }
                 return when {
+                    hideFirst && path == "/api/v1/me/preferences" -> json(200, """{"hidden_channels":["a"],"clock":"24"}""")
+                    hideFirst && path == "/api/v1/favorites" -> json(200, """{"items":[{"ref":"a","title":"A","kind":"channel"},{"ref":"b","title":"B","kind":"channel"}]}""")
+                    hideFirst && path == "/api/v1/items/a" -> json(200, """{"ref":"a","kind":"channel","title":"A"}""")
+                    hideFirst && path == "/api/v1/home" -> json(200, """{"rows":[{"id":"recent_channels","items":[{"ref":"a","title":"A","kind":"channel"},{"ref":"b","title":"B","kind":"channel"}]}]}""")
+                    hideFirst && path == "/api/v1/guide" -> if (request.url.queryParameter("cursor") == null)
+                        json(200, """{"from":"x","to":"y","channels":[{"channel":{"ref":"a","title":"A"},"programmes":[]}],"next":"more"}""")
+                    else json(200, """{"from":"x","to":"y","channels":[{"channel":{"ref":"b","title":"B"},"programmes":[]}]}""")
+                    hideFirst && path == "/api/v1/sports" -> json(200, """{"games":[{"id":"game","channels":[{"channel":{"ref":"a","kind":"channel","title":"A"}}]}]}""")
                     path == "/api/v1/server" -> json(200, """{"name":"Reeltinee","version":"v1.2.0","api_version":"1","sign_in":["pairing"]}""")
                     path == "/api/v1/auth/refresh" -> {
                         val n = refreshes.incrementAndGet()
@@ -54,11 +74,12 @@ class ReeltineeClientTest {
                     }
                     path == "/api/v1/auth/pair/poll" -> json(200, """{"status":"approved","access_token":"pa","refresh_token":"pr","expires_in":900,"user":{"id":"u","username":"morgan"}}""")
                     path == "/api/v1/me/preferences" && request.method == "PATCH" ->
-                        json(200, """{"subtitle_language":"","auto_skip_intros":"on","auto_skip_intros_default":true,"guide_categories":[{"id":"s:kids","hidden":false}]}""")
-                    path == "/api/v1/me/preferences" -> json(200, """{"subtitle_language":"eng","auto_skip_intros":"default","auto_skip_intros_default":true,"home_rows":[],"guide_categories":[{"id":"s:kids","hidden":false}]}""")
+                        json(200, """{"clock":"24","subtitle_language":"","auto_skip_intros":"on","auto_skip_intros_default":true,"guide_categories":[{"id":"s:kids","hidden":false}]}""")
+                    path == "/api/v1/me/preferences" -> json(200, """{"clock":"12","subtitle_language":"eng","auto_skip_intros":"default","auto_skip_intros_default":true,"home_rows":[],"guide_categories":[{"id":"s:kids","hidden":false}]}""")
                     path == "/api/v1/home" -> json(200, """{"rows":[{"id":"on_now","title":"On now","items":[{"ref":"ch1","kind":"channel","title":"One","number":4,"now":{"start":"2026-11-29T00:00:00Z","stop":"2026-11-29T01:00:00-06:00","title":"News"}}]}],"extra":true}""")
                     path == "/api/v1/categories" && request.url.queryParameter("all") == "true" ->
                         json(200, """{"categories":[{"id":"s:kids","name":"Kids","hidden":false},{"id":"s:news","name":"News","hidden":true}]}""")
+                    path == "/api/v1/movies" -> json(200, """{"items":[]}""")
                     path == "/api/v1/search" -> json(200, """{"items":[{"ref":"m1","kind":"movie","title":"Blade Runner"},{"ref":"c1","kind":"channel","title":"Blade TV"}],"incomplete":true}""")
                     path == "/api/v1/playback" && request.body?.utf8()?.contains("draining") == true ->
                         json(503, """{"error":{"code":"draining","message":"the server is restarting; try again in a few seconds"}}""").newBuilder().addHeader("Retry-After", "10").build()
@@ -89,6 +110,79 @@ class ReeltineeClientTest {
     @After fun stop() = server.close()
 
     private fun client(token: String? = "r0") = ReeltineeClient(server.url("/"), TokenStore.Memory(token))
+
+    @Test fun cachedVisibilityDoesNotWaitForARefresh() = runBlocking {
+        hideFirst = true
+        val c = client()
+        c.preferences()
+        holdPrefs = true
+        val job = async { c.preferences() }
+        try {
+            kotlinx.coroutines.withTimeout(3_000) {
+                refreshing.await()
+                assertEquals("b", c.home().rows.single().items.single().ref)
+                val error = runCatching { c.playChannel("b", DeviceProfile("t", listOf("hls"), emptyList(), emptyList())) }.exceptionOrNull()
+                assertTrue(error is ClientError.Busy)
+            }
+        } finally {
+            releaseRefresh.countDown()
+            job.await()
+        }
+    }
+
+    @Test fun anOrdinaryLibraryPlayNeverReadsChannelPreferences() = runBlocking {
+        failPrefs = true
+        val c = client()
+        val profile = DeviceProfile("t", listOf("hls"), emptyList(), emptyList())
+        val error = runCatching { c.playItem("m1", profile, 0) }.exceptionOrNull()
+        assertTrue(error is ClientError.Busy)
+        assertTrue(requests.none { it.url.encodedPath.endsWith("/preferences") })
+    }
+
+    @Test fun externalLinksCheckOpaqueChannelsAndAllowMoviesWithoutPreferences() = runBlocking {
+        val profile = DeviceProfile("t", listOf("hls"), emptyList(), emptyList())
+        hideFirst = true
+        failPrefs = true
+        val c = client()
+        assertTrue(runCatching { c.playItem("a", profile, 0, fromLink = true) }.isFailure)
+        assertTrue(runCatching { c.playItem("m1", profile, 0, fromLink = true) }.exceptionOrNull() is ClientError.Busy)
+        failPrefs = false
+        assertTrue(runCatching { c.playItem("a", profile, 0, fromLink = true) }.isFailure)
+        assertEquals(1, requests.count { it.url.encodedPath.endsWith("/playback") })
+    }
+
+    @Test fun unknownVisibilityFailsClosedAndRecoversOnTheNextLoad() = runBlocking {
+        hideFirst = true
+        failPrefs = true
+        val c = client()
+        val at = java.time.Instant.EPOCH
+        assertTrue(runCatching { c.home() }.isFailure)
+        assertTrue(runCatching { c.guide(at, at.plusSeconds(60), null, null) }.isFailure)
+        assertTrue(runCatching { c.sports() }.isFailure)
+        assertTrue(runCatching { c.playChannel("a", DeviceProfile("t", listOf("hls"), emptyList(), emptyList())) }.isFailure)
+        assertTrue(requests.none { it.url.encodedPath.endsWith("/playback") })
+        failPrefs = false
+        assertEquals("b", c.home().rows.single().items.single().ref)
+        assertEquals("b", c.guide(at, at.plusSeconds(60), null, null).channels.single().channel.ref)
+        assertTrue(c.sports()!!.games.isEmpty())
+    }
+
+    @Test fun hiddenChannelsAreFilteredBeforeFirstUseEvenAcrossGuidePages() = runBlocking {
+        hideFirst = true
+        val c = ReeltineeClient.forAddress(server.url("/").toString(), TokenStore.Memory("r0"))
+        assertEquals("b", c.home().rows.single().items.single().ref)
+        assertEquals("24", c.clockPreference.value)
+        assertEquals(setOf("a"), c.hiddenChannels.value)
+        assertEquals("b", client().favorites("channel").items.single().ref)
+        val at = java.time.Instant.EPOCH
+        assertEquals("b", c.guide(at, at.plusSeconds(60), null, null).channels.single().channel.ref)
+        assertTrue(c.sports()!!.games.isEmpty())
+        val profile = DeviceProfile("t", listOf("hls"), emptyList(), emptyList())
+        assertTrue(runCatching { c.playChannel("a", profile) }.isFailure)
+        assertTrue(runCatching { c.playItem("a", profile, 0) }.isFailure)
+        assertTrue(runCatching { c.nowNext("a") }.isFailure)
+        assertTrue(requests.none { it.url.encodedPath.contains("playback") || it.url.encodedPath.contains("/channels/a/") })
+    }
 
     @Test fun refreshesOnceForConcurrentCallsAndSendsTheBearerToken() = runBlocking {
         val c = client()
@@ -126,6 +220,16 @@ class ReeltineeClientTest {
         assertEquals("4", ch.asChannel().numberText)
         assertEquals("News", ch.now?.title)
         assertEquals(7 * 3600L, ch.now!!.stopAt.epochSecond - ch.now!!.startAt.epochSecond)
+    }
+
+    @Test fun readsAndPatchesJustTheClock() = runBlocking {
+        val c = client()
+        assertEquals("12", c.preferences().clock)
+        assertEquals("12", c.clockPreference.value)
+        c.setClock("24")
+        assertEquals("24", c.clockPreference.value)
+        val patch = synchronized(requests) { requests.last { it.method == "PATCH" } }
+        assertEquals("""{"clock":"24"}""", patch.body?.utf8())
     }
 
     @Test fun readsAndSavesTheAutoSkipPreference() = runBlocking {
@@ -226,6 +330,18 @@ class ReeltineeClientTest {
         assertNull(tokens.read())
     }
 
+    @Test fun unwatchedIsOptInAndFollowsTheCursor() = runBlocking {
+        val c = client()
+        c.titles("movies", "added")
+        c.titles("movies", "added", cursor = "next", unwatched = true, decade = 1990)
+        val pages = synchronized(requests) { requests.filter { it.url.encodedPath == "/api/v1/movies" } }
+        assertEquals(null, pages.first().url.queryParameter("decade"))
+        assertEquals("1990", pages.last().url.queryParameter("decade"))
+        assertEquals(null, pages.first().url.queryParameter("unwatched"))
+        assertEquals("true", pages.last().url.queryParameter("unwatched"))
+        assertEquals("next", pages.last().url.queryParameter("cursor"))
+    }
+
     @Test fun aSearchSaysWhenASourceIsStillSearching() = runBlocking {
         val result = client().search("blade")
         assertEquals(listOf("m1"), result.items.map { it.ref })
@@ -255,6 +371,17 @@ class ReeltineeClientTest {
         val e = runCatching { client().progress("gone", 1_000, false) }.exceptionOrNull() as ClientError.Server
         assertEquals(410, e.status)
         assertEquals("ticket_gone", e.code)
+    }
+
+    @Test fun localTrailersAskForPlaybackWithoutWatchHistory() = runBlocking {
+        val api = client()
+        api.selectTrailer(LocalTrailer("tr"))
+        val profile = DeviceProfile("t", listOf("hls"), emptyList(), emptyList())
+        runCatching { api.playItem("tr", profile, 0L) }
+        runCatching { api.playItem("film", profile, 0L) }
+        val bodies = synchronized(requests) { requests.filter { it.url.encodedPath == "/api/v1/playback" }.map { it.body!!.utf8() } }
+        assertTrue(bodies.first().contains("\"trailer\":true"))
+        assertFalse(bodies.last().contains("trailer"))
     }
 
     @Test fun thePlayRequestCarriesTheProfileFlagsAndNoNulls() = runBlocking {

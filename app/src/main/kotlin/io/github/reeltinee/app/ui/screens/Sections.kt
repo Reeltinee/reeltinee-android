@@ -1,6 +1,11 @@
 package io.github.reeltinee.app.ui.screens
 
+import androidx.activity.compose.BackHandler
+import androidx.compose.foundation.background
 import androidx.compose.foundation.focusable
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.ui.platform.testTag
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -20,7 +25,14 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.runtime.withFrameNanos
+import androidx.compose.ui.layout.onGloballyPositioned
+import io.github.reeltinee.app.ui.FocusFrameState
+import io.github.reeltinee.app.ui.SlidingFocusOverlay
+import io.github.reeltinee.app.ui.focusFrameTarget
+import io.github.reeltinee.app.ui.PlaceWordTab
 import androidx.compose.ui.focus.FocusDirection
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusProperties
@@ -36,6 +48,10 @@ import io.github.reeltinee.app.api.scheduledBy
 import io.github.reeltinee.app.ui.ChoiceButton
 import io.github.reeltinee.app.ui.ChoiceDialog
 import io.github.reeltinee.app.ui.LocalBrand
+import io.github.reeltinee.app.ui.LocalDvr
+import io.github.reeltinee.app.ui.LocalDvrEnabled
+import io.github.reeltinee.app.ui.LocalDvrRetry
+import io.github.reeltinee.app.ui.mayChange
 import io.github.reeltinee.app.ui.Centered
 import io.github.reeltinee.app.ui.Format
 import io.github.reeltinee.app.ui.Gutter
@@ -52,60 +68,87 @@ import io.github.reeltinee.app.ui.RemovalRequest
 import io.github.reeltinee.app.ui.cancelRefused
 import io.github.reeltinee.app.ui.Route
 import io.github.reeltinee.app.ui.WideCard
+import io.github.reeltinee.app.ui.cardParts
 import io.github.reeltinee.app.ui.load
 
-/** A row of chips that picks what a tab shows: Guide, Recordings or Series Rules, Films or Shows. */
+/** Live TV uses the same words and sliding focus outline as the library. */
 @Composable
 private fun Segments(labels: List<String>, selected: Int, onSelect: (Int) -> Unit) {
     // Coming down from the tabs lands on the chip that's selected, wherever it sits under the bar.
     val current = remember { FocusRequester() }
-    Row(
-        Modifier.padding(start = Gutter, top = 4.dp, bottom = 4.dp).focusRestorer(current)
-            // Left and Right stay in the row: at its ends they don't jump up to the tabs.
-            .focusProperties {
-                onExit = { if (requestedFocusDirection == FocusDirection.Left || requestedFocusDirection == FocusDirection.Right) cancelFocusChange() }
-            },
-        horizontalArrangement = Arrangement.spacedBy(10.dp),
-    ) {
-        labels.forEachIndexed { i, l ->
-            Box(if (i == selected) Modifier.focusRequester(current) else Modifier) {
-                CategoryChip(l, i == selected) { onSelect(i) }
+    val phone = LocalPhone.current
+    if (!phone) LaunchedEffect(labels[selected]) {
+        withFrameNanos { }
+        runCatching { current.requestFocus() }
+    }
+    val frame = remember { FocusFrameState() }
+    Box(Modifier.onGloballyPositioned { frame.setHost(it) }) {
+        Row(
+            Modifier
+                .padding(horizontal = if (phone) Gutter else 36.dp)
+                .horizontalScroll(rememberScrollState())
+                .padding(if (phone) PaddingValues(vertical = 4.dp) else PaddingValues(top = 26.dp, bottom = 10.dp))
+                .focusRestorer(current)
+                .focusProperties {
+                    onExit = { if (requestedFocusDirection == FocusDirection.Left || requestedFocusDirection == FocusDirection.Right) cancelFocusChange() }
+                },
+            horizontalArrangement = Arrangement.spacedBy(if (phone) 8.dp else 18.dp),
+        ) {
+            labels.forEachIndexed { i, label ->
+                Box(Modifier.testTag("live.tab.$label").then(if (i == selected) Modifier.focusRequester(current) else Modifier)) {
+                    PlaceWordTab(
+                        label = label, selected = i == selected, phone = phone, onClick = { onSelect(i) },
+                        modifier = if (phone) Modifier else Modifier.focusFrameTarget("tab.$label", 6.dp, frame),
+                    )
+                }
             }
         }
+        if (!phone) SlidingFocusOverlay(state = frame, modifier = Modifier.matchParentSize())
     }
 }
 
 /**
- * Live TV's parts on a TV (the channels screen with its live preview, the guide) or a phone (the
- * guide), then Sports with a server that has the sports view (Sports lives in
- * Live TV everywhere), then recordings and series rules.
+ * Live TV's parts: Channels (now-and-next list on phone, three-pane channels view on TV), Guide,
+ * optional Sports and everyone's Recordings. Recording rules live inside Recordings.
  */
-internal fun liveParts(phone: Boolean, sports: Boolean): List<String> =
-    (if (phone) listOf("Guide") else listOf("Channels", "Guide")) + (if (sports) listOf("Sports") else emptyList()) + listOf("Recordings", "Series Rules")
+internal fun liveParts(sports: Boolean, recordings: Boolean?): List<String> = buildList {
+    add("Channels")
+    add("Guide")
+    if (sports) add("Sports")
+    if (recordings != false) add("Recordings")
+}
 
 /**
- * Live TV: its parts as chips (liveParts); Settings › Live TV picks whether a TV opens on the
- * channels screen or the guide. [request] opens a part from outside (the old Sports tab's address).
+ * Live TV opens on the requested tab. A phone's dock defaults to Channels.
  */
 @Composable
 fun LiveScreen(request: String? = null, onRequestTaken: () -> Unit = {}) {
     val phone = LocalPhone.current
-    val parts = liveParts(phone, LocalSportsAvailable.current)
-    val start = LocalLiveTvPrefs.current?.start ?: LiveTvPrefs.CHANNELS
-    var chosen by rememberSaveable { mutableStateOf(if (phone) "Guide" else start) }
+    val parts = liveParts(LocalSportsAvailable.current, LocalDvrEnabled.current)
+    var chosen by rememberSaveable {
+        mutableStateOf(request?.takeIf { it in parts } ?: if (phone) "Channels" else "Guide")
+    }
     LaunchedEffect(request, parts) {
-        if (request != null && request in parts) { chosen = request; onRequestTaken() }
+        if (request != null && request in parts) {
+            chosen = request
+            onRequestTaken()
+        } else if (request == "Recordings") {
+            onRequestTaken()
+        }
+    }
+    LaunchedEffect(parts) {
+        if (chosen !in parts) chosen = parts.first()
     }
     val part = parts.indexOf(chosen).coerceAtLeast(0)
-    Column(Modifier.fillMaxSize()) {
+    Column(Modifier.fillMaxSize().background(LocalBrand.current.background)) {
         Segments(parts, part) { chosen = parts[it] }
         Box(Modifier.fillMaxSize()) {
             when (parts[part]) {
-                "Channels" -> LiveChannelsScreen(openGuide = { chosen = "Guide" })
-                "Guide" -> GuideScreen()
+                "Channels" -> if (phone) PhoneChannelsScreen(openGuide = { chosen = "Guide" })
+                    else LiveChannelsScreen(openGuide = { chosen = "Guide" })
+                "Guide" -> GuideScreen(onOpenLiveTab = { chosen = it })
                 "Sports" -> SportsScreen()
                 "Recordings" -> RecordingsScreen()
-                else -> SeriesRulesScreen()
             }
         }
     }
@@ -121,36 +164,57 @@ fun ShowsTab() = LibraryScreen("series", key = "series")
 
 /** The badge on a recording's card: REC only while it records, otherwise its state as the guide names it. */
 internal fun recordingBadge(state: String?): String? =
-    if (state == "recording") "REC" else state?.takeIf { it.isNotBlank() }?.replaceFirstChar { it.uppercase() }
+    if (state == "recording") "Recording" else state?.takeIf { it.isNotBlank() }?.replaceFirstChar { it.uppercase() }
 
 /** The DVR entries this member can see. */
 @Composable
 fun RecordingsScreen() {
-    val kids = io.github.reeltinee.app.ui.LocalKids.current
+    val dvr = LocalDvr.current
+    var rules by rememberSaveable { mutableStateOf(false) }
+    val canManageRules = dvr.series && dvr.canRecord
+    val viewingRules = rules && canManageRules
+    BackHandler(enabled = viewingRules) { rules = false }
+    Column(Modifier.fillMaxSize()) {
+        if (canManageRules) {
+            Box(Modifier.padding(horizontal = Gutter, vertical = 6.dp)) {
+                ChoiceButton(if (viewingRules) "Back to recordings" else "Recording rules") { rules = !rules }
+            }
+        }
+        if (viewingRules) RecordingRulesScreen() else RecordingList()
+    }
+}
+
+@Composable
+private fun RecordingList() {
+    val dvr = LocalDvr.current
     val scope = rememberCoroutineScope()
     val nav = LocalNav.current
     val client = LocalServices.current.client
     val returns = LocalReturns.current
+    var retry by remember { mutableIntStateOf(0) }
+    val retryDvr = LocalDvrRetry.current
     var list by remember { mutableStateOf<List<Recording>?>(null) }
     var message by remember { mutableStateOf<String?>(null) }
-    var canStop by remember { mutableStateOf(false) }
-    LaunchedEffect(client, returns) {
-        if (!canStop) nav.load { client.dvr() }.onSuccess { canStop = it.stop && !kids }
-    }
-    LaunchedEffect(client, returns) {
+    LaunchedEffect(client, returns, retry) {
         nav.load { client.dvrRecordings() }
             .onSuccess { list = it; message = null }
             .onFailure { message = it.message ?: "Couldn't load your recordings." }
     }
     val items = list
+    val notices = recordingNotices()
     if (items.isNullOrEmpty()) {
-        Centered(message ?: if (items == null) "Loading…" else "No recordings yet.")
+        if (message != null || retryDvr != null) {
+            Column(Modifier.fillMaxSize(), horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.Center) {
+                Text(message ?: "Couldn't check recording permissions.", color = LocalBrand.current.text)
+                ChoiceButton("Try again") { retryDvr?.invoke(); retry++ }
+            }
+        } else Centered(if (items == null) "Loading…" else "No recordings yet.")
         return
     }
     var confirm by remember { mutableStateOf<RemovalRequest?>(null) }
     var removing by remember { mutableStateOf(false) }
     fun remove(recording: Recording) {
-        if (removing) return
+        if (removing || !dvr.mayChange(recording.canDelete)) return
         val removal = Removal.deleting(recording.state)
         confirm = RemovalRequest(removal, recording.title, Removal.scheduler(recording.mine, recording.owner?.name)) {
             if (!removing) {
@@ -176,7 +240,7 @@ fun RecordingsScreen() {
     }
     // Stop keeps what was recorded, but not the rest of the program: it asks too.
     fun stopKeep(recording: Recording) {
-        if (removing) return
+        if (removing || !dvr.stop || !dvr.mayChange(recording.canDelete)) return
         confirm = RemovalRequest(Removal.Stop, recording.title, Removal.scheduler(recording.mine, recording.owner?.name)) {
             if (!removing) {
                 removing = true
@@ -197,12 +261,15 @@ fun RecordingsScreen() {
         }
     }
     DvrGrid {
+        if (retryDvr != null) {
+            item { ChoiceButton("Retry recording permissions", onClick = retryDvr) }
+        }
         items(items.distinctBy { it.id }, key = { it.id }) { r ->
-            val stops = canStop && r.state == "recording"
+            val stops = dvr.stop && r.state == "recording"
             val attribution = scheduledBy(r.owner, r.mine)
-            val left = r.durationMs?.let { d -> "${Format.minutes((d - (r.positionMs ?: 0)).coerceAtLeast(0))} left" }
+            val left = Format.timeLeft(r.durationMs, r.positionMs)
             // An entry with nothing to press (no playback, no delete) still takes focus, so the remote can move past it.
-            val pressable = r.item != null || (r.canDelete == true && !kids)
+            val pressable = r.item != null || dvr.mayChange(r.canDelete)
             Column(
                 if (pressable) Modifier else Modifier.focusable(),
                 verticalArrangement = Arrangement.spacedBy(8.dp),
@@ -211,11 +278,11 @@ fun RecordingsScreen() {
                 if (item != null) {
                     WideCard(
                         title = r.title,
-                        subtitle = listOfNotNull(r.channelName, r.subtitle ?: left).joinToString("  ·  ").ifEmpty { null },
+                        subtitle = cardParts(r.channelName, r.subtitle?.takeIf { it.isNotBlank() } ?: left).joinToString("  ·  ").ifEmpty { null },
                         image = null,
                         attribution = attribution,
                         logo = r.channelImage,
-                        badge = recordingBadge(r.state),
+                        badge = notices[item] ?: recordingBadge(r.state),
                         badgeLive = r.state == "recording",
                         progress = r.durationMs?.let { d -> if (d > 0 && (r.positionMs ?: 0) > 0) (r.positionMs!!.toFloat() / d).coerceAtMost(1f) else null },
                         onClick = { nav.open(Route.Player(Play.Title(item, r.title, r.channelName, r.positionMs ?: 0, attribution = attribution))) },
@@ -228,17 +295,17 @@ fun RecordingsScreen() {
                     attribution?.let { Text(it, color = LocalBrand.current.textMuted) }
                 }
                 // Kids watch recordings but don't stop, cancel or delete them.
-                if (r.canDelete == true && !kids && stops) ChoiceButton(Removal.Stop.action) { stopKeep(r) }
-                if (r.canDelete == true && !kids) ChoiceButton(Removal.deleting(r.state).action) { remove(r) }
+                if (dvr.mayChange(r.canDelete) && stops) ChoiceButton(Removal.Stop.action) { stopKeep(r) }
+                if (dvr.mayChange(r.canDelete)) ChoiceButton(Removal.deleting(r.state).action) { remove(r) }
             }
         }
     }
-    DvrDialogs(confirm, { confirm = null }, message, { message = null })
+    DvrDialogs(confirm.takeIf { dvr.canRecord }, { confirm = null }, message, { message = null })
 }
 
 @Composable
-private fun SeriesRulesScreen() {
-    val kids = io.github.reeltinee.app.ui.LocalKids.current
+private fun RecordingRulesScreen() {
+    val dvr = LocalDvr.current
     val nav = LocalNav.current
     val client = LocalServices.current.client
     val scope = rememberCoroutineScope()
@@ -250,20 +317,24 @@ private fun SeriesRulesScreen() {
     LaunchedEffect(client) {
         nav.load { client.recordingSeries() }
             .onSuccess { rules = it }
-            .onFailure { message = "Couldn't load series rules." }
+            .onFailure { message = "Couldn't load recording rules." }
     }
     val items = rules
     if (items.isNullOrEmpty()) {
-        Centered(message ?: if (items == null) "Loading…" else "No series rules yet.")
+        Centered(message ?: if (items == null) "Loading…" else "No recording rules yet.")
         return
     }
     DvrGrid {
         items(items.distinctBy { it.id }, key = { it.id }) { rule ->
-            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            val canCancel = dvr.series && dvr.mayChange(rule.canDelete)
+            Column(
+                if (canCancel) Modifier else Modifier.focusable(),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
                 Text(rule.title, color = brand.text)
                 rule.channelName?.let { Text(it, color = brand.textMuted) }
                 scheduledBy(rule.owner, rule.mine)?.let { Text(it, color = brand.textMuted) }
-                if (rule.canDelete == true && !kids) {
+                if (canCancel) {
                     ChoiceButton(Removal.CancelSeries.action) {
                         if (removing) return@ChoiceButton
                         confirm = RemovalRequest(Removal.CancelSeries, rule.title, Removal.scheduler(rule.mine, rule.owner?.name)) {
@@ -273,7 +344,7 @@ private fun SeriesRulesScreen() {
                                     try {
                                         nav.load { client.deleteRecordingSeries(rule.id) }
                                             .onSuccess { rules = rules.orEmpty().filterNot { it.id == rule.id } }
-                                            .onFailure { message = "Couldn't cancel this series. Try again later." }
+                                            .onFailure { message = "Couldn't cancel this recording rule. Try again later." }
                                     } finally {
                                         removing = false
                                     }
@@ -285,7 +356,7 @@ private fun SeriesRulesScreen() {
             }
         }
     }
-    DvrDialogs(confirm, { confirm = null }, message, { message = null })
+    DvrDialogs(confirm.takeIf { dvr.canRecord }, { confirm = null }, message, { message = null })
 }
 
 @Composable
