@@ -676,7 +676,7 @@ fun PlayerScreen(requested: Play, session: Session) {
         AnimatedVisibility(overlay, enter = fadeIn(), exit = fadeOut(), modifier = Modifier.fillMaxSize()) {
             Box(Modifier.fillMaxSize()) {
                 Box(Modifier.fillMaxSize().background(Brush.verticalGradient(0f to Color.Black.copy(alpha = 0.55f), 0.25f to Color.Transparent, 0.55f to Color.Transparent, 1f to Color.Black.copy(alpha = 0.85f))))
-                // Top: the title and one detail line. No Reeltinee mark over the picture (owner, c38345).
+                // Top: the title and one detail line. No Reeltinee mark over the picture.
                 val live = liveMode && play is Play.Live
                 val p = nowNext?.now
                 val t = titlePlay

@@ -83,6 +83,7 @@ data class Me(
     val permissions: Permissions? = null,
     /** A paired device's grant: "household" or "kids". */
     val grant: String? = null,
+    val kidsPinExempt: Boolean = false,
 ) {
     val shownName: String get() = displayName?.takeIf { it.isNotBlank() } ?: username
 }
@@ -131,6 +132,7 @@ data class ProfileList(
     val profiles: List<HouseholdProfile> = emptyList(),
     val activeProfileId: String? = null,
     val grant: String? = null,
+    val kidsPinExempt: Boolean = false,
 )
 
 /** An RFC 3339 time as Go writes it: fractional seconds only when there are any, "Z" or an offset. */
@@ -285,7 +287,7 @@ data class ItemDetail(
     val directors: List<String>? = null,
     val cast: List<String>? = null,
     /**
-     * The cast and directors with their roles and photos (server PR 466); [cast] and [directors]
+     * The cast and directors with their roles and photos; [cast] and [directors]
      * name them for an older server. [shownPeople] reads both.
      */
     val people: List<CastPerson>? = null,
@@ -704,17 +706,22 @@ data class DvrInfo(
     val series: Boolean = false,
     /** POST /recordings/{id}/stop is there: stop a recording under way and keep it. */
     val stop: Boolean = false,
+    /** Each recording is shared with the household or kept private: the member chooses. */
+    val chooseVisibility: Boolean = false,
 )
 
-/** POST /api/v1/recordings: one airing, or with [series] ("all" or "new") every airing of it on the channel. */
+/**
+ * POST /api/v1/recordings: one airing, or with [series] ("all" or "new") every airing of it on the
+ * channel. [shared] only where the member chooses ([DvrInfo.chooseVisibility]).
+ */
 @Serializable
-data class ScheduleRequest(val channel: String, val start: String, val series: String? = null)
+data class ScheduleRequest(val channel: String, val start: String, val series: String? = null, val shared: Boolean? = null)
 
 @Serializable
 data class DvrWarning(val code: String, val message: String)
 
 @Serializable
-data class ScheduleResult(val recording: Recording? = null, val warnings: List<DvrWarning> = emptyList())
+data class ScheduleResult(val recording: Recording? = null, val series: RecordingSeries? = null, val warnings: List<DvrWarning> = emptyList())
 
 @Serializable
 data class RecordingList(val recordings: List<Recording> = emptyList())

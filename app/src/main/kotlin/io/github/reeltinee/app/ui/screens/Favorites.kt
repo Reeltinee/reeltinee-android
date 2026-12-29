@@ -63,7 +63,7 @@ import io.github.reeltinee.app.ui.cardScale
 import io.github.reeltinee.app.ui.load
 import io.github.reeltinee.app.ui.tap
 
-/** Home's Favorites row: how many it shows before its See all tile (owner, 2026-12-11: "about 8"). */
+/** Home's Favorites row: how many it shows before its See all tile. */
 internal const val FAVORITES_ON_HOME = 8
 
 /** The poster grid's column width on a TV and on a phone. */

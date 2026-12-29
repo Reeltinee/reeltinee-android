@@ -9,7 +9,7 @@ import java.security.UnrecoverableKeyException
 
 /**
  * One Keystore hiccup used to delete the key every person's token is sealed with, signing the
- * whole TV out (reeltinee-android issue 116). A passing failure is tried again; only a dead key goes.
+ * whole TV out. A passing failure is tried again; only a dead key goes.
  */
 class KeystoreSealerRetryTest {
     private val sealed = byteArrayOf(1, 2, 3)

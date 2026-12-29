@@ -306,7 +306,7 @@ class PlayerControllerRecoveryTest {
     }
 
     /**
-     * A catch-up seek the server refuses (reeltinee-android issue 111): the hold stayed, paused
+     * A catch-up seek the server refuses: the hold stayed, paused
      * behind the spinner, until another seek or leaving. It plays on where it was, and says why.
      */
     @Test fun aRefusedCatchupSeekPlaysOnWhereItWasAndSaysWhy() {

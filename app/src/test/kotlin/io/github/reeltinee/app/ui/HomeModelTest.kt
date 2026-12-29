@@ -49,7 +49,7 @@ class HomeModelTest {
         assertEquals(listOf("e1", "e3"), HomeModel.unfinishedSeries(h).map { it.ref })
     }
 
-    /** Owner, 2026-12-01: favorites, then the channels watched most, then the most watched; one live in Continue Watching stays. */
+    /** Favorites, then the channels watched most, then the most watched; one live in Continue Watching stays. */
     @Test fun yourChannelsFallBackAndKeepThoseInContinueWatching() {
         val h = home(
             "favorites" to listOf(ch("c1"), film("m1")),
@@ -65,7 +65,7 @@ class HomeModelTest {
 
     private fun show(ref: String, rating: Double? = null) = LibraryItem(ref = ref, kind = "series", title = ref, rating = rating)
 
-    /** Owner, 2026-12-01: Start a series follows the unfinished ones, less those already unfinished. */
+    /** Start a series follows the unfinished ones, less those already unfinished. */
     @Test fun startASeriesFollowsUnfinishedSeries() {
         val h = home("up_next" to listOf(ep("e1", "s1")), "start_series" to listOf(show("s1", 9.1), show("s2", 8.5), show("s3")))
         assertEquals(listOf("s2", "s3"), HomeModel.startSeries(h).map { it.ref })
@@ -75,19 +75,19 @@ class HomeModelTest {
         assertEquals(listOf("s2"), HomeModel.startSeries(home("start_series" to listOf(show("s2", 8.5)))).map { it.ref })
     }
 
-    /** Owner, 2026-12-01: Favorites are the favorites row's films and shows; its channels lead Your channels. */
+    /** Favorites are the favorites row's films and shows; its channels lead Your channels. */
     @Test fun favoritesAreTitlesOnly() {
         val h = home("favorites" to listOf(ch("c1"), film("m1"), show("s1")))
         assertEquals(listOf("m1", "s1"), HomeModel.favoriteTitles(h).map { it.ref })
     }
 
-    /** Owner, 2026-12-01: Top rated you haven't seen, less anything in Continue Watching. */
+    /** Top rated you haven't seen, less anything in Continue Watching. */
     @Test fun topRatedUnseen() {
         val h = home("continue_watching" to listOf(film("m1")), "top_rated" to listOf(film("m1"), film("m2")))
         assertEquals(listOf("m2"), HomeModel.topRatedUnseen(h).map { it.ref })
     }
 
-    /** Owner, 2026-12-01: New films and New episodes; an older server's recently_added is split by kind. */
+    /** New films and New episodes; an older server's recently_added is split by kind. */
     @Test fun newFilmsAndNewEpisodes() {
         val old = home("recently_added" to listOf(film("m1"), show("s1"), film("m2")))
         assertEquals(listOf("m1", "m2"), HomeModel.newFilms(old).map { it.ref })
@@ -103,7 +103,7 @@ class HomeModelTest {
         assertEquals(Card.Live::class, live::class)
     }
 
-    /** Coming soon is Library's, never Home's (owner decision). */
+    /** Coming soon is Library's, never Home's. */
     @Test fun noComingSoonOnHome() {
         val soon = listOf(film("soon-1"), ep("soon-2", "soon-s"), ch("soon-c"))
         val h = home(
@@ -122,7 +122,7 @@ class HomeModelTest {
         assertEquals(listOf("r-a", "n-e1", "l-c1", "e1", "c2", "c1", "r"), onHome)
     }
 
-    /** Owner decision: wide cards and Home's backdrop never show a portrait poster. */
+    /** Wide cards and Home's backdrop never show a portrait poster. */
     @Test fun wideLiveArtIsTheBackdropElseALandscapeOnlyImage() {
         val p = Programme("2026-11-29T17:30:00Z", "2026-11-29T18:00:00Z", "Film", image = "/poster", backdrop = "/backdrop")
         assertEquals(HomeModel.Art("/backdrop", false), HomeModel.liveArt(p))
@@ -139,7 +139,7 @@ class HomeModelTest {
         assertFalse(HomeModel.isLandscape(0, 0)) // nothing decoded
     }
 
-    /** Owner, 2026-12-08: every because_you_watched row, in the server's order, channels and empty rows dropped. */
+    /** Every because_you_watched row, in the server's order, channels and empty rows dropped. */
     @Test fun becauseRowsKeepTheServersOrderTitlesAndOrderOfItems() {
         val h = HomeRows(listOf(
             HomeRow("favorites", "Favorites", listOf(film("f"))),

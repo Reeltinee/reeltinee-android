@@ -14,7 +14,7 @@ import java.util.Locale
  * input to swap (FrameMetrics' total). Each walk's figure is the time lost to late frames per
  * second of walking (ms/s, lower is better), with the count and the worst frame.
  *
- * The figures compare one build with another on the same device (CI's emulator renders in
+ * The figures compare one build with another on the same device (an emulator may render in
  * software), not a real box's.
  */
 class FrameMeter(private val window: Window) {

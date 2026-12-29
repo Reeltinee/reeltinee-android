@@ -74,7 +74,7 @@ class DemoFlowTest {
     }
 
     /**
-     * Live TV's Sports (owner, 2026-12-11: Sports is part of Live TV): OK on Live TV, then Down to its
+     * Live TV's Sports (Sports is part of Live TV): OK on Live TV, then Down to its
      * Channels | Guide | Sports chips (Sports comes once the server answered that it has the sports view).
      */
     private fun openSports() {
@@ -84,7 +84,7 @@ class DemoFlowTest {
         press("down", "right", "right", "center")
     }
 
-    /** Movies, the third tab: its Favorites shelf first (reeltinee-ios issue 212). */
+    /** Movies, the third tab: its Favorites shelf first. */
     private fun openMovies() {
         press("right", "right", "center")
         waitFor("Trending now")
@@ -119,12 +119,12 @@ class DemoFlowTest {
     }
 
     /**
-     * Home's rows in the owner's order (2026-12-11, reeltinee-ios issue 212: Favorites right after Continue
+     * Home's rows in their order (Favorites right after Continue
      * Watching; the demo still sends 1.18.0's default order, which a person never changed, so Home shows
      * today's), labels in American English, Start a series after the unfinished ones, Top rated last, and
      * none of the rows Home leaves out.
      */
-    @Test fun homeHasTheOwnersRowsInOrder() {
+    @Test fun homeHasItsRowsInOrder() {
         launch()
         waitFor("Continue Watching")
         // The channel rows are in once the now-and-nexts have come, Games on now with the sports answer.
@@ -242,6 +242,25 @@ class DemoFlowTest {
         press("center")
         waitFor("Cancel recording")
         waitFor("Recording scheduled")
+        // It asks first, on Keep: two stray presses lose nothing.
+        press("center")
+        waitFor("won't be recorded")
+        press("center")
+        waitFor("OK for the recording")
+        // Meant: Down to Cancel recording.
+        press("center", "center")
+        waitFor("won't be recorded")
+        press("down", "center")
+        waitFor("OK to record")
+    }
+
+    /** What's on now records too, and the strip under the grid says how. */
+    @Test fun theGuideSaysHoldToRecordWhatsOnNow() {
+        openTheGuide()
+        waitFor("Hold OK to record")
+        device.executeShellCommand("input keyevent --longpress KEYCODE_DPAD_CENTER")
+        waitFor("Record new episodes")
+        waitFor("Watch now")
         press("back")
     }
 
@@ -433,7 +452,7 @@ class DemoFlowTest {
     private val film = "reeltinee://play?ref=m-long-light&t=1500000&title=The%20Long%20Light"
 
     /**
-     * The top bar (owner, 2026-12-11, reeltinee-ios issue 212): the pill holds Home, Live TV, Movies and
+     * The top bar: the pill holds Home, Live TV, Movies and
      * Shows; on their own at the right, Search (an icon), who's watching (avatar and first name) and the
      * Settings gear. No Sports or Library tab, and no My Library.
      */
@@ -462,7 +481,7 @@ class DemoFlowTest {
     }
 
     /**
-     * Favorites follow Continue Watching (reeltinee-ios issue 212): about eight, then a See all tile that opens
+     * Favorites follow Continue Watching: about eight, then a See all tile that opens
      * the Favorites page with every favorite film and show behind Films and Shows chips.
      */
     @Test fun favoritesFollowContinueWatchingAndSeeAllOpensEveryFavorite() {
@@ -556,7 +575,7 @@ class DemoFlowTest {
         waitFor("Films · 6")
     }
 
-    /** Collections (server PR 514) on Home: a collection's card opens its page, a hero band over its titles. */
+    /** Collections on Home: a collection's card opens its page, a hero band over its titles. */
     @Test fun aCollectionOpensItsPageWithAHeroBand() {
         launch()
         waitFor("Continue Watching")
@@ -579,7 +598,7 @@ class DemoFlowTest {
         waitFor("Collections")
     }
 
-    /** No Reeltinee wordmark or mark over the picture, controls up or hidden (owner decision). */
+    /** No Reeltinee wordmark or mark over the picture, controls up or hidden. */
     @Test fun noReeltineeMarkDuringPlayback() {
         launch { action = Intent.ACTION_VIEW; data = android.net.Uri.parse(film) }
         waitFor("25:0")
@@ -596,7 +615,7 @@ class DemoFlowTest {
         noMark("controls hidden")
     }
 
-    /** Forward skips 30 s on the remote, and the controls offer "Forward 30 seconds" (owner decision). */
+    /** Forward skips 30 s on the remote, and the controls offer "Forward 30 seconds". */
     /** Pauses the player from its play/pause button, up to three tries; see forwardSkipsThirtySeconds. */
     private fun pauseOnPlayPause() {
         val play = hasContentDescription("Play")
@@ -625,7 +644,7 @@ class DemoFlowTest {
         // Pause at 25:0x on play/pause, so the clock holds still; Up then puts focus on the seek bar.
         // Before the stream plays the button already says Play, and on a busy emulator OK can land
         // before focus reaches the button (or after the controls hid, when it only shows them):
-        // wait for a playing player with focus on Pause, press, and check that the pause held (issue 26).
+        // wait for a playing player with focus on Pause, press, and check that the pause held.
         pauseOnPlayPause()
         press("up")
         compose.waitUntilAtLeastOneExists(hasContentDescription("Seek bar") and isFocused(), 5_000)
@@ -645,7 +664,7 @@ class DemoFlowTest {
         compose.waitUntilAtLeastOneExists(landed, 1_000)
     }
 
-    /** Audio starts with Reeltinee Preferred, as Subtitles does (owner decision). */
+    /** Audio starts with Reeltinee Preferred, as Subtitles does. */
     @Test fun theAudioListStartsWithReeltineePreferredToo() {
         launch { action = Intent.ACTION_VIEW; data = android.net.Uri.parse(film) }
         waitFor("25:0")
@@ -666,7 +685,7 @@ class DemoFlowTest {
     }
 
     /**
-     * Sports (owner, 2026-12-08): the live games on the person's channels; Down from the chips lands on
+     * Sports: the live games on the person's channels; Down from the chips lands on
      * the first game, whose score, stats and channels fill the panel, and Select plays its first channel.
      */
     @Test fun sportsShowsTheLiveGamesAndPlaysAGamesChannel() {
@@ -686,7 +705,7 @@ class DemoFlowTest {
     }
 
     /**
-     * Team logos and Finals (reeltinee-ios issue 188's Android follow-ups): badges draw the server's logo,
+     * Team logos and Finals (as on Apple TV): badges draw the server's logo,
      * a team whose logo the server can't get (the demo's Rattlers, a 404) keeps its letters, and the Finals
      * row under the games plays a final from its start on the channel that kept it.
      */
@@ -735,7 +754,7 @@ class DemoFlowTest {
     }
 
     /**
-     * The channel rows (issue 176) follow Games on now: Recent channels, then Favorite channels as logo tiles
+     * The channel rows follow Games on now: Recent channels, then Favorite channels as logo tiles
      * named for TalkBack; the trending rows come after the featured lists.
      */
     @Test fun homeShowsTheChannelRowsAfterGamesOnNow() {
@@ -765,7 +784,7 @@ class DemoFlowTest {
     }
 
     /**
-     * A title page (issue 176): logo art as its title, one primary button with Favorite beside it, a row of
+     * A title page: logo art as its title, one primary button with Favorite beside it, a row of
      * round cast photos the remote reaches (directors first), then More like this.
      */
     @Test fun aTitlePageShowsItsLogoPrimaryButtonCastAndMoreLikeThis() {
@@ -791,7 +810,7 @@ class DemoFlowTest {
     }
 
     /**
-     * A show's page (issue 176): seasons down the left, the season's episodes on the right with their facts,
+     * A show's page: seasons down the left, the season's episodes on the right with their facts,
      * "Resume S1 · E2" as the primary button (the demo's Harbor Lights is part-way through), and Select on an
      * episode plays it.
      */

@@ -3,6 +3,16 @@
 What changed for members in each release of Reeltinee for Android (Google TV and phones). Each
 entry starts with a **Members:** line, what someone using the app notices, then the details.
 
+## 0.20.0 (2026-12-24)
+
+- **Members:** Sign out asks first and says who it signs out, so one press can't sign everyone out of a TV. When several people use the TV or phone, it also offers Switch profile.
+- **Members:** canceling, stopping or deleting a recording, or canceling a series, always asks first. The question explains what happens to anything already recorded. If someone else scheduled it, you'll see their name when available. With server 0.24.0 or newer, canceling won't delete a recording that started while you were deciding.
+- **Members:** recording is easier to find. On a TV, look for "Hold OK to record" in the guide. On a phone, tap a program to see its recording choices, or to play what was recorded. When there's nothing to choose, a tap on what's on now still plays it. To watch live right away, tap the channel.
+- **Members:** if your server offers Shared, turn it on to share a recording with others who can watch that channel.
+- **Members:** if profiles won't load after you approve a sign-in, stay on that screen and choose Try again. You don't need a new code unless the sign-in has expired.
+- **Members:** on a phone, the guide gives TalkBack, Android's screen reader, each channel's name once.
+- **Members:** if your server has household profiles turned on: opening the profile list refreshes it, a second tap won't interrupt a switch, and Sign out waits for a switch to finish. Record and Report a problem follow what the profile you're using may do. Changing servers from a Kids profile normally requires a grown-up's PIN. If the server confirms the household has no grown-up, kids can switch profiles, open Settings, sign out or change servers without one.
+
 ## 0.19.0 (2026-12-18)
 
 - **Members:** films and episodes start sooner: a title page open for a moment, or a Continue Watching card you rest on (on a phone, one of the first two in sight), lets your server get the play ready first (a newer server; never on a metered connection or Data Saver, or while something plays).

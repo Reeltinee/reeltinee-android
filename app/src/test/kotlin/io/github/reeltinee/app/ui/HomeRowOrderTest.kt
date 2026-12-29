@@ -136,7 +136,7 @@ class HomeRowOrderTest {
     }
 
     /**
-     * The channel and trending rows (issue 176, server PR 467): on a server whose list names them,
+     * The channel and trending rows: on a server whose list names them,
      * never on one that doesn't (it would drop a person's choice of them), labeled in American
      * English, and hidden and moved like any row.
      */
@@ -187,7 +187,7 @@ class HomeRowOrderTest {
     }
 
     /**
-     * Favorites right after Continue watching (owner, 2026-12-11, reeltinee-ios issue 212): a server
+     * Favorites right after Continue watching: a server
      * that still sends an earlier default for a person who never chose gets today's order; a list the
      * person changed (a row moved or hidden) is theirs and stays as it is.
      */
@@ -212,7 +212,7 @@ class HomeRowOrderTest {
         assertFalse(HomeRowOrder.isPreviousDefault(listOf("continue_watching", "ready_for_you", "favorites").map { HomeRowPref(it) }))
     }
 
-    /** Featured lists and Collections (server PR 514): on Home by default, offered by Settings once the server names them. */
+    /** Featured lists and Collections: on Home by default, offered by Settings once the server names them. */
     @Test fun featuredListsAndCollectionsShowOnHomeAndSettingsOffersThemOnceTheServerNamesThem() {
         assertEquals("Featured lists", HomeRowOrder.label("featured_lists"))
         assertEquals("Collections", HomeRowOrder.label("collections"))

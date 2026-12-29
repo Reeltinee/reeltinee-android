@@ -95,6 +95,7 @@ class ProfileStore(private val kv: KeyValue, private val sealer: Sealer, private
         val profiles: List<Person> = emptyList(),
         val active: String? = null,
         val grant: String? = null,
+        val kidsPinExempt: Boolean = false,
     )
 
     private var saved: Saved = load()
@@ -103,6 +104,7 @@ class ProfileStore(private val kv: KeyValue, private val sealer: Sealer, private
     val isHousehold: Boolean @Synchronized get() = saved.household != null
 
     /** The TV's grant with profiles: "kids" lists only the kids profiles. */
+    val kidsPinExempt: Boolean @Synchronized get() = saved.household?.kidsPinExempt == true
     val grant: String? @Synchronized get() = saved.household?.grant
 
     /** The people on this TV; with profiles, the household's profiles, each signed in while the household is. */
@@ -134,7 +136,7 @@ class ProfileStore(private val kv: KeyValue, private val sealer: Sealer, private
      */
     @Synchronized
     fun startHousehold(refreshToken: String, list: ProfileList) {
-        val h = HouseholdSaved(sealer.seal(refreshToken), list.profiles.map { it.toPerson() }, list.activeProfileId, list.grant)
+        val h = HouseholdSaved(sealer.seal(refreshToken), list.profiles.map { it.toPerson() }, list.activeProfileId, list.grant, list.kidsPinExempt)
         save(saved.copy(people = emptyList(), current = null, household = h))
     }
 
@@ -142,15 +144,15 @@ class ProfileStore(private val kv: KeyValue, private val sealer: Sealer, private
     @Synchronized
     fun setProfiles(list: ProfileList) {
         val h = saved.household ?: return
-        save(saved.copy(household = h.copy(profiles = list.profiles.map { it.toPerson() }, active = list.activeProfileId ?: h.active, grant = list.grant ?: h.grant)))
+        save(saved.copy(household = h.copy(profiles = list.profiles.map { it.toPerson() }, active = list.activeProfileId ?: h.active, grant = list.grant ?: h.grant, kidsPinExempt = list.kidsPinExempt)))
     }
 
     /** The session switched to profile [id] ([profile]: what the switch's `/me` said about it). */
     @Synchronized
-    fun setActive(id: String, profile: HouseholdProfile? = null) {
+    fun setActive(id: String, profile: HouseholdProfile? = null, exempt: Boolean? = null) {
         val h = saved.household ?: return
         val profiles = if (profile == null) h.profiles else h.profiles.map { if (it.key == profile.id) profile.toPerson() else it }
-        save(saved.copy(household = h.copy(profiles = profiles, active = id)))
+        save(saved.copy(household = h.copy(profiles = profiles, active = id, kidsPinExempt = exempt ?: (h.active == id && h.kidsPinExempt))))
     }
 
     /**
@@ -277,7 +279,7 @@ object LaunchRule {
 }
 
 /**
- * The kids lock (owner, 2026-12-11, reeltinee issue 519: "Any grown-up's PIN, now"). On a Kids
+ * The kids lock (any grown-up's PIN opens it). On a Kids
  * profile, Settings, Add person and leaving the profile ask for a grown-up's PIN: any grown-up on
  * this TV picks themself and types their own PIN, checked by the server with their own sign-in.
  * Kids see the same screens otherwise.
@@ -326,22 +328,21 @@ object KidsLock {
 
 /**
  * The kids lock with household profiles (server/docs/profiles.md, "The kids lock"): the server
- * checks every PIN, and any grown-up's own PIN opens it, typed on one keypad. A TV with a `kids`
- * grant lists only kids profiles, yet its household has a grown-up (one approved the TV).
+ * checks every PIN. Only the server knows whether the full household has a grown-up.
+ * The profiles listed on a TV can be limited by its grant.
  */
 object HouseholdLock {
     /** Whether [current] watching keeps Settings, Add profile, signing out and leaving behind a grown-up's PIN. */
-    fun locked(profiles: List<Person>, current: Person?, grant: String?): Boolean =
-        current?.kids == true && (grant == KIDS_GRANT || profiles.any { !it.kids })
+    fun locked(current: Person?, exempt: Boolean): Boolean = current?.kids == true && !exempt
 
     /** What switching from [current] to [target] asks first (the switch's rules 1 to 3). */
-    fun switching(profiles: List<Person>, current: Person?, target: Person, grant: String?): KidsLock.Switch = when {
+    fun switching(current: Person?, target: Person, grant: String?, exempt: Boolean): KidsLock.Switch = when {
         // Choosing the active profile is no switch, but a grown-up's PIN is still asked at "Who's watching?".
         !target.kids && target.pinSet -> KidsLock.Switch.TheirPin
         target.key == current?.key -> KidsLock.Switch.Straight
         // Between kids on a kids-grant TV: none.
         grant == KIDS_GRANT && target.kids -> KidsLock.Switch.Straight
-        locked(profiles, current, grant) -> KidsLock.Switch.GrownUp
+        locked(current, exempt) -> KidsLock.Switch.GrownUp
         else -> KidsLock.Switch.Straight
     }
 
@@ -349,7 +350,7 @@ object HouseholdLock {
     const val KIDS_GRANT = "kids"
 }
 
-/** "Who's watching?" again after the TV sat idle (an off-by-default setting, owner 2026-12-11). */
+/** "Who's watching?" again after the TV sat idle (an off-by-default setting). */
 object IdleRule {
     const val IDLE_MS: Long = 4 * 60 * 60 * 1000L
 

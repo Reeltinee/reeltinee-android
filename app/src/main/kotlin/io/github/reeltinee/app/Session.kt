@@ -7,6 +7,7 @@ import androidx.compose.runtime.setValue
 import io.github.reeltinee.app.api.ClientError
 import io.github.reeltinee.app.api.DeviceProfile
 import io.github.reeltinee.app.api.Me
+import io.github.reeltinee.app.api.ProfileList
 import io.github.reeltinee.app.api.ReeltineeClient
 import io.github.reeltinee.app.api.ServerCompat
 import io.github.reeltinee.app.api.TokenStore
@@ -16,7 +17,11 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withContext
 import okhttp3.OkHttpClient
 
 enum class Phase { NoServer, SignedOut, SignedIn }
@@ -57,12 +62,53 @@ sealed interface Unlock {
     data class Switch(val person: Person, val client: ReeltineeClient) : Unlock
     /** With profiles: signing this TV out from a Kids profile, which the server asks a grown-up's PIN for. */
     data object SignOut : Unlock
+    data class ChangeServer(val address: String) : Unlock
 }
 
 /** A pairing in progress: its own client, whose token goes to the person once approved. */
 class Pairing(val client: ReeltineeClient, internal val tokens: TokenStore, internal val server: String = "") {
     /** Whether this pairing was made with [current], the server in use: a sign-in from another mustn't be kept there. */
     fun belongsTo(current: String): Boolean = server.isNotEmpty() && server == current
+}
+
+/** An unknown path means legacy only when neither discovery nor the approval indicated profiles. */
+internal suspend fun discoverHousehold(expected: Boolean, lookup: suspend () -> ProfileList): ProfileList? {
+    repeat(3) { attempt ->
+        try {
+            return lookup()
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: ClientError.SignedOut) {
+            // A revoked approval needs a new code. Retrying these credentials cannot help.
+            throw e
+        } catch (e: ClientError.Server) {
+            if (e.status == 404 && (e.code == "profiles_off" || !expected)) return null
+        } catch (_: Exception) {
+            // A transport failure says nothing about profile support.
+        }
+        if (attempt < 2) kotlinx.coroutines.delay(1_000L * (attempt + 1))
+    }
+    throw Session.ProfileLookupFailed()
+}
+
+/** A switch owns both the request and adoption of the new client. A second pick is ignored.
+ * Signing out or moving to another server must wait and use the client the switch installed. */
+internal class SessionChanges {
+    private val lock = Mutex()
+    val busy: Boolean get() = lock.isLocked
+
+    suspend fun switch(block: suspend () -> PinOutcome): PinOutcome {
+        if (!lock.tryLock()) return PinOutcome.Failed("A sign-in change is already in progress.")
+        return try {
+            withContext(NonCancellable) { block() }
+        } finally {
+            lock.unlock()
+        }
+    }
+
+    suspend fun <T> replace(block: suspend () -> T): T = withContext(NonCancellable) {
+        lock.withLock { block() }
+    }
 }
 
 /**
@@ -80,6 +126,7 @@ class Session(private val context: Context, demo: Demo.Mode?) {
     /** The person [client] was made for: it sends only their tokens. */
     // Before init, which sets it.
     private var clientKey: String? = null
+    private val changes = SessionChanges()
 
     var server by mutableStateOf("")
         private set
@@ -106,6 +153,10 @@ class Session(private val context: Context, demo: Demo.Mode?) {
     var household by mutableStateOf(store.isHousehold)
         private set
 
+    var permissions by mutableStateOf<io.github.reeltinee.app.api.Permissions?>(null)
+        private set
+
+    private var exempt by mutableStateOf(store.kidsPinExempt)
     /** The household TV's grant: "kids" lists only kids profiles. */
     var grant by mutableStateOf(store.grant)
         private set
@@ -128,7 +179,7 @@ class Session(private val context: Context, demo: Demo.Mode?) {
     var pendingSettings by mutableStateOf(false)
 
     /** Whether the kids lock holds now: a Kids profile watching, a grown-up on this TV. */
-    val locked: Boolean get() = if (household) HouseholdLock.locked(people, current, grant) else KidsLock.locked(people, current)
+    val locked: Boolean get() = if (household) HouseholdLock.locked(current, exempt) else KidsLock.locked(people, current)
 
     /**
      * A Kids profile here and no grown-up with a PIN: the lock can't open until one sets it. With
@@ -205,6 +256,7 @@ class Session(private val context: Context, demo: Demo.Mode?) {
         askAfterIdle = store.askAfterIdle
         household = store.isHousehold
         grant = store.grant
+        exempt = store.kidsPinExempt
     }
 
     private fun noteCapabilities(info: io.github.reeltinee.app.api.ServerInfo) {
@@ -220,7 +272,7 @@ class Session(private val context: Context, demo: Demo.Mode?) {
      * sign-in is its login's one session, so it becomes a one-person list.
      */
     suspend fun refreshProfiles() {
-        if (!store.isHousehold) return
+        if (!store.isHousehold || switching) return
         val asking = client
         val list = try {
             asking.profiles()
@@ -232,7 +284,7 @@ class Session(private val context: Context, demo: Demo.Mode?) {
         } catch (_: Exception) {
             return
         }
-        if (asking !== client) return
+        if (asking !== client || switching) return
         store.setProfiles(list)
         if (picker != null && store.people.none { it.key == picker }) picker = store.currentKey ?: store.people.firstOrNull()?.key
         sync()
@@ -241,7 +293,8 @@ class Session(private val context: Context, demo: Demo.Mode?) {
     private suspend fun leaveHousehold() {
         val asking = client
         val me = (try { asking.me() } catch (e: CancellationException) { throw e } catch (_: Exception) { null }) ?: return
-        if (asking !== client || !store.isHousehold) return
+        if (asking !== client || switching || !store.isHousehold) return
+        permissions = null
         store.endHousehold(me)
         val previous = client
         clientKey = store.currentKey
@@ -260,6 +313,7 @@ class Session(private val context: Context, demo: Demo.Mode?) {
         if (key != null && key == clientKey && !client.retired) client else newClient(key)
 
     private fun adopt(address: String) {
+        permissions = null
         server = address
         val previous = client
         clientKey = store.currentKey
@@ -279,6 +333,7 @@ class Session(private val context: Context, demo: Demo.Mode?) {
         val previous = client
         store.select(key)
         if (changed || via != null) {
+            permissions = null
             client = via ?: newClient(key)
             clientKey = key
             if (previous !== client) previous.retire()
@@ -300,8 +355,9 @@ class Session(private val context: Context, demo: Demo.Mode?) {
         val key = store.currentKey ?: return
         val asking = client
         val me = (try { asking.me() } catch (e: CancellationException) { throw e } catch (_: Exception) { null }) ?: return
-        if (asking === client) {
-            if (store.isHousehold) me.profile?.let { store.setActive(it.id, it) } else store.update(key, me)
+        if (asking === client && !switching) {
+            permissions = me.permissions
+            if (store.isHousehold) me.profile?.let { store.setActive(it.id, it, me.kidsPinExempt) } else store.update(key, me)
             sync()
         }
     }
@@ -329,17 +385,31 @@ class Session(private val context: Context, demo: Demo.Mode?) {
         } catch (_: Exception) {
             return Choice.Refused("Couldn't reach $normalized. Check the address and your connection, then try again.", unreachable = true)
         }
-        // The old server's sign-ins end there too, not only on this TV.
-        signOutEveryone()
+        return changes.replace {
+            if (household && locked) {
+                // Only a verified, different server needs a sign-out. Back and
+                // the current address leave this TV's sign-in alone.
+                keepServer()
+                step = PeopleStep.GrownUpPin(Unlock.ChangeServer(normalized))
+            } else {
+                moveToServer(normalized)
+            }
+            Choice.Chosen
+        }
+    }
+
+    /** Called under changes.replace, once the new address and any PIN are checked. */
+    private suspend fun moveToServer(address: String, grownUpPin: String? = null) {
+        signOutEveryone(grownUpPin)
         WatchNext.clear(context)
-        prefs.edit().putString("server", normalized).apply()
         offeredServer = null
         unsupported = null
         picker = null
         step = null
-        adopt(normalized)
+        profilesOn = false
+        prefs.edit().putString("server", address).remove("profiles_on").apply()
+        adopt(address)
         sync()
-        return Choice.Chosen
     }
 
     /** Asks the chosen server whether the app can use it. Being offline is no answer. */
@@ -385,16 +455,23 @@ class Session(private val context: Context, demo: Demo.Mode?) {
     suspend fun paired(pairing: Pairing, user: Me) {
         // A server with household profiles: this sign-in is the household's, and replaces every
         // per-person one on this TV (the one re-pairing before a household switches profiles on).
-        val list = householdOf(pairing)
+        val list = discoverHousehold(profilesOn || user.profile != null || user.household != null) { pairing.client.profiles() }
         if (!pairing.belongsTo(server)) { drop(pairing); return }
         list?.let { list ->
-            val token = pairing.tokens.read() ?: return
-            pairing.client.retire()
-            signOutEveryone()
-            WatchNext.clear(context)
-            store.startHousehold(token, list)
-            clientKey = null
-            become(store.currentKey)
+            changes.replace {
+                if (!pairing.belongsTo(server)) {
+                    drop(pairing)
+                    return@replace
+                }
+                val token = pairing.tokens.read() ?: return@replace
+                pairing.client.retire()
+                signOutEveryone()
+                WatchNext.clear(context)
+                store.startHousehold(token, list)
+                clientKey = null
+                become(store.currentKey)
+                scope.launch { refreshCurrent() }
+            }
             return
         }
         val me = try { pairing.client.me() } catch (e: CancellationException) { throw e } catch (_: Exception) { user }
@@ -428,8 +505,8 @@ class Session(private val context: Context, demo: Demo.Mode?) {
         become(store.add(me, token))
     }
 
-    /** A pairing for a server no longer in use: its sign-in ends there, and nothing of it is kept. */
-    private fun drop(pairing: Pairing) {
+    /** End an unclaimed approval on its original server, even after the screen is gone. */
+    internal fun drop(pairing: Pairing) {
         val c = pairing.client
         scope.launch {
             try { c.signOut() } catch (e: CancellationException) { throw e } catch (_: Exception) {}
@@ -437,28 +514,17 @@ class Session(private val context: Context, demo: Demo.Mode?) {
         }
     }
 
-    /**
-     * The household's profiles for a sign-in just made, or null on a server without them (or
-     * with them off). A server that says it has them is asked again after a failure, so a
-     * moment offline doesn't leave the TV on the old model.
-     */
-    private suspend fun householdOf(pairing: Pairing): io.github.reeltinee.app.api.ProfileList? {
-        repeat(3) { attempt ->
-            try {
-                return pairing.client.profiles()
-            } catch (e: CancellationException) {
-                throw e
-            } catch (e: ClientError.Server) {
-                if (e.status == 404) return null
-            } catch (_: Exception) {
-                if (!profilesOn) return null
-            }
-            if (attempt < 2) kotlinx.coroutines.delay(1_000L * (attempt + 1))
+    class ProfileLookupFailed : Exception()
+
+    fun refreshHousehold() {
+        if (household && phase == Phase.SignedIn) {
+            scope.launch { refreshProfiles() }
+            scope.launch { refreshCurrent() }
         }
-        return null
     }
 
     fun openPanel() {
+        refreshHousehold()
         step = PeopleStep.Panel
     }
 
@@ -588,7 +654,7 @@ class Session(private val context: Context, demo: Demo.Mode?) {
             Unlock.Add -> step = PeopleStep.Add
             is Unlock.Switch -> become(why.person.key, via = why.client)
             // Old model: no gate asks for this (signing out needs no PIN there).
-            Unlock.SignOut -> step = null
+            Unlock.SignOut, is Unlock.ChangeServer -> step = null
         }
     }
 
@@ -604,13 +670,14 @@ class Session(private val context: Context, demo: Demo.Mode?) {
         val outcome = PinOutcome.from(
             try { asking.verifyGrownUpPin(pin); null } catch (e: CancellationException) { throw e } catch (e: Exception) { e },
         )
-        if (step != target) return outcome
+        if (step != target || asking !== client) return outcome
         when (outcome) {
-            PinOutcome.Ok -> if (why == Unlock.SignOut) {
-                // On the session's scope: closing the keypad ends the screen's own.
-                scope.launch { signOut(grownUpPin = pin) }.join()
-            } else {
-                grant(why)
+            PinOutcome.Ok -> when (why) {
+                is Unlock.ChangeServer -> changes.replace {
+                    if (asking === client && step == target) moveToServer(why.address, pin)
+                }
+                Unlock.SignOut -> signOut(grownUpPin = pin)
+                else -> grant(why)
             }
             PinOutcome.SignedOut -> lostSession()
             else -> {}
@@ -626,38 +693,41 @@ class Session(private val context: Context, demo: Demo.Mode?) {
      * PIN pad is showing, which shows the outcome itself.
      */
     private suspend fun switchTo(target: Person, pin: String?, keypad: Boolean = false): PinOutcome {
+        return changes.switch { performSwitch(target, pin, keypad) }
+    }
+
+    private suspend fun performSwitch(target: Person, pin: String?, keypad: Boolean): PinOutcome {
         val asking = client
         val fresh = try {
-            switching = true
             asking.switchProfile(target.key, pin)
         } catch (e: CancellationException) {
-            switching = false
             throw e
         } catch (e: Exception) {
-            switching = false
             val outcome = PinOutcome.from(e)
             // The list here was out of date: the server asks for a PIN after all.
             val code = (e as? ClientError.Server)?.code
             when {
-                outcome == PinOutcome.SignedOut -> lostSession()
+                asking !== client -> return outcome
+                outcome == PinOutcome.SignedOut -> forgetSessionIfEnded()
                 !keypad && code == "pin_required" -> step = PeopleStep.Pin(target, client)
                 !keypad && code == "grown_up_pin_required" -> step = PeopleStep.GrownUpPin(Unlock.Switch(target, client))
                 code == "profile_not_found" || code == "profile_not_allowed" -> {
                     step = null
                     notice = "${target.shownName} isn't on this TV anymore."
-                    refreshProfiles()
+                    scope.launch { refreshProfiles() }
                 }
                 !keypad -> notice = switchFailed(outcome)
             }
             return outcome
         }
         // The old client is retired by the switch; the new session's client starts with its access token.
-        store.setActive(target.key, fresh.user?.profile)
+        if (asking !== client) return PinOutcome.SignedOut
+        store.setActive(target.key, fresh.user?.profile, fresh.user?.kidsPinExempt)
+        permissions = fresh.user?.permissions
         val next = newClient(target.key).also { it.prime(fresh.accessToken, fresh.expiresIn) }
         clientKey = target.key
         client = next
         if (asking !== next) asking.retire()
-        switching = false
         pendingPlay = null
         scope.launch { WatchNext.clear(context) }
         picker = null
@@ -670,8 +740,7 @@ class Session(private val context: Context, demo: Demo.Mode?) {
         return PinOutcome.Ok
     }
 
-    /** A profile switch is under way: the old client is retired before the new one is in place. */
-    private var switching = false
+    private val switching get() = changes.busy
 
     private fun switchFailed(outcome: PinOutcome): String = when (outcome) {
         is PinOutcome.Failed -> "Couldn't switch: your server can't be reached. Switching profiles needs it, so try again when you're back online."
@@ -685,13 +754,14 @@ class Session(private val context: Context, demo: Demo.Mode?) {
      * Kids profile asks for a grown-up's PIN (KidsLock): the grown-up's own when it's them.
      */
     suspend fun choose(key: String) {
+        if (switching) return
         if (key == store.currentKey && picker == null) {
             step = null
             return
         }
         val person = store.find(key) ?: return
         if (store.isHousehold) {
-            when (HouseholdLock.switching(store.people, store.current, person, store.grant)) {
+            when (HouseholdLock.switching(store.current, person, store.grant, store.kidsPinExempt)) {
                 KidsLock.Switch.Straight -> if (key == store.currentKey) {
                     // "Who's watching?" on the active profile: no switch.
                     picker = null
@@ -800,6 +870,7 @@ class Session(private val context: Context, demo: Demo.Mode?) {
         settingsUnlocked = false
         pendingSettings = false
         picker = store.currentKey ?: store.people.firstOrNull()?.key
+        refreshHousehold()
         noteActive(nowMs)
         return true
     }
@@ -872,6 +943,10 @@ class Session(private val context: Context, demo: Demo.Mode?) {
         if (phase != Phase.SignedIn) return
         // A call on the client a switch just retired, answered before the new client is in place.
         if (switching) return
+        forgetSessionIfEnded()
+    }
+
+    private fun forgetSessionIfEnded() {
         // A late answer to a client let go at a switch: the person watching now is still signed in.
         if (client.hasRefreshToken) return
         store.currentKey?.let { forget(it) } ?: run { phase = Phase.SignedOut }
@@ -889,9 +964,13 @@ class Session(private val context: Context, demo: Demo.Mode?) {
 
     /** Sign out: everyone on this TV, not only the person watching. */
     suspend fun signOut(grownUpPin: String? = null) {
-        signOutEveryone(grownUpPin)
-        WatchNext.clear(context)
-        become(null)
+        changes.replace {
+            // A pending switch may have just put a kid in front of the TV.
+            if (grownUpPin == null && !maySignOut()) return@replace
+            signOutEveryone(grownUpPin)
+            WatchNext.clear(context)
+            become(null)
+        }
     }
 
     /**
@@ -917,7 +996,9 @@ class Session(private val context: Context, demo: Demo.Mode?) {
     }
 
     fun changeServer() {
-        phase = Phase.NoServer
+        scope.launch {
+            changes.replace { phase = Phase.NoServer }
+        }
     }
 
     /** Back from "Use another server" without choosing one: where the TV was. */

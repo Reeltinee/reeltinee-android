@@ -1,6 +1,20 @@
 package io.github.reeltinee.app.api
 
+import io.github.reeltinee.app.Pairing
+import io.github.reeltinee.app.PinOutcome
+import io.github.reeltinee.app.Session
+import io.github.reeltinee.app.SessionChanges
+import io.github.reeltinee.app.ui.screens.PairingState
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.awaitCancellation
+import kotlinx.coroutines.async
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeout
 import mockwebserver3.Dispatcher
 import mockwebserver3.MockResponse
 import mockwebserver3.MockWebServer
@@ -18,6 +32,8 @@ class ProfilesClientTest {
     private val server = MockWebServer()
     private val requests = mutableListOf<RecordedRequest>()
     @Volatile private var profilesOff = false
+    private val switching = CompletableDeferred<Unit>()
+    @Volatile private var respond: CountDownLatch? = null
 
     private fun fixture(name: String) = requireNotNull(javaClass.getResource("/profiles-fixtures/$name")).readText()
 
@@ -29,6 +45,10 @@ class ProfilesClientTest {
             override fun dispatch(request: RecordedRequest): MockResponse {
                 synchronized(requests) { requests += request }
                 val body = request.body?.utf8().orEmpty()
+                if (request.url.encodedPath == "/api/v1/profiles/switch") {
+                    switching.complete(Unit)
+                    respond?.await(5, TimeUnit.SECONDS)
+                }
                 return when (request.url.encodedPath) {
                     "/api/v1/auth/refresh" -> json(200, """{"access_token":"a-old","refresh_token":"r-old2","expires_in":900}""")
                     "/api/v1/profiles" ->
@@ -86,6 +106,74 @@ class ProfilesClientTest {
         val me = synchronized(requests) { requests.last { it.url.encodedPath == "/api/v1/me" } }
         assertEquals("Bearer at_example", me.headers["Authorization"])
         assertEquals(0, synchronized(requests) { requests.count { it.url.encodedPath == "/api/v1/auth/refresh" && it.body?.utf8()?.contains("rt_example") == true } })
+    }
+
+    @Test fun leavingDuringASwitchSignsOutTheReplacementSession() = runBlocking {
+        val changes = SessionChanges()
+        val tokens = TokenStore.Memory("r-old")
+        var active = client(tokens)
+        val release = CountDownLatch(1)
+        respond = release
+        val pick = launch {
+            changes.switch {
+                active.switchProfile("pr_01JF3QB", null)
+                active = client(tokens)
+                PinOutcome.Ok
+            }
+        }
+        withTimeout(5_000) { switching.await() }
+        try {
+            assertTrue(changes.switch { error("second pick started") } is PinOutcome.Failed)
+            val leave = async(start = CoroutineStart.UNDISPATCHED) {
+                changes.replace { active.signOut() }
+            }
+            assertFalse(leave.isCompleted)
+            // Closing the picker must not cancel adoption of the response.
+            pick.cancel()
+            release.countDown()
+            leave.await()
+            pick.join()
+        } finally {
+            release.countDown()
+        }
+        val logout = synchronized(requests) { requests.single { it.url.encodedPath == "/api/v1/auth/logout" } }
+        assertTrue(logout.body!!.utf8().contains("rt_example"))
+        assertEquals(null, tokens.read())
+    }
+
+    @Test fun abandoningDiscoverySignsOutOnceButSuccessfulRetryKeepsTheSession() = runBlocking {
+        for (retry in listOf(false, true)) {
+            val tokens = TokenStore.Memory("r-old")
+            val pairing = Pairing(client(tokens), tokens)
+            var cleanup: Job? = null
+            val state = PairingState { abandoned ->
+                check(cleanup == null)
+                cleanup = launch { abandoned.client.signOut() }
+            }
+            state.finish(pairing, Me("member", "example")) { _, _ -> throw Session.ProfileLookupFailed() }
+            val pending = requireNotNull(state.approved)
+            if (retry) state.finish(pending.first, pending.second) { _, _ -> }
+            state.dispose()
+            state.dispose()
+            cleanup?.join()
+            assertEquals(retry, tokens.read() != null)
+        }
+        assertEquals(1, synchronized(requests) { requests.count { it.url.encodedPath == "/api/v1/auth/logout" } })
+    }
+
+    @Test fun leavingDuringDiscoveryReleasesTheUnclaimedApproval() = runBlocking {
+        val tokens = TokenStore.Memory("r-old")
+        val pairing = Pairing(client(tokens), tokens)
+        var dropped = 0
+        val state = PairingState { dropped++ }
+        val lookup = launch(start = CoroutineStart.UNDISPATCHED) {
+            state.finish(pairing, Me("member", "example")) { _, _ -> awaitCancellation() }
+        }
+        state.dispose()
+        lookup.cancel()
+        lookup.join()
+        assertEquals(1, dropped)
+        assertEquals(null, state.approved)
     }
 
     @Test fun aRefusedSwitchKeepsTheSession() = runBlocking {

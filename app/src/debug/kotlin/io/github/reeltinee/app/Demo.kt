@@ -59,6 +59,9 @@ object Demo {
     /** A test turns this on: profile switches can't reach the demo's server, as offline. */
     @Volatile var switchOffline = false
 
+    /** Times the series rules were asked for: a test's sign that a dialog looked one up. */
+    val ruleLookups = java.util.concurrent.atomic.AtomicInteger()
+
     private val demoProfiles = listOf(
         io.github.reeltinee.app.api.HouseholdProfile("pr_sam", "Sam", "grown_up", "owl", "teal", pinSet = true),
         io.github.reeltinee.app.api.HouseholdProfile("pr_alex", "Alex", "grown_up", null, "purple"),
@@ -185,6 +188,12 @@ object Demo {
         /** With [profiles]: the profile the request's session is on, from its token ("~pr_sam"). */
         private val asProfile = ThreadLocal<String?>()
         private var pairPolls = 0
+        /** One name longer than its line, in the long lineup and with no logo: the guide's strip shortens it to fit the hint. */
+        private val LONG_CHANNEL = "Cinema Classics and Community Access Television for Greater Harbor Valley and the Islands"
+        /** Series rules made here: id to channel and title. The guide marks what they cover, as a server does. */
+        /** Titles by channel and start, of every airing listed: the lineup moves on every ten minutes, under an open dialog too. */
+        private val listed = java.util.concurrent.ConcurrentHashMap<Pair<String, String>, String>()
+        private val seriesRules = java.util.concurrent.ConcurrentHashMap<String, Pair<String, String>>()
         /** Morgan's PIN with [kids] (null: none yet); PUT /me/pin sets it. */
         private var morganPin: String? = if (kids == "pin" || kids == "grownup") DEMO_PIN else null
         /** Whose access token the request on this thread carries: Sam's (the Kids profile), else Morgan's. */
@@ -193,7 +202,7 @@ object Demo {
         /** The channels the guide lists: with longRows, five times the demo's (copies numbered a hundred on). */
         private val lineup: List<Station> by lazy {
             if (!longRows) stations else (1..5).flatMap { n ->
-                stations.map { s -> if (n == 1) s else Station("${s.ref}~$n", "${s.title} $n", s.mark, s.number + 100 * (n - 1), s.category, s.shows, s.art) }
+                stations.map { s -> if (n == 1) s else Station("${s.ref}~$n", if (n == 3 && s.ref == "ch-cinema") LONG_CHANNEL else "${s.title} $n", s.mark, s.number + 100 * (n - 1), s.category, s.shows, s.art) }
             }
         }
         /** The person's guide categories (id to hidden), in their order; empty until edited, as a real server keeps them. */
@@ -312,7 +321,8 @@ object Demo {
                 return Triple(200, "image/png", png(teamLogo(team, size)))
             }
             val parts = path.split('/').filter { it.isNotEmpty() }
-            if (method == "DELETE" && path.startsWith("/api/v1/recordings/")) return Triple(204, "application/json", ByteArray(0))
+            if (method == "DELETE" && path.startsWith("/api/v1/recording-series/")) seriesRules.remove(parts[3])
+            if (method == "DELETE" && (path.startsWith("/api/v1/recordings/") || path.startsWith("/api/v1/recording-series/"))) return Triple(204, "application/json", ByteArray(0))
             if (method == "POST" && path.startsWith("/api/v1/recordings/") && path.endsWith("/stop")) {
                 return ok(JSONObject(mapOf("id" to parts[3], "title" to "Recording", "state" to "stopped")))
             }
@@ -367,10 +377,22 @@ object Demo {
                     JSONObject(mapOf("id" to "r2", "item" to films[6].ref, "title" to "The Coastline Hour", "channel_name" to stations[1].title, "channel_image" to "/fixture-art/logo/${stations[1].ref}", "state" to "finished", "duration_ms" to 3_600_000)),
                 )))))
                 // The DVR: everyone records, series allowed, and Stop keeps what was recorded.
+                "GET /api/v1/recording-series" -> {
+                    ruleLookups.incrementAndGet()
+                    return ok(JSONObject(mapOf("series" to JSONArray(seriesRules.map { (id, rule) -> seriesRule(id, rule.second) }))))
+                }
                 "GET /api/v1/dvr" -> return ok(JSONObject(mapOf("enabled" to true, "can_record" to true, "series" to true, "visibility" to "shared", "stop" to true)))
                 "POST /api/v1/recordings" -> {
                     val ask = JSONObject(sent ?: "{}")
                     val rec = JSONObject(mapOf("id" to "r${System.nanoTime()}", "title" to "Recording", "channel" to ask.optString("channel"), "state" to "scheduled"))
+                    if (ask.has("series")) {
+                        val channel = ask.optString("channel")
+                        val title = listed[channel to ask.optString("start")]
+                            ?: return Triple(404, "application/json", """{"error":{"code":"programme_not_found","message":"The guide has no such program."}}""".toByteArray())
+                        val id = "s${System.nanoTime()}"
+                        seriesRules[id] = channel to title
+                        return ok(JSONObject(mapOf("series" to seriesRule(id, title), "warnings" to JSONArray())))
+                    }
                     return ok(JSONObject(mapOf("recording" to rec, "warnings" to JSONArray())))
                 }
                 "GET /api/v1/categories" -> {
@@ -619,7 +641,7 @@ object Demo {
             if (kids != null) put("report_issue", true)
             put("directors", JSONArray(listOf("Ana Ruiz")))
             put("cast", JSONArray(listOf("Sam Okafor", "Lena Marsh", "Theo Brandt")))
-            // The people with their roles and photos (server PR 466), drawn here; one without a photo shows initials.
+            // The people with their roles and photos, drawn here; one without a photo shows initials.
             put("people", JSONArray(listOf(
                 person("Sam Okafor", "Mara's brother", "actor", 0), person("Lena Marsh", "Mara", "actor", 1),
                 person("Ana Ruiz", null, "director", 2), person("Theo Brandt", "The keeper", "actor", null),
@@ -668,9 +690,13 @@ object Demo {
             ))
         }
 
-        private fun channel(s: Station) = JSONObject(mapOf("ref" to s.ref, "kind" to "channel", "title" to s.title, "number" to s.number, "image" to "/fixture-art/logo/${s.ref}"))
+        private fun channel(s: Station) = JSONObject(mapOf("ref" to s.ref, "kind" to "channel", "title" to s.title, "number" to s.number)).apply {
+            if (s.title != LONG_CHANNEL) put("image", "/fixture-art/logo/${s.ref}")
+        }
 
         private fun halfHour(): Long = Instant.now().epochSecond / 1800 * 1800
+
+        private fun seriesRule(id: String, title: String) = JSONObject(mapOf("id" to id, "title" to title, "mine" to true, "can_delete" to true))
 
         /** An hour earlier (in the archive), then the station's shows: the first started 20 minutes ago. */
         private fun programmes(s: Station): List<JSONObject> {
@@ -679,8 +705,11 @@ object Demo {
             return titles.mapIndexed { i, title ->
                 // Varied lengths so the guide looks like a guide: 30, 60 and 90 minutes.
                 val a = start + i * 3600L
+                listed[s.ref to stamp(a)] = title
                 JSONObject(mapOf("start" to stamp(a), "stop" to stamp(a + 3600), "title" to title, "description" to "${s.title}: $title.", "backdrop" to wide(s.art + i), "image" to wide(s.art + i))).apply {
                     if (i == 0) put("catchup", true)
+                    // Like the server's: the state and the rule, not whose it is.
+                    seriesRules.entries.firstOrNull { it.value == s.ref to title }?.let { put("recording", JSONObject(mapOf("state" to "series", "series" to it.key))) }
                 }
             }
         }

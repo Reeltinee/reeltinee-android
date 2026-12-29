@@ -8,7 +8,7 @@ import androidx.compose.ui.test.click
 import androidx.compose.ui.test.hasContentDescription
 import androidx.compose.ui.test.hasTestTag
 import androidx.compose.ui.test.hasText
-import androidx.compose.ui.test.junit4.createEmptyComposeRule
+import androidx.compose.ui.test.junit4.v2.createEmptyComposeRule
 import androidx.compose.ui.test.onFirst
 import androidx.compose.ui.test.performScrollToNode
 import androidx.compose.ui.test.performTouchInput
@@ -28,6 +28,8 @@ import org.junit.runner.RunWith
 @OptIn(ExperimentalTestApi::class)
 @RunWith(AndroidJUnit4::class)
 class PhoneFlowTest {
+    // The v2 rule: under the old one a reply could resume the app's code on a network thread, and a
+    // screen that changed there was sometimes never redrawn.
     @get:Rule val compose = createEmptyComposeRule()
 
     private val instrumentation = InstrumentationRegistry.getInstrumentation()
@@ -75,7 +77,7 @@ class PhoneFlowTest {
     }
 
     /**
-     * The phone's tabs (owner, 2026-12-11, reeltinee-ios issue 212): Home, Live TV, Movies and Shows along the
+     * The phone's tabs: Home, Live TV, Movies and Shows along the
      * bottom; search, who's watching and the gear in the header.
      */
     @Test fun theTabsAreAlongTheBottomAndOpenOnATap() {
@@ -111,7 +113,8 @@ class PhoneFlowTest {
         tapLabel("Settings")
         waitFor("Theme")
         val list = compose.onNode(hasTestTag("settings.list"))
-        list.performScrollToNode(hasTestTag("settings.languages.audio.add"))
+        // The languages load from the server, after the rest of the list is up.
+        compose.waitUntil(15_000) { runCatching { list.performScrollToNode(hasTestTag("settings.languages.audio.add")) }.isSuccess }
         waitFor("1. English")
         tapNode(compose.onNode(hasTestTag("settings.languages.audio.add")))
         list.performScrollToNode(hasTestTag("settings.languages.audio.pick.spa"))
@@ -135,12 +138,26 @@ class PhoneFlowTest {
         tapNode(compose.onNode(hasTestTag("settings.subtitles.auto")))
     }
 
-    @Test fun aTapOnAProgramOnNowPlaysItLive() {
+    /** A tap is all a phone has: the program's sheet says it can be recorded, and stays open to say it will be. */
+    @Test fun aTapOnAProgramOnNowOffersWatchAndRecord() {
         launch()
         waitFor("Continue Watching")
         tap("Live TV")
         waitFor("The Evening Report")
         tap("The Evening Report")
+        waitFor("Record new episodes")
+        tap("Record")
+        waitFor("Recording scheduled")
+        tap("Watch now")
+        waitForLabel("Channel up")
+    }
+
+    @Test fun aTapOnAChannelPlaysItLive() {
+        launch()
+        waitFor("Continue Watching")
+        tap("Live TV")
+        waitFor("The Evening Report")
+        tapLabel("Harbor 4 News")
         waitForLabel("Channel up")
     }
 

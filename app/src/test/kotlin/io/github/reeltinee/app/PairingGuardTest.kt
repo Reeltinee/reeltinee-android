@@ -7,7 +7,7 @@ import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
-/** Pairing guards from the GPT Astra review (reeltinee-android issues 115 and 117). */
+/** Pairing guards from the GPT Astra review. */
 class PairingGuardTest {
     private fun pairing(server: String) =
         Pairing(ReeltineeClient.forAddress("https://tv.example.com", TokenStore.Memory(), okhttp3.OkHttpClient()), TokenStore.Memory(), server)

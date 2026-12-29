@@ -21,7 +21,7 @@ import org.junit.Test
 import java.util.concurrent.CopyOnWriteArrayList
 
 /**
- * Sports' Hide scores and followed teams against a fake server (reeltinee-android issue 112):
+ * Sports' Hide scores and followed teams against a fake server:
  * no score shows before the preferences say it may, and quick changes reach the server in order.
  */
 class SportsStateTest {

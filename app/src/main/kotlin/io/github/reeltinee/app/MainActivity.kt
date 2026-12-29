@@ -44,7 +44,7 @@ class MainActivity : ComponentActivity() {
     override fun onStart() {
         super.onStart()
         // Back after a long while: "Who's watching?" again, when the setting asks (IdleRule).
-        session.checkIdle()
+        if (!session.checkIdle()) session.refreshHousehold()
     }
 
     // The first press after a long idle opens "Who's watching?" and goes no further.

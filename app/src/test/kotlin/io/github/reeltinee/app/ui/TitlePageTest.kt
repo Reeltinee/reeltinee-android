@@ -10,7 +10,7 @@ import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
-/** What a title page shows (issue 176, section D): its people, logo, primary button and episodes. */
+/** What a title page shows: its people, logo, primary button and episodes. */
 class TitlePageTest {
     private fun detail(json: String) = ReeltineeClient.json.decodeFromString(ItemDetail.serializer(), json)
     private fun ep(n: Int, at: Long? = null, of: Long? = 2_700_000) =

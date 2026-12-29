@@ -8,7 +8,7 @@ import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
-/** The Films and Shows tabs' first rows (issue 176): Trending now, Top rated and Because you watched of that kind, with counts. */
+/** The Films and Shows tabs' first rows: Trending now, Top rated and Because you watched of that kind, with counts. */
 class KindShelvesTest {
     private fun film(ref: String) = LibraryItem(ref = ref, kind = "movie", title = ref)
     private fun show(ref: String) = LibraryItem(ref = ref, kind = "series", title = ref)

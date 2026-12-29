@@ -270,7 +270,7 @@ fun fraction(a: Instant, b: Instant, now: Instant): Float {
 /**
  * The landing's Stream now shelves (Top rated to stream, then by genre) as Library rows, empty
  * ones left out. Each title's poster says STREAM. The curated lists (stream_source_) are Home's
- * Featured lists (owner, 2026-12-11: collections and lists belong on Home, not in the library).
+ * Featured lists (collections and lists belong on Home, not in the library).
  */
 fun streamRows(landing: LibraryLanding?): List<BrowseRow> =
     landing?.streamNow.orEmpty().filter { it.items.isNotEmpty() && !it.id.startsWith("stream_source_") }
@@ -313,7 +313,7 @@ fun LibraryScreen(path: String, key: String) {
     val nav = LocalNav.current
     val client = LocalServices.current.client
     val kind = if (path == "movies") "movie" else "series"
-    // Every favorite of this kind, first (owner, 2026-12-11: not Home's twenty); asked again on
+    // Every favorite of this kind, first (not Home's twenty); asked again on
     // every return to the tabs, since a title page opened from here may have changed it.
     var favorites by remember(key) { mutableStateOf<List<LibraryItem>>(emptyList()) }
     // The other shelves, in order.

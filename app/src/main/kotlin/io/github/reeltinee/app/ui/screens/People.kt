@@ -173,7 +173,7 @@ private fun InitialFocus(focus: FocusRequester, key: Any? = Unit) {
 
 /**
  * The top bar's who's watching: the person's circle and first name, on its own at the right
- * between Search and Settings (owner, 2026-12-11, reeltinee-ios issue 212). OK opens Switch person.
+ * between Search and Settings. OK opens Switch person.
  */
 @Composable
 fun SwitchPersonButton(session: Session, modifier: Modifier = Modifier) {
@@ -268,6 +268,7 @@ private fun Unlock.purpose(): String = when (this) {
     Unlock.Add -> "add a person"
     is Unlock.Switch -> "switch to ${person.shownName}"
     Unlock.SignOut -> "sign out"
+    is Unlock.ChangeServer -> "sign out and change servers"
 }
 
 /**
@@ -808,7 +809,7 @@ fun PeopleSettings(session: Session, askRow: @Composable (FocusRequester) -> Uni
         }
         people.forEachIndexed { i, person ->
             val isCurrent = person.key == session.current?.key
-            val down = rowFocus.getOrNull(i + 1) ?: askFocus
+            val down = if (session.household) askFocus else rowFocus.getOrNull(i + 1) ?: askFocus
             val nav = Modifier.focusProperties { this.down = down }
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 Row(verticalAlignment = Alignment.CenterVertically) {

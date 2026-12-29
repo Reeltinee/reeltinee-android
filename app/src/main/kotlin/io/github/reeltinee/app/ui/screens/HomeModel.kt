@@ -12,14 +12,14 @@ import io.github.reeltinee.app.api.Programme
 import java.time.Instant
 
 /**
- * Home's rows, built as the web app builds them (reeltinee web/src/lib/home.ts;
- * owner's pick, 2026-12-01): Continue Watching (titles to resume,
+ * Home's rows, built as the web app builds them (reeltinee web/src/lib/home.ts):
+ * Continue Watching (titles to resume,
  * next episodes, then channels live now), Ready for you (what the person
  * waited for: a title they asked for, their recording, a new episode of a
- * favorite; owner, 2026-12-08), Unfinished series then Start a
+ * favorite), Unfinished series then Start a
  * series, Your channels, Favorites, Top rated you haven't seen, New films and
- * New episodes, then "Because you watched" rows (shown since the owner's
- * 2026-12-08 pick: last by default, hideable and movable in Settings);
+ * New episodes, then "Because you watched" rows (last by default,
+ * hideable and movable in Settings);
  * nothing else from the server's home goes on Home.
  */
 object HomeModel {
@@ -59,7 +59,7 @@ object HomeModel {
     }
 
     /**
-     * Your channels (owner, 2026-12-01): the favorite channels, then the ones watched most
+     * Your channels: the favorite channels, then the ones watched most
      * (recent_channels), then the most watched (on_now's order), so the row stays filled.
      */
     fun yourChannelRefs(home: HomeRows?, taken: Set<String> = emptySet()): List<String> =
@@ -100,7 +100,7 @@ object HomeModel {
 
     /**
      * A picture for 16:9 art, and whether it may be shown only once measured landscape. Wide
-     * cards and Home's backdrop never show a portrait poster (owner decision).
+     * cards and Home's backdrop never show a portrait poster.
      */
     data class Art(val path: String?, val landscapeOnly: Boolean)
 
@@ -139,7 +139,7 @@ object HomeModel {
         return titles(home, "up_next").filter { val s = it.series; s != null && seen.add(s) }
     }
 
-    /** Your channels live now. A channel live in Continue Watching stays here too (owner, 2026-12-01). */
+    /** Your channels live now. A channel live in Continue Watching stays here too. */
     fun yourChannels(home: HomeRows?, nn: Map<String, NowNext>, now: Instant, taken: Set<String> = emptySet()): List<Card.Live> =
         liveCards(yourChannelRefs(home, taken), nn, now)
 

@@ -20,6 +20,7 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.unit.dp
@@ -47,6 +48,8 @@ import io.github.reeltinee.app.ui.LocalServices
 import io.github.reeltinee.app.ui.LocalNav
 import io.github.reeltinee.app.ui.Route
 import io.github.reeltinee.app.ui.tap
+import io.github.reeltinee.app.ui.ChoiceButton
+import io.github.reeltinee.app.ui.ChoiceDialog
 import io.github.reeltinee.app.ui.LocalBrand
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.launch
@@ -140,6 +143,15 @@ fun SettingsScreen(session: Session) {
     LaunchedEffect(guideCategories) { guideCategories.checkSupport() }
     val openGuideCategories = { nav.open(Route.GuideCategories) }
     val live = LocalLiveTvPrefs.current
+    var signingOut by remember { mutableStateOf(false) }
+    if (signingOut) {
+        SignOutDialog(
+            everyone = session.people.size > 1, phone = phone, dismiss = { signingOut = false },
+            switchProfile = { session.openPanel() },
+            // On a Kids profile the grown-up's PIN comes next, and signs out itself.
+            signOut = { if (session.maySignOut()) scope.launch { session.signOut() } },
+        )
+    }
     Row(Modifier.fillMaxSize().padding(horizontal = Gutter, vertical = 16.dp)) {
         LazyColumn((if (phone) Modifier.fillMaxWidth() else Modifier.width(520.dp)).testTag("settings.list"), verticalArrangement = Arrangement.spacedBy(8.dp), contentPadding = PaddingValues(bottom = 32.dp)) {
             item { Header(if (session.household) "Profiles" else if (phone) "People on this phone" else "People on this TV") }
@@ -153,7 +165,7 @@ fun SettingsScreen(session: Session) {
                         supportingContent = { Text("Off: the app opens as the last person, and asks only for their PIN.") },
                         trailingContent = { Switch(checked = session.askOnLaunch, onCheckedChange = null) },
                     )
-                    // Off by default (owner, 2026-12-11): after about four hours with nothing pressed, ask again.
+                    // Off by default: after about four hours with nothing pressed, ask again.
                     val idle = { session.chooseAskAfterIdle(!session.askAfterIdle) }
                     ListItem(
                         selected = false, onClick = idle, colors = colors, modifier = Modifier.tap(idle).testTag("settings.askAfterIdle"),
@@ -264,8 +276,8 @@ fun SettingsScreen(session: Session) {
             }
             item {
                 ListItem(
-                    selected = false, onClick = { if (session.maySignOut()) scope.launch { session.signOut() } }, colors = colors, modifier = Modifier.tap { if (session.maySignOut()) scope.launch { session.signOut() } },
-                    headlineContent = { Text("Sign out") },
+                    selected = false, onClick = { signingOut = true }, colors = colors, modifier = Modifier.tap { signingOut = true }.testTag("settings.signOut"),
+                    headlineContent = { Text(SignOutQuestion.action(session.people.size > 1)) },
                     supportingContent = { Text(if (phone) "Everyone on this phone." else "Everyone on this TV. Sign in again with your phone.") },
                 )
             }
@@ -354,4 +366,37 @@ private fun HomeRowItem(
 @Composable
 private fun Header(text: String) {
     Text(text, style = MaterialTheme.typography.titleMedium, color = LocalBrand.current.textMuted, modifier = Modifier.padding(top = 12.dp, bottom = 4.dp))
+}
+
+/** The question before signing out: for how many, and what it takes to come back. As on the Apple apps. */
+internal object SignOutQuestion {
+    /** [everyone]: more than one person or profile is signed in on this device. */
+    fun action(everyone: Boolean): String = if (everyone) "Sign everyone out" else "Sign out"
+
+    fun title(everyone: Boolean, phone: Boolean): String =
+        if (everyone) "Sign everyone out of this ${if (phone) "phone" else "TV"}?" else "Sign out of Reeltinee?"
+
+    fun detail(everyone: Boolean): String =
+        if (everyone) "Everyone will need to sign in again with a code." else "You'll need to sign in again with a code."
+}
+
+/** Cancel first, with the focus on a TV; then what someone here to change profiles wanted; then the sign-out. */
+@Composable
+private fun SignOutDialog(everyone: Boolean, phone: Boolean, dismiss: () -> Unit, switchProfile: () -> Unit, signOut: () -> Unit) {
+    val safe = remember { FocusRequester() }
+    ChoiceDialog(SignOutQuestion.title(everyone, phone), dismiss) {
+        Text(SignOutQuestion.detail(everyone), style = MaterialTheme.typography.bodyMedium, color = LocalBrand.current.textMuted)
+        ChoiceButton("Cancel", safe, dismiss)
+        if (everyone) {
+            ChoiceButton("Switch profile") {
+                dismiss()
+                switchProfile()
+            }
+        }
+        // Closed first: a sign-out may still turn into the PIN screen.
+        ChoiceButton(SignOutQuestion.action(everyone)) {
+            dismiss()
+            signOut()
+        }
+    }
 }

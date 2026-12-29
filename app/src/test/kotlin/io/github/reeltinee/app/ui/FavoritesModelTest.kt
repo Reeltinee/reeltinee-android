@@ -9,7 +9,7 @@ import io.github.reeltinee.app.ui.screens.FavoritesModel
 import org.junit.Assert.assertEquals
 import org.junit.Test
 
-/** Home's Favorites row and See all, the Favorites page's chips, and Home's library rows (reeltinee-ios issue 212). */
+/** Home's Favorites row and See all, the Favorites page's chips, and Home's library rows. */
 class FavoritesModelTest {
     private fun film(n: Int) = LibraryItem(ref = "m$n", kind = "movie", title = "Film $n")
 

@@ -1,7 +1,7 @@
 package io.github.reeltinee.app.playback
 
 /**
- * The picture held during a converted play's seek (the web player's rule from reeltinee PR 438): from
+ * The picture held during a converted play's seek (the web player's rule): from
  * the moment the app asks the server until the jump lands, a playing video is paused, so its old place
  * doesn't play on with sound, and the controls show it as playing under a "Seeking…" spinner. It plays
  * on when the jump lands; a video the viewer had paused stays paused. Play/pause during the hold only

@@ -184,7 +184,7 @@ class LiveChannelsTest {
     }
 
     /**
-     * Home pressed right after moving focus (reeltinee-android issue 110): the tune that waited for
+     * Home pressed right after moving focus: the tune that waited for
      * focus to rest landed after the app had stopped and played the channel behind the launcher.
      */
     @Test fun aPreviewWaitingToTuneDoesNotPlayBehindTheLauncher() {
@@ -200,7 +200,7 @@ class LiveChannelsTest {
     }
 
     /**
-     * Live TV started from Home (reeltinee-android issue 113): the switcher's categories were empty
+     * Live TV started from Home: the switcher's categories were empty
      * until Channels had been opened once, so only Favorites (0) and All channels showed.
      */
     @Test fun theSwitcherHasCategoriesWhenLiveTvStartsOnHome() {
@@ -217,7 +217,7 @@ class LiveChannelsTest {
     }
 
     /**
-     * A lineup longer than a page (reeltinee-android issue 113): the switcher showed the pages
+     * A lineup longer than a page: the switcher showed the pages
      * Channels had loaded and never asked for more.
      */
     @Test fun theSwitcherPagesOnPastTheChannelsLoaded() {

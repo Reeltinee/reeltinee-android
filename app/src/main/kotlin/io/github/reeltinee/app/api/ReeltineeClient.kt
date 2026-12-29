@@ -177,9 +177,8 @@ class ReeltineeClient(
         sendUnit("POST", "/api/v1/auth/pair/approve", fields("code" to code))
 
     /**
-     * Ends a pending code (server 1.4.0): a code lasts only while the TV shows it
-     * (owner). Best effort: an older server keeps its
-     * ten-minute limit.
+     * Ends a pending code (server 1.4.0): a code lasts only while the TV shows it.
+     * Best effort: an older server keeps its ten-minute limit.
      */
     suspend fun pairCancel(secret: String) {
         runCatching { sendUnit("POST", "/api/v1/auth/pair/cancel", fields("device_secret" to secret), auth = false) }
@@ -334,8 +333,13 @@ class ReeltineeClient(
     /** One recording, with who scheduled it and what this member may do with it. */
     suspend fun recording(id: String): Recording = send("GET", "/api/v1/recordings/${q(id)}")
 
-    suspend fun deleteRecording(id: String) =
-        sendUnit("DELETE", "/api/v1/recordings/${q(id)}")
+    /**
+     * Cancels, or stops and deletes, a recording. [onlyScheduled]: a cancellation, which the server
+     * refuses (409 `recording_started`) once the airing has started, so it never deletes what was
+     * recorded while the question was open.
+     */
+    suspend fun deleteRecording(id: String, onlyScheduled: Boolean = false) =
+        sendUnit("DELETE", "/api/v1/recordings/${q(id)}" + if (onlyScheduled) "?only=scheduled" else "")
 
     /** What this member may do with the DVR; off on a server without one. */
     suspend fun dvr(): DvrInfo = try {
@@ -346,8 +350,8 @@ class ReeltineeClient(
     }
 
     /** Records a guide program ([start] as the guide gave it), or its series with [series] "all" or "new". */
-    suspend fun scheduleRecording(channel: String, start: String, series: String? = null): ScheduleResult =
-        send("POST", "/api/v1/recordings", enc(ScheduleRequest(channel, start, series)))
+    suspend fun scheduleRecording(channel: String, start: String, series: String? = null, shared: Boolean? = null): ScheduleResult =
+        send("POST", "/api/v1/recordings", enc(ScheduleRequest(channel, start, series, shared)))
 
     /** Ends a recording under way and keeps what was recorded (when [DvrInfo.stop]). */
     suspend fun stopRecording(id: String): Recording =

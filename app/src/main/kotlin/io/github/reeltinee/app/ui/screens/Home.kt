@@ -133,8 +133,8 @@ private data class Lead(
 /**
  * Home: Continue Watching, whose focused card fills the top of the screen with its art and
  * story, then (on a server that lists them) Recent channels, Favorite channels as logo tiles,
- * Trending movies and Trending shows (owner, 2026-12-10), then Ready for you (what the person waited for, when there is any), Unfinished series (then Start a series), Your channels, Favorites, Top rated you
- * haven't seen, New films and New episodes (owner, 2026-12-01). Up and Down move
+ * Trending movies and Trending shows, then Ready for you (what the person waited for, when there is any), Unfinished series (then Start a series), Your channels, Favorites, Top rated you
+ * haven't seen, New films and New episodes. Up and Down move
  * between rows; Left and Right stay in a row.
  */
 @Composable
@@ -149,7 +149,7 @@ fun HomeScreen() {
     var nn by remember { mutableStateOf<Map<String, NowNext>>(emptyMap()) }
     // Games on now (server 1.17.0): live games on the person's channels; null from an older server.
     var games by remember { mutableStateOf<SportsView?>(null) }
-    // The library's landing (Featured lists and Collections, server PR 514); null until it answers or from a server without it.
+    // The library's landing (Featured lists and Collections); null until it answers or from a server without it.
     var landing by remember { mutableStateOf<LibraryLanding?>(null) }
     // Hidden until the preferences say otherwise, and kept hidden when they can't be read (no spoilers).
     var hideScores by remember { mutableStateOf(true) }
@@ -273,19 +273,19 @@ fun HomeScreen() {
     // A hidden row is left empty, so nothing is built or asked for it.
     fun on(id: String) = id in shown
     val cont = remember(h, nn, now, shown) { if (on(HomeRowOrder.CONTINUE_WATCHING)) HomeModel.continueCards(h, nn, now) else emptyList() }
-    // Owner, 2026-12-01: the next episodes, then series to start, so the row is never empty while the library has series.
+    // The next episodes, then series to start, so the row is never empty while the library has series.
     val seriesRow: List<SeriesRowCard> = remember(h, shown) {
         if (on(HomeRowOrder.UNFINISHED_SERIES)) HomeModel.unfinishedSeries(h).map { SeriesCard(it) } + HomeModel.startSeries(h).map { StartCard(it) } else emptyList()
     }
     val yours = remember(h, nn, now, shown) {
         if (on(HomeRowOrder.YOUR_CHANNELS)) HomeModel.yourChannels(h, nn, now, HomeModel.channelsTaken(h, shown)) else emptyList()
     }
-    // The channel and trending rows (server PR 467): live now, the favorites as logo tiles, the sources' trending shelves.
+    // The channel and trending rows: live now, the favorites as logo tiles, the sources' trending shelves.
     val recentChannels = remember(h, nn, now, shown) { if (on(HomeRowOrder.RECENT_CHANNELS)) HomeModel.liveCards(HomeModel.recentChannelRefs(h), nn, now) else emptyList() }
     val favoriteChannels = remember(h, nn, now, shown) { if (on(HomeRowOrder.FAVORITE_CHANNELS)) HomeModel.liveCards(HomeModel.favoriteChannelRefs(h), nn, now) else emptyList() }
     val trendingMovies = remember(h, shown) { if (on(HomeRowOrder.TRENDING_MOVIES)) HomeModel.trending(h, "movie") else emptyList() }
     val trendingShows = remember(h, shown) { if (on(HomeRowOrder.TRENDING_SHOWS)) HomeModel.trending(h, "series") else emptyList() }
-    // About eight favorites, then a See all tile that opens every one (owner, 2026-12-11, reeltinee-ios issue 212).
+    // About eight favorites, then a See all tile that opens every one.
     val favorites: List<Any> = remember(h, shown) {
         if (!on(HomeRowOrder.FAVORITES)) emptyList()
         else FavoritesModel.homeRow(HomeModel.favoriteTitles(h)).let { (items, more) -> if (more) items + SeeAll else items }

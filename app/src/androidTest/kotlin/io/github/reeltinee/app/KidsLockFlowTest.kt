@@ -23,7 +23,7 @@ import org.junit.Test
 import org.junit.runner.RunWith
 
 /**
- * The kids lock (reeltinee-android issue 92; owner, 2026-12-11: "Any grown-up's PIN, now"), against
+ * The kids lock (any grown-up's PIN opens it), against
  * the demo catalog's two people: Morgan, a grown-up (PIN 1234, or none with `kids=nopin`), and Sam,
  * a Kids profile, watching. Touch, in the phone layout (the TV emulator takes it too), and one TV
  * flow with the remote's number keys.
@@ -89,7 +89,7 @@ class KidsLockFlowTest {
     }
 
     /**
-     * A TV's sign-in QR code scanned at "Who's watching?" (reeltinee-android issue 115): the
+     * A TV's sign-in QR code scanned at "Who's watching?": the
      * approval opened at once and signed the TV in as the grown-up without their PIN. It waits
      * until they're in.
      */

@@ -105,14 +105,14 @@ import java.time.format.DateTimeFormatter
 import java.util.Locale
 
 /**
- * A film or show, as Apple TV's title pages are (issue 176, section D): its art fills the screen,
+ * A film or show, as Apple TV's title pages are: its art fills the screen,
  * its logo art is the title (its name when it has none), one primary button (Play, or "Resume
  * S1 · E4") with Favorite beside it, then on a TV a show's seasons down the left and that
  * season's episodes on the right, the cast as round photos, and More like this.
  */
 @Composable
 fun DetailScreen(ref: String) {
-    val kids = io.github.reeltinee.app.ui.LocalKids.current
+    val mayReport = !io.github.reeltinee.app.ui.LocalKids.current && io.github.reeltinee.app.ui.LocalPermissions.current?.reportProblems != false
     val brand = LocalBrand.current
     val nav = LocalNav.current
     val client = LocalServices.current.client
@@ -250,7 +250,7 @@ fun DetailScreen(ref: String) {
                         }
                     }
                     // Kids report nothing to the people who run the media (client-api.md).
-                    if (d.reportIssue && !kids) {
+                    if (d.reportIssue && mayReport) {
                         Spacer(Modifier.height(12.dp))
                         ChoiceButton("Report a problem") { reporting = true }
                     }
@@ -312,7 +312,7 @@ fun DetailScreen(ref: String) {
                 }
             }
         }
-        if (reporting && d.reportIssue && !kids) ReportProblem(d.ref) { reporting = false }
+        if (reporting && d.reportIssue && mayReport) ReportProblem(d.ref) { reporting = false }
         LaunchedEffect(d.ref) { if (!phone) runCatching { primary.requestFocus() } }
     }
 }

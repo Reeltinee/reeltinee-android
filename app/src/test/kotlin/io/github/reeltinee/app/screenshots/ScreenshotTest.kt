@@ -2,6 +2,8 @@ package io.github.reeltinee.app.screenshots
 
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.graphics.Bitmap
+import android.graphics.ImageDecoder
 import android.net.Uri
 import android.view.KeyEvent
 import androidx.compose.ui.semantics.SemanticsActions
@@ -12,15 +14,23 @@ import androidx.compose.ui.test.ExperimentalTestApi
 import androidx.compose.ui.test.SemanticsMatcher
 import androidx.compose.ui.test.hasClickAction
 import androidx.compose.ui.test.onFirst
+import androidx.compose.ui.test.hasContentDescription
+import androidx.compose.ui.test.hasScrollToNodeAction
 import androidx.compose.ui.test.hasTestTag
 import androidx.compose.ui.test.hasText
-import androidx.compose.ui.test.junit4.createEmptyComposeRule
+import androidx.compose.ui.test.junit4.v2.createEmptyComposeRule
+import androidx.compose.ui.test.assertCountEquals
+import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.click
+import androidx.compose.ui.test.performScrollToNode
 import androidx.compose.ui.test.performSemanticsAction
+import androidx.compose.ui.test.performTouchInput
 import androidx.test.core.app.ActivityScenario
 import androidx.test.core.app.ApplicationProvider
 import com.github.takahirom.roborazzi.ExperimentalRoborazziApi
 import com.github.takahirom.roborazzi.RoborazziOptions
 import com.github.takahirom.roborazzi.captureScreenRoboImage
+import io.github.reeltinee.app.Demo
 import io.github.reeltinee.app.MainActivity
 import io.mockk.every
 import io.mockk.mockkStatic
@@ -33,6 +43,7 @@ import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config
+import java.io.File
 import java.time.Instant
 import java.util.TimeZone
 
@@ -42,13 +53,15 @@ import java.util.TimeZone
  * (debug builds' made-up server), driven with the remote's keys, at a fixed time and time zone, so a
  * picture changes only when the screen does.
  *
- * `./gradlew :app:recordRoborazziDebug` records new baselines, `verifyRoborazziDebug` (CI) fails on a
+ * `./gradlew :app:recordRoborazziDebug` records new baselines, `verifyRoborazziDebug` fails on a
  * difference beyond [OPTIONS]'s threshold and writes the comparison images to build/outputs/roborazzi.
  */
 @OptIn(ExperimentalTestApi::class, ExperimentalRoborazziApi::class)
 @RunWith(RobolectricTestRunner::class)
 @Config(qualifiers = "w960dp-h540dp-land-television-xhdpi")
 class ScreenshotTest {
+    // The v2 rule: under the old one a reply could resume the app's code on a network thread, and a
+    // screen that changed there was sometimes never redrawn.
     @get:Rule val compose = createEmptyComposeRule()
 
     private var scenario: ActivityScenario<MainActivity>? = null
@@ -59,10 +72,25 @@ class ScreenshotTest {
         // television qualifier alone doesn't declare; without it these were phone screens.
         shadowOf(ApplicationProvider.getApplicationContext<android.content.Context>().packageManager)
             .setSystemFeature(PackageManager.FEATURE_LEANBACK, true)
+        decodeOnce()
         zone = TimeZone.getDefault()
         TimeZone.setDefault(TimeZone.getTimeZone("America/Chicago"))
         mockkStatic(Instant::class)
         every { Instant.now() } returns NOW
+    }
+
+    /**
+     * One picture decoded here, on the main thread, before the app has any. The first decode looks up the
+     * Java classes the native graphics use; on one of the image loader's threads that lookup could
+     * fail and abort the test JVM ("Class not found: java/nio/FloatBuffer").
+     */
+    private fun decodeOnce() {
+        val dot = Bitmap.createBitmap(1, 1, Bitmap.Config.ARGB_8888)
+        val png = File.createTempFile("dot", ".png")
+        png.outputStream().use { dot.compress(Bitmap.CompressFormat.PNG, 100, it) }
+        // From a file, as the image loader does: only that needs the classes.
+        ImageDecoder.decodeBitmap(ImageDecoder.createSource(png))
+        png.delete()
     }
 
     @After fun close() {
@@ -108,6 +136,13 @@ class ScreenshotTest {
         waitForNode(what, matcher and hasClickAction(), 10_000, unmerged = false)
         // The node's click action, not a touch: TV Material's tabs and surfaces ignore touches.
         compose.onAllNodes(matcher and hasClickAction()).onFirst().performSemanticsAction(SemanticsActions.OnClick)
+        compose.waitForIdle()
+    }
+
+    /** A finger on the first node showing [text]: a phone's tabs and programs answer touches. */
+    private fun tap(text: String) {
+        waitFor(text)
+        compose.onAllNodes(hasText(text), useUnmergedTree = true).onFirst().performTouchInput { click() }
         compose.waitForIdle()
     }
 
@@ -168,6 +203,10 @@ class ScreenshotTest {
         press(KeyEvent.KEYCODE_DPAD_DOWN)
         capture("guide-top-$name")
         repeat(20, KeyEvent.KEYCODE_DPAD_DOWN)
+        // The channel with the long name: the strip has its number and name in one line, and the hint beside it.
+        waitFor("212  Cinema Classics and Community")
+        val hint = compose.onNode(hasTestTag("guide-hint") and hasText("Hold OK to record", substring = true), useUnmergedTree = true)
+        hint.assertIsDisplayed()
         capture("guide-middle-$name")
         repeat(25, KeyEvent.KEYCODE_DPAD_DOWN)
         capture("guide-bottom-$name")
@@ -199,6 +238,108 @@ class ScreenshotTest {
         click("Switch", hasTestTag("topbar.person"))
         waitFor("Switch ")
         capture("switch-profile")
+    }
+
+    /** Settings, Sign everyone out: it asks first, on Cancel, and offers Switch profile. */
+    @Test fun signOutQuestion() {
+        launch { putExtra("profiles", "household") }
+        waitFor("Who's watching?")
+        click("Alex", hasText("Alex", substring = true))
+        waitFor("Continue Watching")
+        click("Settings", hasContentDescription("Settings", substring = true))
+        waitForTag("settings.list")
+        // Above Sign out are the Home rows and the guide's categories, which load from the server. Games on
+        // now joins the Home rows last, once the app knows the server has sports. Scrolling before they are
+        // all in leaves the list behind the question in a different place.
+        val list = compose.onNode(hasTestTag("settings.list"))
+        for (late in listOf("Games on now", "Choose which categories the guide lists")) {
+            compose.waitUntil(10_000) { runCatching { list.performScrollToNode(hasText(late, substring = true)) }.isSuccess }
+        }
+        list.performScrollToNode(hasTestTag("settings.signOut"))
+        click("Sign out", hasTestTag("settings.signOut"))
+        waitFor("Everyone will need to sign in again")
+        capture("sign-out-question")
+    }
+
+    /** The guide's next program recorded, then canceled: the question names it, on Keep. */
+    @Test fun cancelRecordingQuestion() {
+        launch()
+        waitFor("Continue Watching")
+        click("Live TV", hasText("Live TV"))
+        click("Guide", hasText("Guide"))
+        waitForTag("guide-clock")
+        // The part's chips, the categories, the bar, then the first channel's program on now.
+        repeat(4, KeyEvent.KEYCODE_DPAD_DOWN)
+        waitFor("Hold OK to record")
+        press(KeyEvent.KEYCODE_DPAD_RIGHT)
+        waitFor("starts in")
+        waitFor("OK to record")
+        press(KeyEvent.KEYCODE_DPAD_CENTER)
+        click("Record", hasText("Record"))
+        waitFor("OK for the recording")
+        press(KeyEvent.KEYCODE_DPAD_CENTER)
+        click("Cancel recording", hasText("Cancel recording"))
+        waitFor("won't be recorded")
+        capture("cancel-recording-question")
+        click("Keep", hasText("Keep"))
+        waitFor("OK for the recording")
+    }
+
+    /** A phone's Live TV, and a tap on the first channel's program on now. */
+    private fun openPhoneProgram() {
+        waitFor("Continue Watching")
+        tap("Live TV")
+        waitFor("Tap a program to watch or record it")
+        tap("The Evening Report")
+    }
+
+    /** A phone: a tap on what's on now opens its sheet, with Watch now and Record; recorded, it stays open. */
+    @Test
+    @Config(qualifiers = "w412dp-h915dp-port-xhdpi")
+    fun phoneProgramSheet() {
+        launch { putExtra("phone", true) }
+        openPhoneProgram()
+        waitFor("Watch now")
+        waitFor("Record series")
+        capture("phone-program-sheet")
+        click("Record", hasText("Record"))
+        waitFor("Recording scheduled")
+        waitFor("Watch now")
+    }
+
+    /** A phone's channel is named for TalkBack once, with a logo in place of its name or without one. */
+    @Test
+    @Config(qualifiers = "w412dp-h915dp-port-xhdpi")
+    fun phoneChannelsAreNamedOnce() {
+        launch { putExtra("phone", true); putExtra("longRows", true) }
+        waitFor("Continue Watching")
+        tap("Live TV")
+        val logo = "Harbor 4 News"
+        val none = "Cinema Classics and Community Access Television for Greater Harbor Valley and the Islands"
+        waitForNode("channel $logo", hasContentDescription(logo), 10_000)
+        fun once(name: String) {
+            compose.onAllNodes(hasContentDescription(name), useUnmergedTree = true).assertCountEquals(1)
+            compose.onAllNodes(hasText(name), useUnmergedTree = true).assertCountEquals(0)
+        }
+        once(logo)
+        compose.onNode(hasScrollToNodeAction() and SemanticsMatcher.keyIsDefined(SemanticsProperties.VerticalScrollAxisRange)).performScrollToNode(hasContentDescription(none))
+        once(none)
+    }
+
+    /** A series rule loads the guide again under the open sheet, which still knows it's recorded. */
+    @Test
+    @Config(qualifiers = "w412dp-h915dp-port-xhdpi")
+    fun phoneSheetAfterRecordingASeries() {
+        launch { putExtra("phone", true) }
+        openPhoneProgram()
+        val lookups = Demo.ruleLookups.get()
+        click("Record series", hasText("Record series"))
+        waitFor("A series rule will record it")
+        // The mark just made says what may be done with it. The one the guide loads again doesn't, so
+        // the sheet asks for the rule: from here on it shows the reloaded one.
+        compose.waitUntil(10_000) { Demo.ruleLookups.get() > lookups }
+        waitFor("Cancel series")
+        check(compose.onAllNodes(hasText("Record series")).fetchSemanticsNodes().isEmpty()) { "offers Record series again: ${onScreen()}" }
     }
 
     companion object {

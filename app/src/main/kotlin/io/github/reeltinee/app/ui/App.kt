@@ -141,16 +141,17 @@ val LocalSportsAvailable = androidx.compose.runtime.compositionLocalOf { false }
 
 /**
  * A Kids profile is watching: Record, Keep and problem reports are hidden (client-api.md; the
- * server refuses them anyway). Kids see the same screens otherwise (owner, 2026-12-11).
+ * server refuses them anyway). Kids see the same screens otherwise.
  */
+val LocalPermissions = androidx.compose.runtime.compositionLocalOf<io.github.reeltinee.app.api.Permissions?> { null }
 val LocalKids = androidx.compose.runtime.compositionLocalOf { false }
 
 /** A screen (a detail, the player) covers the tabs: what refreshes on its own waits until it closes. */
 val LocalCovered = androidx.compose.runtime.compositionLocalOf { false }
 
 /**
- * The app's places, as Apple TV has them since the top bar modeled on Fjord (owner, 2026-12-11,
- * reeltinee-ios issue 212): Home, Live TV, Movies and Shows in the bar's pill (a phone's tabs),
+ * The app's places, as Apple TV has them since the top bar modeled on Fjord:
+ * Home, Live TV, Movies and Shows in the bar's pill (a phone's tabs),
  * then Search and Settings on their own at the right (a phone's header). Sports and Recordings are
  * parts of Live TV.
  */
@@ -301,7 +302,7 @@ private fun SignedIn(session: Session) {
     }
 
     androidx.compose.runtime.CompositionLocalProvider(
-        LocalNav provides nav, LocalReturns provides returns.intValue, LocalKids provides (session.current?.kids == true), LocalGuideCategories provides guideCategories, LocalSportsAvailable provides sports, LocalReadyNotices provides notices,
+        LocalNav provides nav, LocalReturns provides returns.intValue, LocalKids provides (session.current?.kids == true), LocalPermissions provides session.permissions, LocalGuideCategories provides guideCategories, LocalSportsAvailable provides sports, LocalReadyNotices provides notices,
         io.github.reeltinee.app.ui.screens.LocalLiveTv provides liveTv,
         io.github.reeltinee.app.ui.screens.LocalLivePreview provides livePreview,
         io.github.reeltinee.app.ui.screens.LocalLiveTvPrefs provides liveTvPrefs,

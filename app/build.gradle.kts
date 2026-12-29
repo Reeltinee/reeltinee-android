@@ -16,12 +16,12 @@ android {
         applicationId = "io.github.reeltinee.app"
         minSdk = 26
         targetSdk = 37
-        versionCode = 25
-        versionName = "0.19.0"
+        versionCode = 26
+        versionName = "0.20.0"
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }
 
-    // The release key: only the release workflow has it, as CI secrets. Without it,
+    // The release key, named by environment variables when a release is signed. Without it,
     // assembleRelease builds an unsigned APK: sign that with your own key.
     val releaseKeystore = System.getenv("ANDROID_KEYSTORE_FILE")?.takeIf { it.isNotEmpty() }
     signingConfigs {
@@ -38,8 +38,8 @@ android {
     buildTypes {
         debug {
             applicationIdSuffix = ".debug"
-            // JaCoCo line coverage of the unit tests (createDebugUnitTestCoverageReport): CI reports
-            // it on each commit (tools/coverage-summary.py), with no minimum.
+            // JaCoCo line coverage of the unit tests (createDebugUnitTestCoverageReport,
+            // then tools/coverage-summary.py), with no minimum.
             enableUnitTestCoverage = true
         }
         release {

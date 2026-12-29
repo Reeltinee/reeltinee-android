@@ -10,6 +10,7 @@ import androidx.compose.ui.test.hasTestTag
 import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.junit4.createEmptyComposeRule
 import androidx.compose.ui.test.onFirst
+import androidx.compose.ui.test.onLast
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollToNode
 import androidx.compose.ui.test.performTouchInput
@@ -24,7 +25,7 @@ import org.junit.Test
 import org.junit.runner.RunWith
 
 /**
- * Household profiles (reeltinee-android issue 93; server/docs/profiles.md) against the demo
+ * Household profiles (server/docs/profiles.md) against the demo
  * catalog's household: Sam (a grown-up, PIN 1234), Alex (a grown-up, no PIN), Mia and Leo (kids).
  * `profiles=household` starts on Sam, `mia` on Mia, `kids` is a kids-grant TV (Mia and Leo), and
  * `off` a household TV whose server turned profiles off again.
@@ -151,8 +152,22 @@ class ProfilesFlowTest {
         typePin("1234")
         waitFor("Profiles")
         absent("Remove from this TV")
-        compose.onNode(hasTestTag("settings.list")).performScrollToNode(hasText("Sign out"))
-        tap("Sign out")
+        compose.onNode(hasTestTag("settings.list")).performScrollToNode(hasTestTag("settings.signOut"))
+        tapTag("settings.signOut")
+        // It asks first, and Cancel keeps everyone signed in.
+        waitFor("Everyone will need to sign in again")
+        tap("Cancel")
+        absent("Everyone will need to sign in again")
+        // Someone here to change profiles gets there from the question.
+        tapTag("settings.signOut")
+        waitFor("Everyone will need to sign in again")
+        tap("Switch profile")
+        waitFor("Alex")
+        UiDevice.getInstance(instrumentation).pressBack()
+        absent("Alex")
+        tapTag("settings.signOut")
+        waitFor("Everyone will need to sign in again")
+        tapNode(compose.onAllNodes(hasText("Sign everyone out") and !hasTestTag("settings.signOut")).onLast())
         waitFor("A grown-up's PIN to sign out")
         typePin("1234")
         // Back to pairing on the same server.

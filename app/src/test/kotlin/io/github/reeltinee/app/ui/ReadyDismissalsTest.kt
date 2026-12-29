@@ -14,7 +14,7 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 import java.io.IOException
 
-/** Failures Home and Search used to keep quiet (reeltinee-android issue 118). */
+/** Failures Home and Search used to keep quiet. */
 @OptIn(ExperimentalCoroutinesApi::class)
 class ReadyDismissalsTest {
     @Test fun aDismissTheServerTakesStaysGone() = runTest {

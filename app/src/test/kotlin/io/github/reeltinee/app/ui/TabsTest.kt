@@ -6,7 +6,7 @@ import org.junit.Assert.assertEquals
 import org.junit.Test
 
 /**
- * The top bar modeled on Fjord (owner, 2026-12-11, reeltinee-ios issue 212): Home, Live TV, Movies
+ * The top bar modeled on Fjord: Home, Live TV, Movies
  * and Shows in the pill (a phone's tabs), Search and Settings on their own; Sports in Live TV.
  */
 class TabsTest {

@@ -30,6 +30,7 @@ import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -221,11 +222,41 @@ fun ServerScreen(session: Session) {
 private const val PAIR_RETRY_MS = 5_000L
 
 /** A TV pairing code on screen: asked for, polled until approved, and a fresh one when it lapses. */
-class PairingState {
+class PairingState(private val abandon: (Pairing) -> Unit) {
     var pair by mutableStateOf<PairStart?>(null)
         internal set
     var error by mutableStateOf<String?>(null)
         internal set
+    internal var approved: Pair<Pairing, Me>? = null
+        private set
+    private var disposed = false
+
+    // Once approved, the code is spent. The screen owns the session only
+    // while waiting to retry discovery. A successful handoff transfers it.
+    internal suspend fun finish(pairing: Pairing, me: Me, adopt: suspend (Pairing, Me) -> Unit) {
+        pair = null
+        approved = null
+        try {
+            adopt(pairing, me)
+        } catch (_: ClientError.SignedOut) {
+            pairing.client.retire()
+            error = "This sign-in expired. Try again for a new code."
+        } catch (_: Session.ProfileLookupFailed) {
+            if (disposed) abandon(pairing) else approved = pairing to me
+            error = "Couldn't load profiles. Try again when your server is reachable."
+        } catch (e: kotlinx.coroutines.CancellationException) {
+            abandon(pairing)
+            throw e
+        }
+    }
+
+    internal fun dispose() {
+        disposed = true
+        val pending = approved
+        approved = null
+        pending?.let { abandon(it.first) }
+    }
+
     internal var attempt by mutableStateOf(0)
 
     fun retry() {
@@ -239,12 +270,17 @@ class PairingState {
  */
 @Composable
 fun rememberPairing(session: Session, onApproved: suspend (Pairing, Me) -> Unit): PairingState {
-    val state = remember { PairingState() }
+    val state = remember(session) { PairingState(session::drop) }
+    DisposableEffect(state) { onDispose { state.dispose() } }
     val phone = LocalPhone.current
     val lifecycle = LocalLifecycleOwner.current.lifecycle
-    LaunchedEffect(state.attempt) {
+    LaunchedEffect(state, state.attempt) {
         state.error = null
         state.pair = null
+        state.approved?.let { (pairing, me) ->
+            state.finish(pairing, me, onApproved)
+            return@LaunchedEffect
+        }
         val pairing = session.newPairing()
         val client = pairing.client
         val start = try {
@@ -266,7 +302,7 @@ fun rememberPairing(session: Session, onApproved: suspend (Pairing, Me) -> Unit)
                     val me = client.pairPoll(start.deviceSecret)
                     if (me != null) {
                         signedIn = true
-                        withContext(NonCancellable) { onApproved(pairing, me) }
+                        state.finish(pairing, me, onApproved)
                         return@LaunchedEffect
                     }
                 } catch (e: ClientError.Busy) {
@@ -281,7 +317,7 @@ fun rememberPairing(session: Session, onApproved: suspend (Pairing, Me) -> Unit)
             }
         } finally {
             // Leaving the screen (or a fresh code) ends this one on the server: a code
-            // lasts only while the TV shows it (owner).
+            // lasts only while the TV shows it.
             if (!signedIn) withContext(NonCancellable) { client.pairCancel(start.deviceSecret) }
         }
         // The code lapsed: a fresh one, as a TV app does. After a refusal, a pause first, so a

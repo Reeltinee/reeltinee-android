@@ -20,21 +20,21 @@ object HomeRowOrder {
     const val BECAUSE_YOU_WATCHED = "because_you_watched"
     /** Games on now (server 1.17.0): live games on the person's channels, only when there are some. */
     const val SPORTS_NOW = "sports_now"
-    /** Today's pick (server 1.17.0): the server's todays_pick row, last by default (owner, 2026-12-08). */
+    /** Today's pick (server 1.17.0): the server's todays_pick row, last by default. */
     const val TODAYS_PICK = "todays_pick"
     /**
-     * The channel and trending rows (server PR 467, as on Apple TV): the channels watched last,
+     * The channel and trending rows (as on Apple TV): the channels watched last,
      * the favorite channels as logo tiles, and the sources' trending films and series. After
-     * Continue Watching by default (owner, 2026-12-10).
+     * Continue Watching by default.
      */
     const val RECENT_CHANNELS = "recent_channels"
     const val FAVORITE_CHANNELS = "favorite_channels"
     const val TRENDING_MOVIES = "trending_movies"
     const val TRENDING_SHOWS = "trending_shows"
     /**
-     * The library's curated lists (server PR 514): each media server collection tagged as a shelf
+     * The library's curated lists: each media server collection tagged as a shelf
      * (an MDBList list such as Christmas), from GET /library/landing's stream_source_ rows, each
-     * its own shelf (owner, 2026-12-11: collections belong on Home, not in the library).
+     * its own shelf (collections belong on Home, not in the library).
      */
     const val FEATURED_LISTS = "featured_lists"
     /** The library's collections (box sets, franchises): one row of cards that open the collection's page. */
@@ -43,7 +43,7 @@ object HomeRowOrder {
     /**
      * Every row Home has, in the order it shows them when the person chose nothing: what you were
      * in the middle of and your favorites, then what's new and picked for you, then the rest
-     * (owner, 2026-12-11: favorites right after Continue watching, reeltinee-ios issue 212).
+     * (favorites right after Continue watching).
      */
     val DEFAULT: List<String> = listOf(
         CONTINUE_WATCHING, FAVORITES, READY_FOR_YOU, SPORTS_NOW, RECENT_CHANNELS, FAVORITE_CHANNELS, NEW_FILMS, NEW_EPISODES,
@@ -51,7 +51,7 @@ object HomeRowOrder {
     )
 
     /**
-     * The servers' earlier default orders: 1.18.0 and older, and PR 514's (featured lists and
+     * The servers' earlier default orders: 1.18.0 and older, and the one after it (featured lists and
      * collections, Favorites still low). A list exactly one of these with nothing hidden is a
      * person who never chose, sent by a server that hasn't the newest default yet: it gets [DEFAULT].
      */

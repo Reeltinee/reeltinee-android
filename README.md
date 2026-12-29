@@ -10,7 +10,7 @@ phone, for touch).
 
 *Every day's a matinee.*
 
-> **Early build (0.19.0).** It has been tested on the Google TV and phone
+> **Early build (0.20.0).** It has been tested on the Google TV and phone
 > emulators and against a real Reeltinee server, but not yet on real TV hardware: a box's own
 > decoders, HDR, Dolby Vision, surround sound and performance are untested.
 > There is no store listing yet: install the signed APK from
@@ -55,7 +55,7 @@ phone, for touch).
   its start, and Start over takes a program on now back to its beginning.
   Settings, Live TV chooses whether the tab opens on Channels or the Guide.
 - **Recordings** (with a server that records): Record a program or the whole
-  series from the guide; Recordings and Series Rules sit beside the guide, and a
+  series from the guide (on a TV, hold OK on the program); Recordings and Series Rules sit beside the guide, and a
   finished recording plays like any title.
 - **Sports**, part of Live TV beside the guide (with a server that has the
   sports view, 1.17.0 or newer): the games on your own channels, live now,
@@ -114,7 +114,7 @@ phone, for touch).
   the app when they were the last one watching. Kids profiles are never asked for a
   PIN (PINs need a server new enough to have them). "Ask who's watching when the app opens" (off by default) shows the picker at
   every launch, and "Ask who's watching after 4 hours idle" (off by default) asks
-  again when nothing was pressed for about four hours. Sign out signs everyone out
+  again when nothing was pressed for about four hours. Sign out asks first, then signs everyone out
   of the TV; Remove from this TV signs out one person.
 - **Kids lock**: on a Kids profile, Settings, Add person and switching to anyone
   else ask for a grown-up's PIN. Any grown-up on the TV picks themself and types
@@ -128,8 +128,8 @@ phone, for touch).
   household, and "Who's watching?" and Switch profile list the household's
   profiles with their avatars. The server switches profiles and checks every
   PIN: a grown-up with a PIN takes their own, and leaving a Kids profile takes any
-  grown-up's PIN on one keypad, as do Settings, Add profile and Sign out there. A
-  TV paired for kids only sees and switches between the kids profiles. Switching
+  grown-up's PIN on one keypad, as do Settings, Add profile and Sign out there (unless the
+  server says the household has no grown-up). A TV paired for kids only sees and switches between the kids profiles. Switching
   needs the server, so never offline. Profiles are added on the web. On a server
   without the capability, the app keeps the one-sign-in-per-person model above;
   a TV on that model pairs once more (Settings) when the server turns profiles on.
@@ -143,8 +143,9 @@ has them, so the server converts only what the box can't play.
 
 The same app installs on Android phones and tablets and opens with its touch
 layout: Home, Live TV, Movies and Shows along the bottom, search, who's
-watching and the gear at the top, the same Home, guide, library and player, in portrait or landscape. Tap a card to open it, a program on now to
-watch it, the guide's ‹ and › to move through time, and the picture to show or
+watching and the gear at the top, the same Home, guide, library and player, in portrait or landscape. Tap a card to open it, a channel in the
+guide to watch it live, a program there to see its recording choices when there
+are any (or to watch it), the guide's ‹ and › to move through time, and the picture to show or
 hide the player's controls; drag along the bar to seek. Sports is the part of
 Live TV after Guide: tap a game for its score, stats and channels, or a channel
 name to watch it. To sign in, choose
@@ -210,8 +211,7 @@ release build (`io.github.reeltinee.app`).
 ./gradlew :app:testDebugUnitTest :app:lintDebug
 ```
 
-The unit tests' line coverage is a report, not a gate: CI prints it per package and posts it on
-the commit as `coverage / android`, with no minimum. Locally:
+The unit tests' line coverage is a report, not a gate, with no minimum. To see it:
 `./gradlew :app:createDebugUnitTestCoverageReport && tools/coverage-summary.py` (the full report is in
 `app/build/reports/coverage/test/debug`).
 
@@ -239,20 +239,18 @@ played here or listed as one the app is never handed.
 `ScreenshotTest` (`app/src/test`, Roborazzi on Robolectric: no emulator) takes pictures of the
 app's screens on a 1080p Google TV with the demo catalog at a fixed time: Home, the Live TV guide
 at the top, middle and bottom of a long channel list with a short and a long category list, the
-player's controls over the picture, "Who's watching?" and the profile switcher. CI compares them
+player's controls over the picture, "Who's watching?" and the profile switcher. `verifyRoborazziDebug` compares them
 with the approved baselines in `app/src/test/screenshots` and fails when more than 1% of a
-picture's pixels changed. A failed run keeps each changed screen's baseline, new picture and
-difference side by side as its `screenshot-diffs` artifact (the job's log names them).
+picture's pixels changed. A failed run leaves each changed screen's baseline, new picture and
+difference side by side in `app/build/outputs/roborazzi` (`*_compare.png`).
 
 ```sh
-./gradlew :app:verifyRoborazziDebug    # compare (what CI runs)
+./gradlew :app:verifyRoborazziDebug    # compare
 ./gradlew :app:recordRoborazziDebug    # approve: record new baselines, then commit app/src/test/screenshots
 ```
 
-A changed screen that is meant: record and commit the new baselines in the pull request, or run
-the `screenshots` workflow on the pull request's branch (Actions, screenshots, Run workflow), which
-records them, pushes them to the branch as one commit and starts CI on it. A reviewer sees the
-change in the pull request's image diff.
+A changed screen that is meant: record and commit the new baselines in the pull request. A
+reviewer sees the change in its image diff.
 
 To look around the demo catalog yourself, or take screenshots
 (`tools/shots.sh <dir>`):

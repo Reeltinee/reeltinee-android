@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
-# Runs the UI tests (app/src/androidTest) on the adb server's one device, the
-# shared Google TV emulator in CI, with plain adb: installs the debug app and its
-# test app, runs them, and uninstalls both whatever happens (one TV for everyone).
+# Runs the UI tests (app/src/androidTest) on the adb server's one device
+# with plain adb: installs the debug app and its test app, runs them, and
+# uninstalls both whatever happens (the device may be shared).
 # Build first: ./gradlew :app:assembleDebug :app:assembleDebugAndroidTest
 set -euo pipefail
 app=app/build/outputs/apk/debug/app-debug.apk

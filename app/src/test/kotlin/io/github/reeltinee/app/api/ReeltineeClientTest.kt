@@ -174,6 +174,9 @@ class ReeltineeClientTest {
         c.deleteRecordingSeries("s1")
         val deletes = synchronized(requests) { requests.filter { it.method == "DELETE" }.map { it.url.encodedPath } }
         assertEquals(listOf("/api/v1/recordings/rec1", "/api/v1/recording-series/s1"), deletes)
+        // A cancellation says so, and the server refuses it once the airing has started.
+        c.deleteRecording("rec1", onlyScheduled = true)
+        assertEquals("only=scheduled", synchronized(requests) { requests.last { it.method == "DELETE" }.url.encodedQuery })
     }
 
     @Test fun recordsFromTheGuideAndStopsKeepingWhatWasRecorded() = runBlocking {
@@ -188,6 +191,9 @@ class ReeltineeClientTest {
         c.scheduleRecording("ch1", "2026-12-08T21:00:00Z")
         val one = synchronized(requests) { requests.filter { it.method == "POST" && it.url.encodedPath == "/api/v1/recordings" }.last() }
         assertEquals("""{"channel":"ch1","start":"2026-12-08T21:00:00Z"}""", one.body?.utf8())
+        c.scheduleRecording("ch1", "2026-12-08T22:00:00Z", shared = false)
+        val private = synchronized(requests) { requests.filter { it.method == "POST" && it.url.encodedPath == "/api/v1/recordings" }.last() }
+        assertEquals("""{"channel":"ch1","start":"2026-12-08T22:00:00Z","shared":false}""", private.body?.utf8())
         val stopped = c.stopRecording("rec1")
         assertEquals("stopped", stopped.state)
         assertEquals("cmVj", stopped.item)
@@ -290,7 +296,7 @@ class ReeltineeClientTest {
         assertEquals(0, refreshes.get())
     }
 
-    /** Owner rule: leaving sign-in ends the code on the server. */
+    /** Leaving sign-in ends the code on the server. */
     @Test fun cancellingACodeSendsTheDeviceSecretWithoutAToken() = runBlocking {
         client(token = null).pairCancel("kd_x")
         val r = synchronized(requests) { requests.single { it.url.encodedPath == "/api/v1/auth/pair/cancel" } }

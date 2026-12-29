@@ -7,7 +7,7 @@ import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
-/** The kids lock (reeltinee-android issue 92; owner, 2026-12-11: "Any grown-up's PIN, now"). */
+/** The kids lock (any grown-up's PIN opens it). */
 class KidsLockTest {
     private fun person(key: String, pin: Boolean = false, kids: Boolean = false, token: String? = "t") =
         Person(key, "id-$key", key, kids = kids, pinSet = pin, token = token)

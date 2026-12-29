@@ -73,7 +73,7 @@ class PlaybackMatrixTest(private val mode: String) {
         internal const val ASSETS = "playback-fixtures"
         /**
          * First picture, sound and a moving clock, from the play request. Under a second on an idle
-         * emulator; the shared CI emulator, busy with other runs, has taken up to 8 s.
+         * emulator; a busy one has taken up to 8 s.
          */
         private const val DEADLINE_MS = 20_000L
 

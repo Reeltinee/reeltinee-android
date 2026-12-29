@@ -1,10 +1,12 @@
 package io.github.reeltinee.app
 
+import io.github.reeltinee.app.api.ClientError
 import io.github.reeltinee.app.api.Me
 import io.github.reeltinee.app.api.ProfileList
 import io.github.reeltinee.app.api.ReeltineeClient
 import io.github.reeltinee.app.api.ServerInfo
 import io.github.reeltinee.app.api.Tokens
+import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
@@ -12,7 +14,7 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 /**
- * Household profiles on Android (reeltinee-android issue 93), against the server contract's
+ * Household profiles on Android, against the server contract's
  * fixtures (server/docs/profiles-fixtures, copied into test resources): Sam, a grown-up with a
  * PIN; Alex, a grown-up without one; Mia, a kids profile.
  */
@@ -24,6 +26,29 @@ class HouseholdProfilesTest {
 
     private val household: ProfileList get() = decode("profiles.json")
     private val kidsGrant: ProfileList get() = decode("profiles-kids-grant.json")
+
+    @Test fun aMissingRouteCannotDowngradeAnApprovedHousehold() = runBlocking {
+        var attempts = 0
+        val list = discoverHousehold(true) {
+            if (++attempts == 1) throw ClientError.Server(404, "http", "Not found")
+            kidsGrant
+        }
+        assertEquals(kidsGrant, list)
+        assertNull(discoverHousehold(false) { throw ClientError.Server(404, "http", "Not found") })
+        assertNull(discoverHousehold(true) { throw ClientError.Server(404, "profiles_off", "Off") })
+    }
+
+    @Test fun aRevokedSignInNeedsANewPairing() = runBlocking {
+        var attempts = 0
+        val error = runCatching {
+            discoverHousehold(true) {
+                attempts++
+                throw ClientError.SignedOut()
+            }
+        }.exceptionOrNull()
+        assertTrue(error is ClientError.SignedOut)
+        assertEquals(1, attempts)
+    }
 
     // The contract's JSON
 
@@ -112,6 +137,15 @@ class HouseholdProfilesTest {
         assertEquals("r-household", again.householdTokens().read())
     }
 
+    @Test fun onlyAnExplicitExemptionSurvivesRestartAndItEndsAtTheNextList() {
+        val kv = KeyValue.Memory()
+        store(kv).startHousehold("r-child", kidsGrant.copy(grant = "household", kidsPinExempt = true))
+        val again = store(kv)
+        assertTrue(again.kidsPinExempt)
+        again.setProfiles(household)
+        assertFalse(again.kidsPinExempt)
+    }
+
     @Test fun aSwitchMovesTheActiveProfileAndTheTokenRotates() {
         val s = store()
         s.startHousehold("r1", household)
@@ -169,38 +203,44 @@ class HouseholdProfilesTest {
     private val alex get() = household.profiles[1].toPerson().copy(token = "t")
     private val mia get() = household.profiles[2].toPerson().copy(token = "t")
     private val leo get() = mia.copy(key = "pr_leo", id = "pr_leo", name = "Leo")
-    private val all get() = listOf(sam, alex, mia, leo)
 
     @Test fun rule1AGrownUpWithAPinTakesTheirOwnPinFromAnywhere() {
-        assertEquals(KidsLock.Switch.TheirPin, HouseholdLock.switching(all, alex, sam, "household"))
-        assertEquals(KidsLock.Switch.TheirPin, HouseholdLock.switching(all, mia, sam, "household"))
+        assertEquals(KidsLock.Switch.TheirPin, HouseholdLock.switching(alex, sam, "household", exempt = false))
+        assertEquals(KidsLock.Switch.TheirPin, HouseholdLock.switching(mia, sam, "household", exempt = false))
         // "Who's watching?" on the active grown-up with a PIN still asks it (no switch).
-        assertEquals(KidsLock.Switch.TheirPin, HouseholdLock.switching(all, sam, sam, "household"))
+        assertEquals(KidsLock.Switch.TheirPin, HouseholdLock.switching(sam, sam, "household", exempt = false))
     }
 
     @Test fun rule2LeavingKidsTakesAGrownUpsPin() {
-        assertEquals(KidsLock.Switch.GrownUp, HouseholdLock.switching(all, mia, alex, "household"))
-        assertEquals(KidsLock.Switch.GrownUp, HouseholdLock.switching(all, mia, leo, "household"))
+        assertEquals(KidsLock.Switch.GrownUp, HouseholdLock.switching(mia, alex, "household", exempt = false))
+        assertEquals(KidsLock.Switch.GrownUp, HouseholdLock.switching(mia, leo, "household", exempt = false))
     }
 
     @Test fun rule2OnAKidsGrantTvKidsSwitchFreely() {
-        val tv = listOf(mia, leo)
-        assertEquals(KidsLock.Switch.Straight, HouseholdLock.switching(tv, mia, leo, "kids"))
+        assertEquals(KidsLock.Switch.Straight, HouseholdLock.switching(mia, leo, "kids", exempt = false))
     }
 
     @Test fun rule3OtherwiseNoPin() {
-        assertEquals(KidsLock.Switch.Straight, HouseholdLock.switching(all, sam, alex, "household"))
-        assertEquals(KidsLock.Switch.Straight, HouseholdLock.switching(all, sam, mia, "household"))
-        assertEquals(KidsLock.Switch.Straight, HouseholdLock.switching(all, mia, mia, "household"))
+        assertEquals(KidsLock.Switch.Straight, HouseholdLock.switching(sam, alex, "household", exempt = false))
+        assertEquals(KidsLock.Switch.Straight, HouseholdLock.switching(sam, mia, "household", exempt = false))
+        assertEquals(KidsLock.Switch.Straight, HouseholdLock.switching(mia, mia, "household", exempt = false))
     }
 
-    @Test fun theLockHoldsOnKidsProfilesWithAGrownUpInTheHousehold() {
-        assertTrue(HouseholdLock.locked(all, mia, "household"))
-        assertFalse(HouseholdLock.locked(all, sam, "household"))
-        // A kids-grant TV lists no grown-up, yet a grown-up approved it: still locked.
-        assertTrue(HouseholdLock.locked(listOf(mia, leo), mia, "kids"))
-        // A kids-only household from the upgrade has nobody to ask (the contract): open.
-        assertFalse(HouseholdLock.locked(listOf(mia), mia, "household"))
+    @Test fun onlyTheFullHouseholdExemptionUnlocksKids() {
+        assertTrue(HouseholdLock.locked(mia, exempt = false))
+        assertFalse(HouseholdLock.locked(sam, exempt = false))
+        assertFalse(HouseholdLock.locked(mia, exempt = true))
+        assertEquals(KidsLock.Switch.GrownUp, HouseholdLock.switching(mia, leo, "household", exempt = false))
+        assertEquals(KidsLock.Switch.Straight, HouseholdLock.switching(mia, leo, "household", exempt = true))
+    }
+
+    @Test fun theSwitchResponseCanExplicitlyExemptTheNewViewer() {
+        val s = store()
+        s.startHousehold("r-child", kidsGrant)
+        s.setActive(leo.key, exempt = true)
+        assertTrue(s.kidsPinExempt)
+        s.setActive(mia.key)
+        assertFalse(s.kidsPinExempt)
     }
 
     // Avatars

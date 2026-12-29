@@ -13,7 +13,7 @@ import org.junit.Test
 
 /**
  * The calls the Favorites page, Movies' and Shows' Favorites shelves and Home's Collections row
- * make (owner, 2026-12-11, reeltinee-ios issue 212), in the server's shapes.
+ * make, in the server's shapes.
  */
 class FavoritesClientTest {
     private val server = MockWebServer()

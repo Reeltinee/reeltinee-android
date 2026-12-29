@@ -25,8 +25,7 @@ import org.junit.runner.RunWith
 import kotlin.math.abs
 
 /**
- * The title page's buttons on a phone held upright, about 328 dp across (reeltinee-android issue
- * 120): one row squeezed the last buttons and wrapped their labels. Each button keeps its own size
+ * The title page's buttons on a phone held upright, about 328 dp across: one row squeezed the last buttons and wrapped their labels. Each button keeps its own size
  * and fits, on a second line when needed.
  */
 @RunWith(AndroidJUnit4::class)

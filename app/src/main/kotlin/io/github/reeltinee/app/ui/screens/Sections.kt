@@ -45,6 +45,11 @@ import io.github.reeltinee.app.ui.LocalNav
 import io.github.reeltinee.app.ui.LocalReturns
 import io.github.reeltinee.app.ui.LocalServices
 import io.github.reeltinee.app.ui.Play
+import io.github.reeltinee.app.ui.CANCEL_REFUSED
+import io.github.reeltinee.app.ui.Removal
+import io.github.reeltinee.app.ui.RemovalDialog
+import io.github.reeltinee.app.ui.RemovalRequest
+import io.github.reeltinee.app.ui.cancelRefused
 import io.github.reeltinee.app.ui.Route
 import io.github.reeltinee.app.ui.WideCard
 import io.github.reeltinee.app.ui.load
@@ -72,7 +77,7 @@ private fun Segments(labels: List<String>, selected: Int, onSelect: (Int) -> Uni
 
 /**
  * Live TV's parts on a TV (the channels screen with its live preview, the guide) or a phone (the
- * guide), then Sports with a server that has the sports view (the owner's decision: Sports lives in
+ * guide), then Sports with a server that has the sports view (Sports lives in
  * Live TV everywhere), then recordings and series rules.
  */
 internal fun liveParts(phone: Boolean, sports: Boolean): List<String> =
@@ -142,30 +147,37 @@ fun RecordingsScreen() {
         Centered(message ?: if (items == null) "Loading…" else "No recordings yet.")
         return
     }
-    var confirm by remember { mutableStateOf<DvrRemoval?>(null) }
+    var confirm by remember { mutableStateOf<RemovalRequest?>(null) }
     var removing by remember { mutableStateOf(false) }
-    fun remove(recording: Recording, verb: String) {
+    fun remove(recording: Recording) {
         if (removing) return
-        val action = DvrRemoval(recording.owner?.name, verb) {
+        val removal = Removal.deleting(recording.state)
+        confirm = RemovalRequest(removal, recording.title, Removal.scheduler(recording.mine, recording.owner?.name)) {
             if (!removing) {
                 removing = true
                 scope.launch {
                     try {
-                        nav.load { client.deleteRecording(recording.id) }
+                        nav.load { client.deleteRecording(recording.id, onlyScheduled = removal == Removal.Cancel) }
                             .onSuccess { list = list.orEmpty().filterNot { it.id == recording.id } }
-                            .onFailure { message = "Couldn't ${verb.lowercase()} this recording. Try again later." }
+                            .onFailure { e ->
+                                if (cancelRefused(e)) {
+                                    message = CANCEL_REFUSED
+                                    nav.load { client.dvrRecordings() }.onSuccess { list = it }
+                                } else {
+                                    message = "Couldn't ${if (removal == Removal.Cancel) "cancel" else "delete"} this recording. Try again later."
+                                }
+                            }
                     } finally {
                         removing = false
                     }
                 }
             }
         }
-        if (recording.mine == false) confirm = action else action.perform()
     }
-    // Stop keeps what was recorded, so it asks only when the recording is someone else's.
+    // Stop keeps what was recorded, but not the rest of the program: it asks too.
     fun stopKeep(recording: Recording) {
         if (removing) return
-        val action = DvrRemoval(recording.owner?.name, "Stop") {
+        confirm = RemovalRequest(Removal.Stop, recording.title, Removal.scheduler(recording.mine, recording.owner?.name)) {
             if (!removing) {
                 removing = true
                 scope.launch {
@@ -183,13 +195,10 @@ fun RecordingsScreen() {
                 }
             }
         }
-        if (recording.mine == false) confirm = action else action.perform()
     }
     DvrGrid {
         items(items.distinctBy { it.id }, key = { it.id }) { r ->
             val stops = canStop && r.state == "recording"
-            val cancel = r.state == "scheduled" || (r.state == "recording" && !stops)
-            val verb = if (cancel) "Cancel" else "Delete"
             val attribution = scheduledBy(r.owner, r.mine)
             val left = r.durationMs?.let { d -> "${Format.minutes((d - (r.positionMs ?: 0)).coerceAtLeast(0))} left" }
             // An entry with nothing to press (no playback, no delete) still takes focus, so the remote can move past it.
@@ -219,8 +228,8 @@ fun RecordingsScreen() {
                     attribution?.let { Text(it, color = LocalBrand.current.textMuted) }
                 }
                 // Kids watch recordings but don't stop, cancel or delete them.
-                if (r.canDelete == true && !kids && stops) ChoiceButton("Stop") { stopKeep(r) }
-                if (r.canDelete == true && !kids) ChoiceButton(verb) { remove(r, verb) }
+                if (r.canDelete == true && !kids && stops) ChoiceButton(Removal.Stop.action) { stopKeep(r) }
+                if (r.canDelete == true && !kids) ChoiceButton(Removal.deleting(r.state).action) { remove(r) }
             }
         }
     }
@@ -236,7 +245,7 @@ private fun SeriesRulesScreen() {
     val brand = LocalBrand.current
     var rules by remember { mutableStateOf<List<RecordingSeries>?>(null) }
     var message by remember { mutableStateOf<String?>(null) }
-    var confirm by remember { mutableStateOf<DvrRemoval?>(null) }
+    var confirm by remember { mutableStateOf<RemovalRequest?>(null) }
     var removing by remember { mutableStateOf(false) }
     LaunchedEffect(client) {
         nav.load { client.recordingSeries() }
@@ -255,23 +264,22 @@ private fun SeriesRulesScreen() {
                 rule.channelName?.let { Text(it, color = brand.textMuted) }
                 scheduledBy(rule.owner, rule.mine)?.let { Text(it, color = brand.textMuted) }
                 if (rule.canDelete == true && !kids) {
-                    ChoiceButton("Cancel rule") {
+                    ChoiceButton(Removal.CancelSeries.action) {
                         if (removing) return@ChoiceButton
-                        val action = DvrRemoval(rule.owner?.name, "Cancel") {
+                        confirm = RemovalRequest(Removal.CancelSeries, rule.title, Removal.scheduler(rule.mine, rule.owner?.name)) {
                             if (!removing) {
                                 removing = true
                                 scope.launch {
                                     try {
                                         nav.load { client.deleteRecordingSeries(rule.id) }
                                             .onSuccess { rules = rules.orEmpty().filterNot { it.id == rule.id } }
-                                            .onFailure { message = "Couldn't cancel this series rule. Try again later." }
+                                            .onFailure { message = "Couldn't cancel this series. Try again later." }
                                     } finally {
                                         removing = false
                                     }
                                 }
                             }
                         }
-                        if (rule.mine == false) confirm = action else action.perform()
                     }
                 }
             }
@@ -292,20 +300,10 @@ private fun DvrGrid(content: androidx.compose.foundation.lazy.grid.LazyGridScope
     )
 }
 
-private data class DvrRemoval(val owner: String?, val verb: String, val perform: () -> Unit)
-
 @Composable
-private fun DvrDialogs(confirm: DvrRemoval?, dismiss: () -> Unit, message: String?, clearMessage: () -> Unit) {
+private fun DvrDialogs(confirm: RemovalRequest?, dismiss: () -> Unit, message: String?, clearMessage: () -> Unit) {
     if (confirm != null) {
-        val safe = remember { FocusRequester() }
-        val owner = confirm.owner ?: "Another member"
-        ChoiceDialog("$owner scheduled this. ${confirm.verb} it for everyone?", dismiss) {
-            ChoiceButton("Keep it", safe, dismiss)
-            ChoiceButton("${confirm.verb} for everyone") {
-                dismiss()
-                confirm.perform()
-            }
-        }
+        RemovalDialog(confirm, dismiss)
     } else if (message != null) {
         val ok = remember { FocusRequester() }
         ChoiceDialog(message, clearMessage) {
